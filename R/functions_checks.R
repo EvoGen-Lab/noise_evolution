@@ -982,6 +982,13 @@ state_assign <- function(z, thr, cycle_levels) {
 ## median_se: the large-sample standard error of the median of x, 1.2533 MAD / sqrt(n) (exact for normal data, the MAD being scaled to the SD).
 median_se <- function(x) 1.2533 * mad(x) / sqrt(length(x))
 
+## shift_curve_predict: a fitted shift curve (lm, rlm, nls or loess of d on x) evaluated at x, with x held within the range r of the genes it was fitted to, so the
+## curve keeps its end values beyond them rather than extrapolating (MID6).
+shift_curve_predict <- function(fit, x, r) {
+  stopifnot(is.numeric(x), length(r) == 2, r[1] <= r[2])
+  as.numeric(predict(fit, newdata = data.frame(x = pmin(pmax(x, r[1]), r[2]))))
+}
+
 ## mid_shift_gene: one gene's log2 midparent contrasts d (the per-genome hybrid against the mean of the two parents; .mode_contrasts(), mode "mid") of the
 ## mean and of the dispersion in every cell-bootstrap replicate. draws holds the pre-drawn index sets (Pc, Pe, H: parental cells and undivided hybrid cells),
 ## drawn once for all genes so the median over genes can be taken replicate by replicate. Each replicate refits the four groups with the pipeline's NB
