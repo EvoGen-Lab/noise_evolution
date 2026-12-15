@@ -982,6 +982,26 @@ state_assign <- function(z, thr, cycle_levels) {
 ## median_se: the large-sample standard error of the median of x, 1.2533 MAD / sqrt(n) (exact for normal data, the MAD being scaled to the SD).
 median_se <- function(x) 1.2533 * mad(x) / sqrt(length(x))
 
+## shift_curve_fit: one candidate curve for the hybrid noise shift, fitted to a data frame of genes with columns x (log2 mu_H) and d (the dominance contrast of
+## log2 phi): "line" and "quadratic" by least squares; "robust quadratic" by bisquare M-estimation (MASS::rlm), which gives far-off genes little weight;
+## "exp decay" d = a + b exp(-c x) by nls; "loess <span>" and "robust loess <span>" (family symmetric); "gam" a penalized regression spline (mgcv, basis
+## dimension 10) whose smoothness REML chooses from the data. Returns the fit, or NULL when it does not converge (MID6).
+shift_curve_fit <- function(curve, dd) {
+  stopifnot(is.data.frame(dd), all(c("x", "d") %in% names(dd)), nrow(dd) >= 20)
+  if (startsWith(curve, "loess") || startsWith(curve, "robust loess"))
+    return(loess(d ~ x, dd, span = as.numeric(sub(".* ", "", curve)), degree = 2, family = if (startsWith(curve, "robust")) "symmetric" else "gaussian"))
+  switch(curve,
+    line = lm(d ~ x, dd), quadratic = lm(d ~ x + I(x^2), dd),
+    `robust quadratic` = MASS::rlm(d ~ x + I(x^2), dd, psi = MASS::psi.bisquare, maxit = 100),
+    `exp decay` = tryCatch(nls(d ~ a + b * exp(-c * x), dd, start = list(a = min(dd$d), b = diff(range(quantile(dd$d, c(0.1, 0.9)))), c = 0.3)), error = function(e) NULL),
+    gam = mgcv::gam(d ~ s(x, k = 10), data = dd, method = "REML"),
+    stop("unknown curve ", curve))
+}
+
+## shift_curve_df: the effective number of parameters of a fitted shift curve: the coefficients of lm, rlm and nls, the equivalent number of parameters of a
+## loess, the summed effective degrees of freedom of a gam.
+shift_curve_df <- function(fit) if (inherits(fit, "loess")) fit$enp else if (inherits(fit, "gam")) sum(fit$edf) else length(coef(fit))
+
 ## shift_curve_predict: a fitted shift curve (lm, rlm, nls or loess of d on x) evaluated at x, with x held within the range r of the genes it was fitted to, so the
 ## curve keeps its end values beyond them rather than extrapolating (MID6).
 shift_curve_predict <- function(fit, x, r) {

@@ -3,15 +3,18 @@
 ### MID6: which curve should carry the hybrid's shared rise in dispersion, the shift that centres the inheritance contrasts? Each gene's dominance contrast of
 ### log2 phi, d = (log2 phi_Hc + log2 phi_He) / 2 - (log2 phi_Pc + log2 phi_Pe) / 2, is plotted against the per-genome hybrid mean log2 mu_H, and six curves
 ### are fitted to the genes themselves: a straight line, a quadratic by least squares, a quadratic by robust regression (bisquare weights, so genes far from
-### the shared rise, such as truly dominant genes, pull it little), an exponential decay to a floor, a loess (span 0.3) and a robust loess (span 0.3). Each
-### curve is held at its end values beyond the range of the genes it was fitted to. A curve describes the shift well when its residuals have a median near
+### the shared rise, such as truly dominant genes, pull it little), an exponential decay to a floor, loess and robust loess at spans 0.3 and 0.75, and a
+### penalized spline whose smoothness REML chooses (mgcv). Each curve is held at its end values beyond the range of the genes it was fitted to. Overfitting is
+### measured by split-half cross-validation: each curve is fitted to a random half of the genes and judged on the other half, MID6.CV.REPS times; a curve
+### that chases noise fits its own half better than the held-out half (in-sample against held-out median absolute residual). A curve describes the shift well when its residuals have a median near
 ### zero in every equal-count decile of log2 mu_H; the check reports each decile's median residual with its SE (1.2533 MAD / sqrt(n)) and flags deciles
 ### whose median residual lies more than 2 SE from zero, beside the dispersion margin log2(1.15) for scale.
 ### Two gene sets: all genes, and calibrators chosen by point estimates (|total| < MID6.TAU and |trans| < MID6.TAU on log2 phi), the genes whose parents
 ### and trans environments do not differ, as MID1 chooses them from the Section 1 checkpoint (the pipeline chooses them by the stage-1 tests).
 ### Fits: the pipeline's Cox-Reid NB on all cells of each group, offsets of Section 2, the library split correction with the split variances computed from the
 ### hybrid counts (split_eta()). Genes need phi > 0 and a mean count of at least MID6.MIN.COUNT per cell in all four groups. Section 1 checkpoint only.
-### Writes results/checks/MID6_shift_fits.csv (decile residuals), MID6_shift_coef.csv (the quadratic coefficients), MID6.rds, a row in summary.csv and
+### Writes results/checks/MID6_shift_fits.csv (decile residuals), MID6_shift_coef.csv (the quadratic coefficients), MID6_shift_cv.csv (parameters and
+### cross-validation), MID6.rds, a row in summary.csv and
 ### figures/extra/check_MID6_shift_fits.pdf (also drawn on the screen in an interactive session).
 ###############################################################
 library(here); source(here("R", "setup.R")); source(here("R", "functions_checks.R"))
@@ -23,6 +26,7 @@ if (!exists("MID6.MIN.COUNT")) MID6.MIN.COUNT <- 0.1           # minimum mean co
 if (!exists("MID6.TAU"))       MID6.TAU       <- 0.25          # log2 threshold on |total| and |trans| of a calibrator
 if (!exists("MID6.BINS"))      MID6.BINS      <- 10            # equal-count bins of log2 mu_H for the residual check
 if (!exists("MID6.MARGIN"))    MID6.MARGIN    <- log2(1.15)    # the dispersion margin, drawn for scale
+if (!exists("MID6.CV.REPS"))   MID6.CV.REPS   <- 20            # random half splits of the cross-validation
 
 stopifnot("dom_shift_fit_ckpt1.R needs the Section 1 checkpoint" = file.exists(ckpt_path(1)))
 load(ckpt_path(1))      # MIX.SC, MIX.SE, HYB.SC, HYB.SE
@@ -57,13 +61,11 @@ cat(sprintf("%d genes with phi > 0 in every group; %d calibrators (|total| and |
 ## The six curves, each fitted to one gene set and evaluated at x held within the set's range (the end values beyond it). The exponential decay
 ## d = a + b exp(-c x) is fitted by nls from starting values read off the data; a fit that does not converge is left out and reported.
 M6.SETS <- list(all = rep(TRUE, nrow(M6.GENES)), calibrators = M6.GENES$calibrator)
-M6.CURVES <- c("line", "quadratic", "robust quadratic", "exp decay", "loess", "robust loess")
+M6.CURVES <- c("line", "quadratic", "robust quadratic", "exp decay", "loess 0.3", "robust loess 0.3", "loess 0.75", "robust loess 0.75", "gam")
 M6.FITS <- list(); M6.RANGE <- list(); M6.COEF <- NULL
 for (st in names(M6.SETS)) {
   dd <- M6.GENES[M6.SETS[[st]], c("x", "d")]; rx <- range(dd$x); M6.RANGE[[st]] <- rx
-  fits <- list(line = lm(d ~ x, dd), quadratic = lm(d ~ x + I(x^2), dd), `robust quadratic` = rlm(d ~ x + I(x^2), dd, psi = psi.bisquare, maxit = 100),
-               `exp decay` = tryCatch(nls(d ~ a + b * exp(-c * x), dd, start = list(a = min(dd$d), b = diff(range(quantile(dd$d, c(0.1, 0.9)))), c = 0.3)), error = function(e) NULL),
-               loess = loess(d ~ x, dd, span = 0.3, degree = 2), `robust loess` = loess(d ~ x, dd, span = 0.3, degree = 2, family = "symmetric"))
+  fits <- lapply(setNames(M6.CURVES, M6.CURVES), shift_curve_fit, dd = dd)
   M6.FITS[[st]] <- Filter(Negate(is.null), fits)
   for (cv in c("quadratic", "robust quadratic")) { b <- coef(fits[[cv]])
     M6.COEF <- rbind(M6.COEF, data.frame(set = st, curve = cv, intercept = b[[1]], slope = b[[2]], curvature = b[[3]], vertex_x = -b[[2]] / (2 * b[[3]]),
@@ -83,10 +85,22 @@ M6.SUMMARY <- merge(aggregate(cbind(max_abs_median_residual = abs(median_residua
                     aggregate(cbind(deciles_off = off_by_2se) ~ set + curve, M6.TAB, sum))
 M6.SUMMARY <- M6.SUMMARY[order(M6.SUMMARY$set, match(M6.SUMMARY$curve, M6.CURVES)), ]
 cat("\nLargest decile median residual (log2) and deciles more than 2 SE from zero, by curve:\n"); print(M6.SUMMARY, digits = 3, row.names = FALSE)
+## Effective number of parameters of each curve, and split-half cross-validation: the median absolute residual on the half each curve was fitted to and on the
+## held-out half, averaged over MID6.CV.REPS random splits (seeded). A held-out residual well above the in-sample one marks a curve that follows noise.
+M6.CV <- do.call(rbind, lapply(names(M6.SETS), function(st) {
+  dd <- M6.GENES[M6.SETS[[st]], c("x", "d")]
+  cv <- with_local_seed(SEED.SECTION + 606, replicate(MID6.CV.REPS, { h <- sample(nrow(dd), floor(nrow(dd) / 2)); a <- dd[h, ]; b <- dd[-h, ]
+    vapply(M6.CURVES, function(cv) { f <- tryCatch(shift_curve_fit(cv, a), error = function(e) NULL); if (is.null(f)) return(c(NA, NA))
+      c(median(abs(a$d - shift_curve_predict(f, a$x, range(a$x)))), median(abs(b$d - shift_curve_predict(f, b$x, range(a$x))))) }, numeric(2)) }))
+  data.frame(set = st, curve = M6.CURVES, parameters = vapply(M6.CURVES, function(cv) if (is.null(M6.FITS[[st]][[cv]])) NA_real_ else shift_curve_df(M6.FITS[[st]][[cv]]), numeric(1)),
+             mad_in_sample = apply(cv[1, , , drop = FALSE], 2, mean, na.rm = TRUE), mad_held_out = apply(cv[2, , , drop = FALSE], 2, mean, na.rm = TRUE), row.names = NULL)
+}))
+M6.CV$held_out_excess <- M6.CV$mad_held_out - M6.CV$mad_in_sample
+cat("\nEffective parameters and split-half cross-validation (median absolute residual, log2):\n"); print(M6.CV, digits = 3, row.names = FALSE)
 cat("\nQuadratic coefficients (vertex_x: where the quadratic turns; inside [x_min, x_max] means it turns back within the data):\n"); print(M6.COEF, digits = 3, row.names = FALSE)
 
 ## Figure: for each gene set, the genes with the six curves (left) and each curve's decile median residuals with +-2 SE (right), the margin dashed for scale
-M6.COL <- setNames(c("grey30", "#1b9e77", "#d95f02", "#7570b3", "#e7298a", "#66a61e"), M6.CURVES)
+M6.COL <- setNames(c("grey30", "#1b9e77", "#d95f02", "#7570b3", "#e7298a", "#66a61e", "#e6ab02", "#a6761d", "#1f78b4"), M6.CURVES)
 dir.create(CHECK.FIG.DIR, recursive = TRUE, showWarnings = FALSE)
 M6.PDF <- file.path(CHECK.FIG.DIR, "check_MID6_shift_fits.pdf")
 if (interactive()) dev.new(width = 12, height = 9, noRStudioGD = FALSE) else pdf(M6.PDF, width = 12, height = 9, useDingbats = FALSE)
@@ -113,8 +127,9 @@ cat(sprintf("\nFigure written to %s\n", normalizePath(M6.PDF, winslash = "/")))
 dir.create(CHECK.DIR, recursive = TRUE, showWarnings = FALSE)
 write.csv(M6.TAB, file.path(CHECK.DIR, "MID6_shift_fits.csv"), row.names = FALSE)
 write.csv(M6.COEF, file.path(CHECK.DIR, "MID6_shift_coef.csv"), row.names = FALSE)
-check_save("MID6", list(table = M6.TAB, summary = M6.SUMMARY, coef = M6.COEF, genes = M6.GENES,
-                        settings = list(min_count = MID6.MIN.COUNT, tau = MID6.TAU, bins = MID6.BINS, margin = MID6.MARGIN)), "run",
+write.csv(M6.CV, file.path(CHECK.DIR, "MID6_shift_cv.csv"), row.names = FALSE)
+check_save("MID6", list(table = M6.TAB, summary = M6.SUMMARY, coef = M6.COEF, cv = M6.CV, genes = M6.GENES,
+                        settings = list(min_count = MID6.MIN.COUNT, tau = MID6.TAU, bins = MID6.BINS, margin = MID6.MARGIN, cv_reps = MID6.CV.REPS)), "run",
            headline = sprintf("%s, %s: largest decile median residual %.2f, %d deciles beyond 2 SE", M6.SUMMARY$set, M6.SUMMARY$curve,
                               M6.SUMMARY$max_abs_median_residual, M6.SUMMARY$deciles_off),
            mc_error = "point estimates; SE of a median 1.2533 MAD / sqrt(n)", script = CHECK.SCRIPT)
