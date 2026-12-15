@@ -983,7 +983,8 @@ state_assign <- function(z, thr, cycle_levels) {
 median_se <- function(x) 1.2533 * mad(x) / sqrt(length(x))
 
 ## shift_curve_fit: one candidate curve for the hybrid noise shift, fitted to a data frame of genes with columns x (log2 mu_H) and d (the dominance contrast of
-## log2 phi): "line" and "quadratic" by least squares; "robust quadratic" by bisquare M-estimation (MASS::rlm), which gives far-off genes little weight;
+## log2 phi): "line" and "quadratic" by least squares; "robust line" and "robust quadratic" by bisquare M-estimation (MASS::rlm), which gives far-off genes
+## little weight (the robust line is the pipeline's shift, dom_shift_curve());
 ## "exp decay" d = a + b exp(-c x) by nls; "loess <span>" and "robust loess <span>" (family symmetric); "gam" a penalized regression spline (mgcv, basis
 ## dimension 10) whose smoothness REML chooses from the data. Returns the fit, or NULL when it does not converge (MID6).
 shift_curve_fit <- function(curve, dd) {
@@ -991,7 +992,7 @@ shift_curve_fit <- function(curve, dd) {
   if (startsWith(curve, "loess") || startsWith(curve, "robust loess"))
     return(loess(d ~ x, dd, span = as.numeric(sub(".* ", "", curve)), degree = 2, family = if (startsWith(curve, "robust")) "symmetric" else "gaussian"))
   switch(curve,
-    line = lm(d ~ x, dd), quadratic = lm(d ~ x + I(x^2), dd),
+    line = lm(d ~ x, dd), quadratic = lm(d ~ x + I(x^2), dd), `robust line` = MASS::rlm(d ~ x, dd, psi = MASS::psi.bisquare, maxit = 100),
     `robust quadratic` = MASS::rlm(d ~ x + I(x^2), dd, psi = MASS::psi.bisquare, maxit = 100),
     `exp decay` = tryCatch(nls(d ~ a + b * exp(-c * x), dd, start = list(a = min(dd$d), b = diff(range(quantile(dd$d, c(0.1, 0.9)))), c = 0.3)), error = function(e) NULL),
     gam = mgcv::gam(d ~ s(x, k = 10), data = dd, method = "REML"),

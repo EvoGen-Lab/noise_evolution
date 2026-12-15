@@ -267,6 +267,16 @@ each allele dispersion carries the per-cell split bias (Methods: Library split c
 per-genome mean from summed rescaled counts) are retired. B3 is now the closed loop of the split correction and F2 the large-N limits of ploidy_components() under
 binomial splits. Every other check uses the allele offsets and the per-cell eta, subset with its cells. No numbers below were recomputed with the new correction.
 
+## The shared shift is a robust line on calibrators (MID6, Dec 15)
+
+MID6 (`analysis/checks/dom_shift_fit_ckpt1.R`) fitted candidate curves for the shift to the genes themselves, from the Section 1 checkpoint (3,958 genes with phi > 0 in every group), with decile residuals and split-half cross-validation (20 splits).
+
+- **All genes.** Every least-squares curve left a pattern in the decile median residuals (positive near log2 mu_H 0.5 to 2; 3 to 5 deciles beyond 2 SE). The robust loess at spans 0.3 and 0.75 left none (largest 0.09). The pattern is the gap between the mean and the median of a skewed cloud.
+- **Calibrators by point estimates** (|total| and |trans| below tau). At tau 0.25 (135 genes) the decile SEs were too wide to tell curves apart, a REML spline chose 2 degrees of freedom, and the span-0.3 loess overfitted (held-out excess 0.18 to 0.21). At tau 0.5 (472 genes) the spline again chose 2 degrees of freedom, the robust quadratic's curvature was 0.0009, the line had the lowest held-out error of the least-squares fits (0.522) and the robust quadratic of the robust ones (0.505), and every loess did worse held out.
+- **All genes against calibrators** (robust quadratics, tau 0.5): 2.45 against 2.06 at log2 mu_H -1, 0.59 against 0.91 at 4, -0.04 against -0.18 at 9. The gap exceeds the 0.20 margin at low and middle expression and did not close with 3.5 times more calibrators, so divergent genes carry expression-dependent dominance in noise beyond the shared shift.
+
+Decision: the shift Xi is a straight line fitted by bisquare robust regression on the calibrators (`dom_shift_curve()`; it was a robust loess, span 0.3). On the tau-0.5 calibrators the robust fit was 1.83 - 0.23 log2 mu_H. The pipeline chooses calibrators by non-significant stage-1 tests, so its line will differ somewhat. The Methods text ("loess with a span of 0.3") needs updating to the line.
+
 ## Classification by direction (Nov 24)
 
 Implements the spec "Classification by direction: specification and Claude Code handoff" (claude.ai artifact Y9Vn84qUaxXJVf8ZebEJEr, revision 15) in Section 2.4 (`gene_dir.R`, `gene_dir.sub`) and in the quick look (`analysis/quicklook_angles.R`), with one shared gate and class rule (`dir_classify_table()`). Decisions taken with the user on Nov 24: both in one pass; margins of mu, beta and kappa scaled by the SE ratio to delta_phi = log2(1.15); staging continues while any margin test is unsettled; theta intervals at 1 - 2 alpha_FCR.

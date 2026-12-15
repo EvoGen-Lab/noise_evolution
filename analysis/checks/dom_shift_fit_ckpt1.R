@@ -2,7 +2,7 @@
 ### dom_shift_fit_ckpt1.R
 ### MID6: which curve should carry the hybrid's shared rise in dispersion, the shift that centres the inheritance contrasts? Each gene's dominance contrast of
 ### log2 phi, d = (log2 phi_Hc + log2 phi_He) / 2 - (log2 phi_Pc + log2 phi_Pe) / 2, is plotted against the per-genome hybrid mean log2 mu_H, and six curves
-### are fitted to the genes themselves: a straight line, a quadratic by least squares, a quadratic by robust regression (bisquare weights, so genes far from
+### are fitted to the genes themselves: a straight line by least squares and by robust regression (the pipeline's shift), a quadratic by least squares, a quadratic by robust regression (bisquare weights, so genes far from
 ### the shared rise, such as truly dominant genes, pull it little), an exponential decay to a floor, loess and robust loess at spans 0.3 and 0.75, and a
 ### penalized spline whose smoothness REML chooses (mgcv). Each curve is held at its end values beyond the range of the genes it was fitted to. Overfitting is
 ### measured by split-half cross-validation: each curve is fitted to a random half of the genes and judged on the other half, MID6.CV.REPS times; a curve
@@ -61,7 +61,7 @@ cat(sprintf("%d genes with phi > 0 in every group; %d calibrators (|total| and |
 ## The six curves, each fitted to one gene set and evaluated at x held within the set's range (the end values beyond it). The exponential decay
 ## d = a + b exp(-c x) is fitted by nls from starting values read off the data; a fit that does not converge is left out and reported.
 M6.SETS <- list(all = rep(TRUE, nrow(M6.GENES)), calibrators = M6.GENES$calibrator)
-M6.CURVES <- c("line", "quadratic", "robust quadratic", "exp decay", "loess 0.3", "robust loess 0.3", "loess 0.75", "robust loess 0.75", "gam")
+M6.CURVES <- c("line", "robust line", "quadratic", "robust quadratic", "exp decay", "loess 0.3", "robust loess 0.3", "loess 0.75", "robust loess 0.75", "gam")
 M6.FITS <- list(); M6.RANGE <- list(); M6.COEF <- NULL
 for (st in names(M6.SETS)) {
   dd <- M6.GENES[M6.SETS[[st]], c("x", "d")]; rx <- range(dd$x); M6.RANGE[[st]] <- rx
@@ -100,7 +100,7 @@ cat("\nEffective parameters and split-half cross-validation (median absolute res
 cat("\nQuadratic coefficients (vertex_x: where the quadratic turns; inside [x_min, x_max] means it turns back within the data):\n"); print(M6.COEF, digits = 3, row.names = FALSE)
 
 ## Figure: for each gene set, the genes with the six curves (left) and each curve's decile median residuals with +-2 SE (right), the margin dashed for scale
-M6.COL <- setNames(c("grey30", "#1b9e77", "#d95f02", "#7570b3", "#e7298a", "#66a61e", "#e6ab02", "#a6761d", "#1f78b4"), M6.CURVES)
+M6.COL <- setNames(c("grey30", "black", "#1b9e77", "#d95f02", "#7570b3", "#e7298a", "#66a61e", "#e6ab02", "#a6761d", "#1f78b4"), M6.CURVES)
 dir.create(CHECK.FIG.DIR, recursive = TRUE, showWarnings = FALSE)
 M6.PDF <- file.path(CHECK.FIG.DIR, "check_MID6_shift_fits.pdf")
 if (interactive()) dev.new(width = 12, height = 9, noRStudioGD = FALSE) else pdf(M6.PDF, width = 12, height = 9, useDingbats = FALSE)
