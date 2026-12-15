@@ -808,14 +808,13 @@ BOOT.CONTRASTS.REPS.INFER <- load_replicates("gene_boot", "BOOT.CONTRASTS", N.BO
 stopifnot(identical(sort(BOOT.CONTRASTS.REPS.INFER[[1]]$gene), sort(GENES.INFER)))
 ## ---- end cluster round trip 1 ----
 
-## Shared shift (Methods: Hybrid noise shift). Both hybrid alleles are noisier than the parents by an amount that falls with expression (checks MID1 to MID5). Xi
-## is one robust loess (span DOM.ADJ.SPAN) of the mid log2 dispersion contrast Delta_dom on log2 mu_H, the geometric per-genome hybrid mean of the allele fits on
-## all hybrid cells, over calibrator genes (DOM.ADJ.CAL: trans and total log2 dispersion contrasts with q >= DOM.ADJ.SIG in the BH families of the first stage,
+## Shared shift (Methods: Hybrid noise shift). Both hybrid alleles are noisier than the parents by an amount that falls with expression (checks MID1 to MID6). Xi
+## is one straight line, fitted by bisquare robust regression, of the mid log2 dispersion contrast Delta_dom on log2 mu_H, the geometric per-genome hybrid mean of
+## the allele fits on all hybrid cells, over calibrator genes (DOM.ADJ.CAL: trans and total log2 dispersion contrasts with q >= DOM.ADJ.SIG in the BH families of the first stage,
 ## and a finite observed Delta_dom, so no zero dispersion in any group), whose Delta_dom should sit near zero but for the shared shift. The calibrator set and the
 ## curve are both fixed from the observed data, Xi is evaluated at each gene's log2 mu_H within the calibrators' range and held at its end value beyond it, and
 ## DOM.SHIFT holds each gene's Xi: every later stage applies the same Xi in the observed data and in every replicate, so the tests and intervals treat Xi as known.
 DOM.ADJ.SIG  <- 0.05      # q threshold of the calibrator genes (trans and total log2 dispersion contrasts both at or above it)
-DOM.ADJ.SPAN <- 0.3       # loess span of the shared shift on log2 mu_H
 BOOT.STAGE1 <- BOOT.CONTRASTS.REPS.INFER[[1]]
 STAGE1.Q <- lapply(c(trans = "disp_trans_p", total = "disp_total_p"), function(k) p.adjust(BOOT.STAGE1[[k]], method = "BH"))
 DOM.ADJ.X <- local({
@@ -823,9 +822,11 @@ DOM.ADJ.X <- local({
   setNames(l, rownames(CONTRAST.FITS.INFER$HYB.SC))[BOOT.STAGE1$gene]
 })
 DOM.ADJ.CAL <- (STAGE1.Q$trans >= DOM.ADJ.SIG) %in% TRUE & (STAGE1.Q$total >= DOM.ADJ.SIG) %in% TRUE & is.finite(DOM.ADJ.X) & is.finite(BOOT.STAGE1$disp_mid_est)
-DOM.SHIFT <- setNames(dom_shift_curve(BOOT.STAGE1$disp_mid_est, DOM.ADJ.X, DOM.ADJ.CAL, DOM.ADJ.SPAN), BOOT.STAGE1$gene)
+DOM.SHIFT <- dom_shift_curve(BOOT.STAGE1$disp_mid_est, DOM.ADJ.X, DOM.ADJ.CAL)
+DOM.SHIFT.COEF <- attr(DOM.SHIFT, "coef"); DOM.SHIFT <- setNames(as.vector(DOM.SHIFT), BOOT.STAGE1$gene)
 DOM.SHIFT <- DOM.SHIFT[is.finite(DOM.SHIFT)]      # a gene without a finite log2 mu_H has no shift and no shifted contrasts
-cat(sprintf("Shared shift: %d calibrator genes of %d\n", sum(DOM.ADJ.CAL), nrow(BOOT.STAGE1)))
+cat(sprintf("Shared shift: %d calibrator genes of %d; Xi = %.3f %+.3f log2 mu_H, held at its end values outside log2 mu_H %.2f to %.2f\n", sum(DOM.ADJ.CAL),
+            nrow(BOOT.STAGE1), DOM.SHIFT.COEF[["intercept"]], DOM.SHIFT.COEF[["slope"]], DOM.SHIFT.COEF[["x_min"]], DOM.SHIFT.COEF[["x_max"]]))
 
 ## ---- Cluster round trip 2: Rscript gene_boot.R with GENE_BOOT_STAGE=2 (one task) ----
 ## The second stage reads gene_boot_inputs.rda and gene_shift_inputs.rda (DOM.SHIFT), reruns the first-stage draws with the fixed shift, and writes
@@ -1406,7 +1407,7 @@ save(GENES, GENES.INFER, GENE.TABLE, SPLIT.FITS.W, CONTRAST.FITS.INFER, PLOIDY.S
      N.COEXPR, SEED.COEXPR,
      SPLIT.IDX.MEAN, SPLIT.IDX.DISP, SPLIT.IDX.KBAL, SPLIT.IDX.BSIZE, SPLIT.FRAC, PILOT.RESOLVED, PARTITION.REPORT, PILOT.LOGPHI.SE, APPENDIX.D, ROUTE.CHECK, PHI.MU.COR,
      STATE.PROGRAM, STATE.MEMBERS, STATE.COND, STATE.SCORE.SUMMARY, COND.CONTRASTS, STATE.FLAG.SUMMARY, STATE.FLAGGED, STATE.FLAG.SIG,
-     PILOT.PRECISION, DROPOUT.AIC, DOM.ADJ.SUMMARY, DOM.ADJ.SIG, DOM.ADJ.SPAN, DOM.ADJ.CAL, DOM.SHIFT, DOM.SHIFT.DECILES, BOOT.STAGE1,
+     PILOT.PRECISION, DROPOUT.AIC, DOM.ADJ.SUMMARY, DOM.ADJ.SIG, DOM.ADJ.CAL, DOM.SHIFT, DOM.SHIFT.COEF, DOM.SHIFT.DECILES, BOOT.STAGE1,
      N.BOOT.STAGE, STAGE.N0, STAGE.GENES, BOOT.STAGE.COUNTS, K.LEVEL, K.SELECT, FIT.STATUS.COUNTS,
      DIR.DELTA, DIR.CHI, DIR.AB, DIR.ALLOCATION, DIR.STAGE.GENES, DIR.TABLE.INFER, DIR.ALPHA.FCR, DIR.CLASS, DIR.COUNTS, DIR.SENS, DIR.CHECKS,
      file = ckpt_path(2))

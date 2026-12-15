@@ -166,7 +166,7 @@
 ###     diet_for_markers() - strips a Seurat object to the counts and data layers FindMarkers needs, keeping the cluster job's input small.
 ###   13c. FUNCTIONS THE CLUSTER SCRIPTS RUN
 ###     pilot_split_se_one() - one gene's bootstrap SE of log(mu), log(phi), log kinetic balance and log burst size for the four datasets needed to compute A and B, the hybrid-allele covariances and the zero fractions.
-###     dom_shift_curve() - The shared shift Xi: one robust loess of the mid log2 dispersion contrast on log2 mu_H over calibrator genes, at every gene's log2 mu_H.
+###     dom_shift_curve() - The shared shift Xi: one robust (bisquare) line of the mid log2 dispersion contrast on log2 mu_H over calibrator genes, at every gene's log2 mu_H.
 ###     boot_contrasts_one() - one gene's bootstrap contrasts and sign-test p-values across all modes (the unit of work a cluster worker does): log2 and raw contrasts of phi, raw theta, burst size and kinetic balance from the same refits.
 ###     coexpr_bootstrap_one() - one bootstrap draw of the co-expression decomposition.
 ###     coexpr_acc_new() / coexpr_acc_fold() / coexpr_part_table() / coexpr_k_table() - The streaming co-expression accumulator; estimate, SE, z and p per pair; k and k_trans per pair.
@@ -4142,25 +4142,30 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
 ## ============================================================
 ## SHARED SHIFT (Methods: Hybrid noise shift)
 ## ============================================================
-## Both hybrid alleles are noisier than the parents by an amount that falls with expression (checks MID1 to MID5). The shift Xi(log2 mu_H) is one curve: a
-## robust loess of Delta_dom(log2 phi) (the mid contrast) on log2 mu_H (the geometric per-genome hybrid mean of the allele fits on all hybrid cells) over calibrator
-## genes, whose trans and total log2 dispersion contrasts are not significant at the first bootstrap stage and whose observed Delta_dom is finite, so their
+## Both hybrid alleles are noisier than the parents by an amount that falls with expression (checks MID1 to MID6). The shift Xi(log2 mu_H) is one straight
+## line: a robust (bisquare) regression of Delta_dom(log2 phi) (the mid contrast) on log2 mu_H (the geometric per-genome hybrid mean of the allele fits on all
+## hybrid cells) over calibrator genes, whose trans and total log2 dispersion contrasts are not significant at the first bootstrap stage and whose observed Delta_dom is finite, so their
 ## Delta_dom should sit near zero but for the shared shift. The calibrator set and the curve are fixed from the observed data (analysis.R Section 2.3), each
 ## gene's Xi is stored, and every later stage (boot_contrasts_one(shift = )) divides every hybrid-allele dispersion by 2^Xi when it forms the shifted contrasts,
 ## in the observed data and in every replicate, which removes Xi from every contrast of the hybrid with the parents on the log2 scale (-Xi for theta, Xi for
 ## beta, -2 Xi for kappa through the identities) and scales the hybrid allele values of every raw contrast that uses the hybrid. Nothing refits Xi or
 ## reselects calibrators inside the bootstrap.
 
-## dom_shift_curve: the shared rise at every gene's log2 mu_H (x), from a robust loess (family "symmetric", span) of d on x over the calibrator genes
-## (cal) with finite d and x. Genes outside the calibrators' range of x take the value at the nearest end. Returns one value per gene (NA where x is NA).
-## Applied once, to the observed mid contrasts (analysis.R Section 2.3).
-dom_shift_curve <- function(d, x, cal, span = 0.3) {
+## dom_shift_curve: the shared rise at every gene's log2 mu_H (x), from a straight line of d on x fitted to the calibrator genes (cal) with finite d and x by
+## bisquare M-estimation (MASS::rlm), which gives genes far from the shared rise, such as genes with real dominance among the calibrators, little weight. A line
+## carries the shift with two numbers: on the calibrators of the Section 1 checkpoint, a penalized spline chose two degrees of freedom and cross-validation
+## favoured no more flexible curve (check MID6). Genes outside the calibrators' range of x take the value at the nearest end. Returns one value per gene (NA where
+## x is NA), with the intercept and slope as attribute "coef". Applied once, to the observed mid contrasts (analysis.R Section 2.3).
+dom_shift_curve <- function(d, x, cal) {
+  stopifnot(length(d) == length(x), length(cal) == length(x), is.logical(cal))
   ok <- cal & is.finite(d) & is.finite(x)
-  stopifnot("too few calibrator genes with finite values for the loess" = sum(ok) >= 20)
-  xo <- x[ok]; dfit <- data.frame(xo = xo, yo = d[ok])
-  fit <- loess(yo ~ xo, data = dfit, span = span, family = "symmetric", degree = 2)
-  xc <- pmin(pmax(x, min(xo)), max(xo))
-  unname(predict(fit, newdata = data.frame(xo = xc)))
+  stopifnot("too few calibrator genes with finite values for the line" = sum(ok) >= 20)
+  xo <- x[ok]
+  fit <- MASS::rlm(d[ok] ~ xo, psi = MASS::psi.bisquare, maxit = 100)
+  b <- coef(fit)
+  out <- unname(b[[1]] + b[[2]] * pmin(pmax(x, min(xo)), max(xo)))
+  attr(out, "coef") <- c(intercept = unname(b[[1]]), slope = unname(b[[2]]), x_min = min(xo), x_max = max(xo), calibrators = sum(ok))
+  out
 }
 
 ## ============================================================

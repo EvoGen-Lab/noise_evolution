@@ -119,10 +119,13 @@ bs <- .boot_summary(c(NaN, NaN, 1:38)); bs2 <- .boot_summary(c(rep(NaN, 2), 1:11
 stopifnot(bs[["lo"]] == -Inf, bs[["hi"]] == Inf, bs[["se"]] == Inf, bs2[["lo"]] == 1, bs2[["hi"]] == 117)
 
 ## ---- the shared shift ----
-## the curve: a planted rise 2 - 0.25 x on calibrators is recovered and extrapolated flat beyond their range
+## the line: a planted rise 2 - 0.25 x on calibrators, with 10% of them carrying real dominance far above it, is recovered by the robust line (the dominant
+## genes get little weight) and held flat beyond the calibrators' range
 set.seed(3); ng <- 600; xs <- runif(ng, -1, 8); calg <- runif(ng) < 0.5 & xs < 7
-dmid <- 2 - 0.25 * xs + rnorm(ng, 0, 0.3); cf <- dom_shift_curve(dmid, xs, calg, 0.3)
-stopifnot(max(abs((cf - (2 - 0.25 * pmin(xs, max(xs[calg]))))[calg])) < 0.25, abs(median(dmid[calg] - cf[calg])) < 0.05,
+dmid <- 2 - 0.25 * xs + rnorm(ng, 0, 0.3) + ifelse(runif(ng) < 0.1, 2, 0); cf <- dom_shift_curve(dmid, xs, calg)
+cfc <- attr(cf, "coef")
+stopifnot(abs(cfc[["intercept"]] - 2) < 0.1, abs(cfc[["slope"]] + 0.25) < 0.03, cfc[["calibrators"]] == sum(calg),
+          max(abs((cf - (2 - 0.25 * pmin(xs, max(xs[calg]))))[calg])) < 0.15,
           isTRUE(all.equal(cf[xs > max(xs[calg])], rep(cf[which.max(replace(xs, !calg, -Inf))], sum(xs > max(xs[calg]))))))
 ## the second stage: every hybrid-allele dispersion divided by 2^Xi, with Xi fixed at its observed value. The log2 contrasts of the hybrid with the parents move
 ## by -Xi (disp, bsize) and +2 Xi (kbal), in the estimate and in every replicate; cis and trans log2 do not move; the raw hybrid values are divided by 2^Xi
