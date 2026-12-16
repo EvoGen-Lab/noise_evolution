@@ -195,7 +195,7 @@ check_save("B6", B6, "run", headline = sprintf("%s: truncated to zero by the cor
 ##############################################################################
 ## C1. Partition fractions and sizes (Methods: Estimating partition fractions)
 check_save("C1", list(report = PARTITION.REPORT, frac = SPLIT.FRAC), "run",
-           headline = sprintf("%s: gamma %.3f, f %.3f, cis %d, trans %d cells", PARTITION.REPORT$quantity, PARTITION.REPORT$gamma, PARTITION.REPORT$f, PARTITION.REPORT$n_cis, PARTITION.REPORT$n_trans),
+           headline = sprintf("%s: gamma %.3f, chi %.3f, cis %d, trans %d cells", PARTITION.REPORT$quantity, PARTITION.REPORT$gamma, PARTITION.REPORT$chi, PARTITION.REPORT$n_cis, PARTITION.REPORT$n_trans),
            mc_error = "pilot bootstrap; see PILOT.LOGPHI.SE", script = CHECK.SCRIPT)
 
 ##############################################################################
@@ -218,7 +218,7 @@ check_save("C2", C2, "run", headline = sprintf("slope of log variance on log n: 
            mc_error = "100 bootstrap replicates per fraction, 100 genes", script = CHECK.SCRIPT)
 
 ##############################################################################
-## C3. Equal precision of cis and trans at the pooled f: per-gene var_cis / var_trans from the bootstrap SEs, and gene-specific against pooled gamma
+## C3. Equal precision of cis and trans at the pooled chi: per-gene var_cis / var_trans from the bootstrap SEs, and gene-specific against pooled gamma
 C3 <- list()
 for (q in c("mean", "disp", "kbal", "bsize")) {
   r <- (BOOT.CONTRASTS[[paste0(q, "_cis_se")]] / BOOT.CONTRASTS[[paste0(q, "_trans_se")]])^2; r <- r[is.finite(r) & r > 0]
@@ -235,7 +235,7 @@ C6 <- local({
                    ks_p = vapply(list(SPLIT.IDX.MEAN, SPLIT.IDX.DISP, SPLIT.IDX.KBAL, SPLIT.IDX.BSIZE), function(s) suppressWarnings(ks.test(EXPO.HYB[s$c], EXPO.HYB[s$t])$p.value), numeric(1)))
   g <- intersect(GENES, BOOT.CONTRASTS$gene); bc <- BOOT.CONTRASTS[match(g, BOOT.CONTRASTS$gene), ]
   S <- check_streams(50, SEED.CHECKS + 16)
-  calls <- mclapply(seq_len(50), split_mean_calls, genes = g, yc = HYB.SC, ye = HYB.SE, expo_c = EXPO.HYB.SC, expo_e = EXPO.HYB.SE, depth = EXPO.HYB, f = SPLIT.FRAC$f_mean,
+  calls <- mclapply(seq_len(50), split_mean_calls, genes = g, yc = HYB.SC, ye = HYB.SE, expo_c = EXPO.HYB.SC, expo_e = EXPO.HYB.SE, depth = EXPO.HYB, chi = SPLIT.FRAC$chi_mean,
                     mu_pc = SPLIT.FITS$MIX.SC[g, "MU"], mu_pe = SPLIT.FITS$MIX.SE[g, "MU"], se_cis = bc$mean_cis_se, se_trans = bc$mean_trans_se, streams = S, mc.cores = CORES)
   mc <- sapply(calls, function(x) x[, "cis"]); mt <- sapply(calls, function(x) x[, "trans"])
   list(ks = ks, changed_cis = mean(rowSums(mc) > 0 & rowSums(mc) < ncol(mc)), changed_trans = mean(rowSums(mt) > 0 & rowSums(mt) < ncol(mt)), genes = length(g))
@@ -339,7 +339,7 @@ check_save("A4_data", A4D, "run",
                                 min(A4D$within[grepl("raw", rownames(A4D$within)), 2]), max(A4D$within[grepl("raw", rownames(A4D$within)), 2])),
                         sprintf("%s: median %.3f (IQR %.3f to %.3f)", sub("^cor_dmu_dphi_", "", rownames(A4D$contrasts)), A4D$contrasts[, 2], A4D$contrasts[, 1], A4D$contrasts[, 3])),
            mc_error = sprintf("%d genes, %d replicates; SE of one gene's correlation about %.3f", length(SUB.GENES), N.CHECK.BOOT, 1 / sqrt(N.CHECK.BOOT - 3)), script = CHECK.SCRIPT)
-A6 <- col_quartiles(STATS.CK, grep("^(cor_beta_theta|cor_kappa_mu|se_ratio_kappa_theta|se_ratio_logphi_logmu)\\.(MIX\\.S[CE]|HYB\\.S[CE])$", colnames(STATS.CK)))
+A6 <- col_quartiles(STATS.CK, grep("^(cor_beta_alpha|cor_kappa_mu|se_ratio_kappa_alpha|se_ratio_logphi_logmu)\\.(MIX\\.S[CE]|HYB\\.S[CE])$", colnames(STATS.CK)))
 check_save("A6", A6, "run", headline = sprintf("%s: median %.3f (IQR %.3f to %.3f)", rownames(A6), A6[, 2], A6[, 1], A6[, 3]),
            mc_error = sprintf("%d genes, %d replicates", length(SUB.GENES), N.CHECK.BOOT), script = CHECK.SCRIPT)
 C7D <- col_quartiles(STATS.CK, c("cor_mu_Hc_phi_He_kbal", "cor_mu_He_phi_Hc_kbal", "cor_mu_Hc_phi_He_bsize", "cor_mu_He_phi_Hc_bsize"))

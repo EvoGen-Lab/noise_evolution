@@ -2,7 +2,7 @@
 ### fit_dispersion_check.R
 ### Local unit check of fit_dispersion(): the weighted method of moments of Appendix C recovers phi without systematic bias under
 ### uneven exposures, its library split correction recovers the gene's phi when the offsets carry a binomial split error, a converged estimate is a fixed point of the Appendix C update
-### and sparse counts return a recorded convergence status, and the NB wrapper .fit_one() keeps its c(mu, disp, theta) output.
+### and sparse counts return a recorded convergence status, and the NB wrapper .fit_one() keeps its c(mu, disp, alpha) output.
 ### Needs   : R/functions.R. Writes nothing; stops with an error when a check fails.
 ###############################################################
 suppressWarnings(suppressMessages(source("R/functions.R")))
@@ -42,7 +42,7 @@ f <- fit_dispersion(rpois(200, 5), rep(1, 200), 0, "weighted")
 stopifnot(f[["boundary"]] == 1 || f[["disp"]] > 0, is.finite(f[["disp_raw"]]))
 
 ## the NB wrapper keeps its three named outputs
-stopifnot(identical(names(.fit_one(rnbinom(50, mu = 3, size = 2), rep(1, 50))), c("mu", "disp", "theta")))
+stopifnot(identical(names(.fit_one(rnbinom(50, mu = 3, size = 2), rep(1, 50))), c("mu", "disp", "alpha")))
 
 ## the matrix fitter: a cell with no exposure is left out together with its split variance, and each method gives the per-gene fit_dispersion() values
 mat <- rbind(g1 = rnbinom(80, mu = 3, size = 2), g2 = rnbinom(80, mu = 1, size = 5)); e <- rlnorm(80, 0, 0.3); e[5] <- 0; et <- runif(80, 0, 0.01)

@@ -1,11 +1,11 @@
 ###############################################################
 ### contrast_functions_check.R
 ### Local checks of the contrast machinery (Methods: Contrasts, Tests of contrasts, Dominance, Shared shift) on small synthetic designs: the weighted contrasts
-### and the per-genome hybrid (geometric means on the log2 scale, arithmetic on the raw scale; averages of the allele values for raw theta, beta and kappa), the
+### and the per-genome hybrid (geometric means on the log2 scale, arithmetic on the raw scale; averages of the allele values for raw alpha, beta and kappa), the
 ### dominance and inheritance contrasts on the trans cells, the bootstrap sign test (sign_boot_p(): null side, ties, undefined replicates, p floor), a run of
 ### boot_contrasts_one() on 21 datasets with few draws (gate, p-values, the equality of the log2 and raw dispersion tests for total and cis, the moment flag,
-### the resampling of make_draws()), the shared shift (boot_contrasts_one(shift = ): the log2 dominance contrasts move by -Xi, -2 Xi of kappa reversed, cis and
-### trans log2 unchanged, raw hybrid values divided by 2^Xi), the degree of dominance k and its distribution (.ratio_cdf()), the equivalence test
+### the resampling of make_draws()), the shared shift (boot_contrasts_one(shift = ): the log2 dominance contrasts move by -log2 Xi, -2 log2 Xi of kappa reversed, cis and
+### trans log2 unchanged, raw hybrid values divided by Xi), the degree of dominance k and its distribution (.ratio_cdf()), the equivalence test
 ### (equiv_boot_p()), the cis minus trans contrast and the equivalence columns of boot_contrasts_one(margin = ), the staging rule (stage_unsettled()), the
 ### two-test classes with their equivalence splits (classify_two_test(), two_test_class()), for genes and for co-expression pairs (coexpr_two_test_class()).
 ### Needs   : R/functions.R. Writes nothing; stops with an error when a check fails.
@@ -34,15 +34,15 @@ stopifnot(.contrast_value("total", list(MIX.SC = 0, MIX.SE = 1)) == -Inf,
 ## no contrast uses the allele fits of all hybrid cells or the summed counts
 stopifnot(!any(c("HYB.SC", "HYB.SE", "HYB.COMB") %in% unlist(.MODES)), all(unlist(.MODES) %in% .CONTRAST.GROUPS))
 
-## ---- raw kinetic quantities: hybrid values are averages of the allele values, theta and kappa infinite at phi = 0 ----
+## ---- raw kinetic quantities: hybrid values are averages of the allele values, alpha and kappa infinite at phi = 0 ----
 mu4 <- list(MIX.SC = 2, MIX.SE = 3, HYT.SC.N = 4, HYT.SE.N = 1, HYT.SC.Z = 4, HYT.SE.Z = 1, HYT.SC.K = 4, HYT.SE.K = 1)
 ph4 <- list(MIX.SC = 0.2, MIX.SE = 0.4, HYT.SC.N = 0.1, HYT.SE.N = 0.3, HYT.SC.Z = 0.1, HYT.SE.Z = 0.3, HYT.SC.K = 0.1, HYT.SE.K = 0.3)
-stopifnot(abs(.contrast_burst_raw("mid", mu4, ph4, "theta") - (0.5 * (1 / 0.1 + 1 / 0.3) - 0.5 * (1 / 0.2 + 1 / 0.4))) < 1e-12,
+stopifnot(abs(.contrast_burst_raw("mid", mu4, ph4, "alpha") - (0.5 * (1 / 0.1 + 1 / 0.3) - 0.5 * (1 / 0.2 + 1 / 0.4))) < 1e-12,
           abs(.contrast_burst_raw("par_sc", mu4, ph4, "bsize") - (0.5 * (4 * 0.1 + 1 * 0.3) - 2 * 0.2)) < 1e-12,
           abs(.contrast_burst_raw("par_se", mu4, ph4, "kbal") - (0.5 * (1 / (4 * 0.1^2) + 1 / (1 * 0.3^2)) - 1 / (3 * 0.4^2))) < 1e-12,
-          .contrast_burst_raw("total", mu4, list(MIX.SC = 0, MIX.SE = 0.4), "theta") == Inf,
+          .contrast_burst_raw("total", mu4, list(MIX.SC = 0, MIX.SE = 0.4), "alpha") == Inf,
           .contrast_burst_raw("total", mu4, list(MIX.SC = 0.2, MIX.SE = 0), "kbal") == -Inf,
-          is.nan(.contrast_burst_raw("total", mu4, list(MIX.SC = 0, MIX.SE = 0), "theta")),
+          is.nan(.contrast_burst_raw("total", mu4, list(MIX.SC = 0, MIX.SE = 0), "alpha")),
           .contrast_burst_raw("total", mu4, list(MIX.SC = 0, MIX.SE = 0.4), "bsize") == -3 * 0.4)
 
 ## ---- the bootstrap sign test ----
@@ -94,8 +94,8 @@ for (d in draws) for (k in names(splits)) {
 }
 bo <- do.call(rbind, lapply(gn, boot_contrasts_one, expos = E, fits = FITS, mats = M, draws = draws, etas = ET, gates = GATES, methods = c("NB", "weighted")))
 pcols <- as.vector(outer(names(.NB.QUANTITIES), .OUT_MODES, function(q, m) paste0(q, "_", m, "_p")))
-stopifnot(nrow(bo) == G, all(c("mean_mid_est", "disp_par_sc_se", "kbal_cis_est", "bsize_trans_est", "wkbal_mid_est", "rkbal_total_est", "rbsize_cis_est", "rtheta_mid_lo",
-                               "wrtheta_cis_est", "disp_inh_c_est", "mean_inh_e_p", "wdisp_mid_lo", "cor_cis", pcols) %in% names(bo)),
+stopifnot(nrow(bo) == G, all(c("mean_mid_est", "disp_par_sc_se", "kbal_cis_est", "bsize_trans_est", "wkbal_mid_est", "rkbal_total_est", "rbsize_cis_est", "ralpha_mid_lo",
+                               "wralpha_cis_est", "disp_inh_c_est", "mean_inh_e_p", "wdisp_mid_lo", "cor_cis", pcols) %in% names(bo)),
           !any(grepl("^w.*_p$|^a|^k_|^kt_|_flag$", names(bo))),
           all(is.na(unlist(bo[pcols])) | (unlist(bo[pcols]) >= 2 / (length(draws) + 1) & unlist(bo[pcols]) <= 1)))
 ## the moment flag of analysis.R Section 2.3, set after the stages are merged: the weighted estimate outside the Cox-Reid percentile interval of the final
@@ -119,7 +119,7 @@ local({
   stopifnot(all(flags[[2]][d %in% TRUE]), !identical(flags[[1]], flags[[2]]))
 })
 for (md in c("total", "cis")) stopifnot(isTRUE(all.equal(bo[[paste0("disp_", md, "_p")]], bo[[paste0("rdisp_", md, "_p")]])),
-                                        isTRUE(all.equal(bo[[paste0("disp_", md, "_p")]], bo[[paste0("rtheta_", md, "_p")]])))
+                                        isTRUE(all.equal(bo[[paste0("disp_", md, "_p")]], bo[[paste0("ralpha_", md, "_p")]])))
 ## burst size comes from its own partition, with the mean and the dispersion of the same cells
 ## (a gene with phi > 0 in every dataset; a zero observed phi leaves no log2 estimate)
 gp <- which(vapply(gn, function(g) all(unlist(fit_group_values(FITS[.CONTRAST.GROUPS], g)$disp) > 0), logical(1)))[1]
@@ -148,7 +148,7 @@ for (q in setdiff(.CLASS.QUANTITIES, .SUPP.QUANTITIES)) {
             all(is.na(bm[[paste0(q, "_cmt_pe")]]) | (bm[[paste0(q, "_cmt_pe")]] >= 1 / (length(draws) + 1) & bm[[paste0(q, "_cmt_pe")]] <= 1)))
 }
 stopifnot(all(paste0(rep(setdiff(.CLASS.QUANTITIES, .SUPP.QUANTITIES), each = 5), "_", .DOM.MODES, "_pe") %in% names(bm)), !any(grepl("^mdisp_", names(bm))),
-          !any(grepl("^(rdisp|rtheta|rbsize|rkbal)_.*_pe$", names(bm))), isTRUE(all.equal(bm[names(bo)[names(bo) %in% names(bm) & !grepl("^w", names(bo))]],
+          !any(grepl("^(rdisp|ralpha|rbsize|rkbal)_.*_pe$", names(bm))), isTRUE(all.equal(bm[names(bo)[names(bo) %in% names(bm) & !grepl("^w", names(bo))]],
                                                                                               bo[names(bo)[names(bo) %in% names(bm) & !grepl("^w", names(bo))]], check.attributes = FALSE)))
 ## the mean-adjusted dispersion: with a flat zero trend in every group it equals the dispersion contrasts exactly (estimate, SE, p-value); with a constant
 ## trend c per group it moves each contrast by minus the same contrast of the constants (total -(cPc - cPe), cis -(cHc - cHe), inh_c -(cHc - cPc), and so on)
@@ -310,20 +310,20 @@ cfc <- attr(cf, "coef")
 stopifnot(abs(cfc[["intercept"]] - 2) < 0.1, abs(cfc[["slope"]] + 0.25) < 0.03, cfc[["calibrators"]] == sum(calg),
           max(abs((cf - (2 - 0.25 * pmin(xs, max(xs[calg]))))[calg])) < 0.15,
           isTRUE(all.equal(cf[xs > max(xs[calg])], rep(cf[which.max(replace(xs, !calg, -Inf))], sum(xs > max(xs[calg]))))))
-## the second stage: every hybrid-allele dispersion divided by 2^Xi, with Xi fixed at its observed value. The log2 contrasts of the hybrid with the parents move
-## by -Xi (disp, bsize) and +2 Xi (kbal), in the estimate and in every replicate; cis and trans log2 do not move; the raw hybrid values are divided by 2^Xi
-XI <- 0.8; SH <- setNames(rep(XI, G), gn)
+## the second stage: every hybrid-allele dispersion divided by Xi, with log2 Xi fixed at its observed value. The log2 contrasts of the hybrid with the parents move
+## by -log2 Xi (disp, bsize) and +2 log2 Xi (kbal), in the estimate and in every replicate; cis and trans log2 do not move; the raw hybrid values are divided by Xi
+LOG2.XI <- 0.8; SH <- setNames(rep(LOG2.XI, G), gn)
 ba <- boot_contrasts_one("g1", E, FITS, M, draws, ET, gates = GATES, shift = SH)
 b0 <- boot_contrasts_one("g1", E, FITS, M, draws, ET, gates = GATES)
-for (md in .DOM.MODES) stopifnot(abs(ba[[paste0("adisp_", md, "_est")]] - (b0[[paste0("disp_", md, "_est")]] - XI)) < 1e-12,
-                                 abs(ba[[paste0("absize_", md, "_est")]] - (b0[[paste0("bsize_", md, "_est")]] - XI)) < 1e-12,
-                                 abs(ba[[paste0("akbal_", md, "_est")]] - (b0[[paste0("kbal_", md, "_est")]] + 2 * XI)) < 1e-12,
-                                 abs(ba[[paste0("adisp_", md, "_lo")]] - (b0[[paste0("disp_", md, "_lo")]] - XI)) < 1e-12)
+for (md in .DOM.MODES) stopifnot(abs(ba[[paste0("adisp_", md, "_est")]] - (b0[[paste0("disp_", md, "_est")]] - LOG2.XI)) < 1e-12,
+                                 abs(ba[[paste0("absize_", md, "_est")]] - (b0[[paste0("bsize_", md, "_est")]] - LOG2.XI)) < 1e-12,
+                                 abs(ba[[paste0("akbal_", md, "_est")]] - (b0[[paste0("kbal_", md, "_est")]] + 2 * LOG2.XI)) < 1e-12,
+                                 abs(ba[[paste0("adisp_", md, "_lo")]] - (b0[[paste0("disp_", md, "_lo")]] - LOG2.XI)) < 1e-12)
 stopifnot(!any(c("adisp_cis_est", "adisp_trans_est", "adisp_total_est", "ardisp_total_est", "amean_mid_est") %in% names(ba)),
-          all(c("ardisp_cis_est", "ardisp_trans_est", "artheta_mid_p") %in% names(ba)))
-fvn <- fv1$disp; fvn[startsWith(names(fvn), "HY")] <- lapply(fvn[startsWith(names(fvn), "HY")], function(z) z / 2^XI)
+          all(c("ardisp_cis_est", "ardisp_trans_est", "aralpha_mid_p") %in% names(ba)))
+fvn <- fv1$disp; fvn[startsWith(names(fvn), "HY")] <- lapply(fvn[startsWith(names(fvn), "HY")], function(z) z / 2^LOG2.XI)
 stopifnot(abs(ba$ardisp_cis_est - .contrast_raw("cis_n", fvn)) < 1e-12, abs(ba$ardisp_trans_est - .contrast_raw("trans_n", fvn)) < 1e-12,
-          abs(ba$ardisp_cis_est - b0$rdisp_cis_est / 2^XI) < 1e-12)
+          abs(ba$ardisp_cis_est - b0$rdisp_cis_est / 2^LOG2.XI) < 1e-12)
 ## the degree of dominance k = 2 Delta_dom / Delta_total from the shifted Delta_dom, with its distribution at -1, 0 and 1
 stopifnot(abs(ba$k_disp_est - 2 * ba$adisp_mid_est / ba$disp_total_est) < 1e-12, abs(ba$kt_disp_est - 2 * ba$adisp_mid_est / ba$disp_trans_est) < 1e-12,
           abs(ba$k_mean_est - 2 * ba$mean_mid_est / ba$mean_total_est) < 1e-12, ba$k_disp_F0 >= ba$k_disp_G0, ba$k_disp_F1 >= ba$k_disp_F0)
@@ -398,7 +398,7 @@ stopifnot(max(abs(dz0$total - dz0$cis - dz0$trans)) < 1e-12, max(abs(nz$trans - 
 G2 <- GATES; G2["g1", "log_cis"] <- FALSE; G2["g1", "kbal_trans"] <- FALSE; G2["g1", "bsize_cis"] <- FALSE
 b2 <- boot_contrasts_one("g1", E, FITS, M, draws, ET, gates = G2)
 stopifnot(is.na(b2$disp_cis_est), is.na(b2$bsize_cis_se), is.na(b2$kbal_trans_est), !is.na(b2$mean_cis_est), !is.na(b2$disp_trans_est),
-          is.na(b2$disp_cis_p), is.na(b2$rtheta_cis_p), is.na(b2$kbal_trans_p), is.na(b2$rkbal_trans_p), !is.na(b2$rdisp_cis_p), !is.na(b2$disp_trans_p), !is.na(b2$bsize_trans_p))
+          is.na(b2$disp_cis_p), is.na(b2$ralpha_cis_p), is.na(b2$kbal_trans_p), is.na(b2$rkbal_trans_p), !is.na(b2$rdisp_cis_p), !is.na(b2$disp_trans_p), !is.na(b2$bsize_trans_p))
 stopifnot(zero_fail_frac(c(0, 0.1, NA, 0.2)) == 0.5, zero_fail_frac(c(0.1, NaN)) == 0.5, zero_fail_frac(c(0.1, 0.2)) == 0, is.na(zero_fail_frac(numeric(0))))
 
 ## a call with no classifiable gene returns one NA row per gene (no recycling over the labels)

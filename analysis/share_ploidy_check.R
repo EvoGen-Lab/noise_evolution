@@ -4,7 +4,7 @@
 ### Hybrid cells have a latent transcriptome share s_i, a hybrid library L_H (small, so the split error is visible) and an observed Sc library
 ### L_Hc ~ Binomial(L_H, s_i); each allele is offset by its own library over D. Each gene has per-genome rates, a shared extrinsic deviation v (variance
 ### sigma_v) and private intrinsic deviations q_c, q_e (variance sigma_q), all shifted exponentials with mean zero; counts are Poisson. With the split variances
-### of split_eta() the corrected estimators recover sigma_v, sigma_q, pi and the ploidy shifts Lambda and Lambda_raw; without them (eta = 0, the star
+### of split_eta() the corrected estimators recover sigma_v, sigma_q, c_share and the ploidy shifts Lambda and Lambda_raw; without them (eta = 0, the star
 ### estimators) sigma_q is biased upward, as Appendix D derives.
 ### Needs   : R/functions.R. Writes nothing; stops with an error when a check fails.
 ###############################################################
@@ -23,12 +23,12 @@ Yc <- Ye <- matrix(0, nrow(genes), N); truth <- list()
 for (g in seq_len(nrow(genes))) {
   v <- shexp(genes$sv[g]); ac <- 1 + v + shexp(genes$sq[g]); ae <- 1 + v + shexp(genes$sq[g])
   Yc[g, ] <- rpois(N, L / D * si * genes$mu_c[g] * ac); Ye[g, ] <- rpois(N, L / D * (1 - si) * genes$mu_e[g] * ae)
-  pi <- sum(L * si) * genes$mu_c[g] / (sum(L * si) * genes$mu_c[g] + sum(L * (1 - si)) * genes$mu_e[g]); wsq <- pi^2 + (1 - pi)^2
-  truth[[g]] <- c(pi = pi, Lambda = log2((genes$sv[g] + genes$sq[g]) / (genes$sv[g] + wsq * genes$sq[g])), Lambda_raw = (1 - wsq) * genes$sq[g])
+  c_share <- sum(L * si) * genes$mu_c[g] / (sum(L * si) * genes$mu_c[g] + sum(L * (1 - si)) * genes$mu_e[g]); wsq <- c_share^2 + (1 - c_share)^2
+  truth[[g]] <- c(c_share = c_share, Lambda = log2((genes$sv[g] + genes$sq[g]) / (genes$sv[g] + wsq * genes$sq[g])), Lambda_raw = (1 - wsq) * genes$sq[g])
 }
 tr <- do.call(rbind, truth)
 pc <- ploidy_components(Yc, Ye, oc, oe, eta)
-stopifnot(all(abs(pc$sigma_v - genes$sv) < 0.01), all(abs(pc$sigma_q - genes$sq) < 0.01), all(abs(pc$pi - tr[, "pi"]) < 0.002),
+stopifnot(all(abs(pc$sigma_v - genes$sv) < 0.01), all(abs(pc$sigma_q - genes$sq) < 0.01), all(abs(pc$c_share - tr[, "c_share"]) < 0.002),
           all(abs(pc$Lambda - tr[, "Lambda"]) < 0.02), all(abs(pc$Lambda_raw - tr[, "Lambda_raw"]) < 0.01), all(pc$good))
 ## without the split variances the star estimators keep the split error, which raises sigma_q (Appendix D)
 pc0 <- ploidy_components(Yc, Ye, oc, oe, list(Hc = numeric(N), He = numeric(N), x = numeric(N)))

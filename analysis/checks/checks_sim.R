@@ -221,15 +221,15 @@ if (any(c("F3", "F4") %in% RUN.CHECKS)) {
 
 ##############################################################################
 ## C4. Internal pilot invariance (Methods: Estimating partition fractions; Wittes and Brittain 1990)
-# Under the null the cis and trans sign tests should keep their size whether f is estimated from bootstrap variances of the same cells or fixed in advance.
+# Under the null the cis and trans sign tests should keep their size whether chi is estimated from bootstrap variances of the same cells or fixed in advance.
 if ("C4" %in% RUN.CHECKS) {
   nd <- ceiling(40 * CHECK.SIZE); S <- check_streams(nd, SEED.CHECKS + 10)
-  C4 <- do.call(rbind, mclapply(seq_len(nd), c4_dataset, G = 100, mu_grid = c(0.3, 1, 3, 10), phi = 0.3, B_pilot = 50, B = 499, f_fixed = 0.4, pools = POOLS,
+  C4 <- do.call(rbind, mclapply(seq_len(nd), c4_dataset, G = 100, mu_grid = c(0.3, 1, 3, 10), phi = 0.3, B_pilot = 50, B = 499, chi_fixed = 0.4, pools = POOLS,
                                 streams = S, mc.cores = CORES))
   tab <- do.call(rbind, lapply(c("p_cis_est", "p_trans_est", "p_cis_fixed", "p_trans_fixed"), function(k) data.frame(arm = k, size_table(C4[[k]]))))
   check_save("C4", list(pvalues = C4, size = tab), "run",
              headline = c(sprintf("%s: rejection at 0.05 %.4f (SE %.4f), KS p %.3g", tab$arm, tab$reject_0.05, tab$se_0.05, tab$ks_p),
-                          sprintf("estimated f: median %.3f (range %.3f to %.3f)", median(unique(C4$f_est)), min(C4$f_est), max(C4$f_est))),
+                          sprintf("estimated chi: median %.3f (range %.3f to %.3f)", median(unique(C4$chi_est)), min(C4$chi_est), max(C4$chi_est))),
              mc_error = "binomial SE per arm", script = CHECK.SCRIPT)
 }
 

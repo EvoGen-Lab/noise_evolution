@@ -1,6 +1,6 @@
 ###############################################################
 ### sign_boot_test.R
-### P1: the pipeline's bootstrap sign test (sign_boot_p()) for every dispersion-family contrast (phi, theta, beta, kappa, on the log2 and raw scales): its
+### P1: the pipeline's bootstrap sign test (sign_boot_p()) for every dispersion-family contrast (phi, alpha, beta, kappa, on the log2 and raw scales): its
 ### type I error near zero dispersion, its power, and the cost of counting ties and undefined replicates on the null side. The procedure under test
 ### (sign_boot_cell(), sign_boot_p()):
 ###   1. Observed fits: a failed fit gives no contrast; a zero phi gives no log2 estimate, while the raw estimate stands. P1 tests the log2 contrast at an

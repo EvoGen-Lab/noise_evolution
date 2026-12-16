@@ -133,7 +133,7 @@ BCs <- data.frame(gene = 1:Gs, mean_total_est = tm + rnorm(Gs, 0, 0.1), mean_tot
 sc <- struct_coupling_row("total", BCs, B = 200)
 stopifnot(sc$disp_bsize_lo <= 0, sc$disp_bsize_hi >= 0, sc$mean_kbal_lo <= 0, sc$mean_kbal_hi >= 0)
 
-## the fixed shared shift: the conditioned shifted contrasts move by -Xi (log2 dispersion of the hybrid against the parents), cis log2 has no shifted column
+## the fixed shared shift: the conditioned shifted contrasts move by -log2 Xi (log2 dispersion of the hybrid against the parents), cis log2 has no shifted column
 cs <- cond_contrasts_one(genes[1], d0$expos, d0$mats, draws, ETAS, d0$state, shift = setNames(0.8, genes[1]))
 stopifnot(abs(cs$cadisp_mid_est - (cs$cdisp_mid_est - 0.8)) < 1e-12, abs(cs$dadisp_mid_est - cs$ddisp_mid_est) < 1e-12, !"cadisp_cis_est" %in% names(cs),
           "cardisp_cis_est" %in% names(cs))

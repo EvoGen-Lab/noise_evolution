@@ -148,7 +148,7 @@ if ("M1" %in% MSE.RUN) {
 # A bias that both groups of a contrast share cancels in their log2 ratio, so the estimator error that matters for the tests is the error of the contrast.
 # Each grid cell simulates the two parents and the two alleles of every hybrid cell on the observed offsets (mse_contrast_cell()), with the alleles sharing
 # an extrinsic factor of variance MSE.C.EXT.SHARE x the smaller allele dispersion. The hybrid cells are ordered by depth and split depth-balanced into cis
-# and trans cells at MSE.C.F.CIS (split_indices_by_depth(), as Section 2.2). Three designs set the true log2 dispersion ratios: null (all equal), cis (the
+# and trans cells at MSE.C.CHI.CIS (split_indices_by_depth(), as Section 2.2). Three designs set the true log2 dispersion ratios: null (all equal), cis (the
 # alleles and the parents differ by MSE.C.EFFECT, so cis = total = effect and trans = 0) and trans (only the parents differ, so trans = total = effect and
 # cis = 0); in each, the reference dispersion is the grid phi on the Sc side. mu takes MSE.C.N.MU values of the M1 grid and phi the M1 values. The bias,
 # variance and MSE of the log2 total, cis and trans contrasts are computed over the datasets in which the contrast is defined (every group phi > 0), with
@@ -157,10 +157,10 @@ if ("M2" %in% MSE.RUN) {
   MSE.C.R          <- 300                   # simulated datasets per cell
   MSE.C.N.MU       <- 5                     # mu values taken from MSE.MU, evenly spread over its range
   MSE.C.EFFECT     <- 1                     # log2 dispersion ratio of the cis and trans designs
-  MSE.C.F.CIS      <- 0.5                   # fraction of the hybrid cells in the cis partition
+  MSE.C.CHI.CIS    <- 0.5                   # partition fraction chi: the share of the hybrid cells in the cis partition
   MSE.C.EXT.SHARE  <- 0.5                   # extrinsic variance shared by the two alleles of a cell, as a fraction of the smaller allele dispersion
   MSE.C.MU <- MSE.MU[unique(round(seq(1, length(MSE.MU), length.out = MSE.C.N.MU)))]
-  MSE.C.HYB.SPLIT <- local({ ord <- order(MSE.EXPOS$H, decreasing = TRUE); sp <- split_indices_by_depth(length(ord), MSE.C.F.CIS); list(c = ord[sp$c], t = ord[sp$t]) })
+  MSE.C.HYB.SPLIT <- local({ ord <- order(MSE.EXPOS$H, decreasing = TRUE); sp <- split_indices_by_depth(length(ord), MSE.C.CHI.CIS); list(c = ord[sp$c], t = ord[sp$t]) })
   MSE.C.GRID <- rbind(expand.grid(family = MSE.FAMILIES, mu = MSE.C.MU, phi = MSE.PHI, design = "null", effect = 0, stringsAsFactors = FALSE),
                       expand.grid(family = MSE.FAMILIES, mu = MSE.C.MU, phi = MSE.PHI, design = c("cis", "trans"), effect = MSE.C.EFFECT, stringsAsFactors = FALSE))
   MSE.C.STREAMS <- check_streams(nrow(MSE.C.GRID), SEED.MSE + 1)
@@ -181,7 +181,7 @@ if ("M2" %in% MSE.RUN) {
   write.csv(M2, file.path(CHECK.DIR, "M2_contrast_mse.csv"), row.names = FALSE)
   write.csv(M2.WIDE, file.path(CHECK.DIR, "M2_contrast_mse_ratio.csv"), row.names = FALSE)
   check_save("M2", list(cells = M2, wide = M2.WIDE, summary = M2.SUMMARY, mu = MSE.C.MU, phi = MSE.PHI, hyb_split = MSE.C.HYB.SPLIT,
-                        settings = list(R = MSE.C.R, effect = MSE.C.EFFECT, f_cis = MSE.C.F.CIS, ext_share = MSE.C.EXT.SHARE)), "run",
+                        settings = list(R = MSE.C.R, effect = MSE.C.EFFECT, chi_cis = MSE.C.CHI.CIS, ext_share = MSE.C.EXT.SHARE)), "run",
              headline = sprintf("%s %s design, %s: Cox-Reid contrast MSE lower by > 2 SE in %d of %d cells, higher in %d; median MSE ratio CR / MoM %.3f",
                                 M2.SUMMARY$contrast, M2.SUMMARY$design, M2.SUMMARY$family, M2.SUMMARY$cr_better, M2.SUMMARY$cells, M2.SUMMARY$mom_better, M2.SUMMARY$median_ratio),
              mc_error = sprintf("SE over %d batches of %d datasets per cell", MSE.NBATCH, MSE.C.R / MSE.NBATCH), script = CHECK.SCRIPT)
@@ -249,7 +249,7 @@ if ("M3" %in% MSE.RUN) {
   print(M3[, c("mu", "phi", "p", "J", "estimator", "contrast", "tested", "type1_05", "type1_05_se", "sd_ratio", "rare_split_share", "type1_05_rare_split")], digits = 3, row.names = FALSE)
   write.csv(M3, file.path(CHECK.DIR, "M3_rare_state_type1.csv"), row.names = FALSE)
   M3.FLAG <- M3[M3$type1_05 - 0.05 > 2 * M3$type1_05_se & is.finite(M3$type1_05_se), ]
-  check_save("M3", list(cells = M3, grid = M3.GRID, settings = list(R = M3.R, B = M3.B, ext_share = 0.5, f_cis = 0.5)), "run",
+  check_save("M3", list(cells = M3, grid = M3.GRID, settings = list(R = M3.R, B = M3.B, ext_share = 0.5, chi_cis = 0.5)), "run",
              headline = c(sprintf("%s %s, p %g, J %g, mu %s, phi %s: tested %.2f, type I %.3f (SE %.3f), SD ratio %.2f", M3$estimator, M3$contrast, M3$p, M3$J, M3$mu, M3$phi,
                                   M3$tested, M3$type1_05, M3$type1_05_se, M3$sd_ratio),
                           sprintf("type I above 0.05 by more than 2 SE in %d of %d cells", nrow(M3.FLAG), nrow(M3))),

@@ -4,13 +4,13 @@
 ### Failed and zero refits, Hybrid noise shift, Bootstrap tests of significance, Dominance), run before any cluster job:
 ###   boundary rule   on simulated Poisson and NB counts, phi from the zero rule plus the interior check is the maximum of the adjusted likelihood on a direct grid,
 ###                   and a search that returns no finite maximum is restarted and still finds it
-###   sign forms      wherever every fit is positive, the product-form side of zero of every log2 contrast (mean, phi, beta, kappa; theta by reversal) equals
+###   sign forms      wherever every fit is positive, the product-form side of zero of every log2 contrast (mean, phi, beta, kappa; alpha by reversal) equals
 ###                   the sign of the centered log2 contrast, for all eight modes and shifted or not; with zeros, a zero side gives the other side's sign
 ###                   and two zero sides an undefined replicate
 ###   identities      on one cell set, centered Delta_inh,c = Delta_dom - Delta_trans / 2 and Delta_H,Pc = Delta_dom - Delta_total / 2 to machine precision
-###   Xi fixed        boot_contrasts_one(shift = ) applies the same Xi in every replicate: each shifted replicate of disp_mid is the unshifted one minus Xi, so
+###   Xi fixed        boot_contrasts_one(shift = ) applies the same log2 Xi in every replicate: each shifted replicate of disp_mid is the unshifted one minus log2 Xi, so
 ###                   the shifted p-value is the sign test of those values; genes beyond the calibrator range take the end value of the curve
-###   raw factors     raw Delta_dom built with the per-quantity factors (2^Xi for phi and beta, 2^-Xi for theta, 2^-2Xi for kappa) has the sign of log2
+###   raw factors     raw Delta_dom built with the per-quantity factors (Xi for phi and beta, Xi^-1 for alpha, Xi^-2 for kappa) has the sign of log2
 ###                   Delta_dom when the two parental values are equal and the two hybrid allele values are equal
 ###   fit status      the fitted, boundary and failed refits of every dataset add up to the number of replicates
 ###   staging         draw plans are reproducible and fresh across seeds and equal make_draws(); the mean family refits means alone and matches the full run;
@@ -41,19 +41,19 @@ stopifnot(f1[["restarted"]] == 1, f1[["converged"]] == 1, abs(log(f1[["disp"]] /
 grp <- .CONTRAST.GROUPS
 for (r in 1:200) {
   gm <- setNames(as.list(exp(rnorm(length(grp), 0, 1.5))), grp); gp <- setNames(as.list(exp(rnorm(length(grp), -2, 1.5))), grp)
-  xi <- rnorm(1, 0, 0.7); gps <- gp; gps[startsWith(grp, "HY")] <- lapply(gps[startsWith(grp, "HY")], function(v) v * 2^(-xi))
+  log2_xi <- rnorm(1, 0, 0.7); gps <- gp; gps[startsWith(grp, "HY")] <- lapply(gps[startsWith(grp, "HY")], function(v) v * 2^(-log2_xi))
   for (pp in list(gp, gps)) {
     v <- .all_contrasts(gm, pp); sg <- .all_signs(gm, pp, v)
     stopifnot(all(sg == sign(v)))
   }
-  ## the shifted dispersion form: Delta_dom positive exactly when phi_Hc phi_He > 2^(2 Xi) phi_Pc phi_Pe (direct products), kappa with 2^(4 Xi) and reversed
+  ## the shifted dispersion form: Delta_dom positive exactly when phi_Hc phi_He > Xi^2 phi_Pc phi_Pe (direct products), kappa with Xi^4 and reversed
   v <- .all_contrasts(gm, gps); sg <- .all_signs(gm, gps, v)
-  stopifnot(sg[["disp_mid"]] == sign(gp$HYT.SC.N * gp$HYT.SE.N - 2^(2 * xi) * gp$MIX.SC * gp$MIX.SE),
-            sg[["disp_inh_c"]] == sign(gp$HYT.SC.N - 2^xi * gp$MIX.SC),
-            sg[["disp_par_se"]] == sign(gp$HYT.SC.N * gp$HYT.SE.N - 2^(2 * xi) * gp$MIX.SE^2),
+  stopifnot(sg[["disp_mid"]] == sign(gp$HYT.SC.N * gp$HYT.SE.N - 2^(2 * log2_xi) * gp$MIX.SC * gp$MIX.SE),
+            sg[["disp_inh_c"]] == sign(gp$HYT.SC.N - 2^log2_xi * gp$MIX.SC),
+            sg[["disp_par_se"]] == sign(gp$HYT.SC.N * gp$HYT.SE.N - 2^(2 * log2_xi) * gp$MIX.SE^2),
             sg[["disp_trans"]] == sign(gp$MIX.SC * gp$HYT.SE.N - gp$MIX.SE * gp$HYT.SC.N),
-            sg[["kbal_mid"]] == sign(2^(4 * xi) * gm$MIX.SC * gp$MIX.SC^2 * gm$MIX.SE * gp$MIX.SE^2 - gm$HYT.SC.K * gp$HYT.SC.K^2 * gm$HYT.SE.K * gp$HYT.SE.K^2),
-            sg[["bsize_mid"]] == sign(gm$HYT.SC.Z * gp$HYT.SC.Z * gm$HYT.SE.Z * gp$HYT.SE.Z - 2^(2 * xi) * gm$MIX.SC * gp$MIX.SC * gm$MIX.SE * gp$MIX.SE))
+            sg[["kbal_mid"]] == sign(2^(4 * log2_xi) * gm$MIX.SC * gp$MIX.SC^2 * gm$MIX.SE * gp$MIX.SE^2 - gm$HYT.SC.K * gp$HYT.SC.K^2 * gm$HYT.SE.K * gp$HYT.SE.K^2),
+            sg[["bsize_mid"]] == sign(gm$HYT.SC.Z * gp$HYT.SC.Z * gm$HYT.SE.Z * gp$HYT.SE.Z - 2^(2 * log2_xi) * gm$MIX.SC * gp$MIX.SC * gm$MIX.SE * gp$MIX.SE))
 }
 ## zeros: one zero side gives the other side's sign, two zero sides an undefined replicate; the log2 value agrees where it is defined
 gp0 <- setNames(as.list(rep(0.2, length(grp))), grp); gm0 <- setNames(as.list(rep(2, length(grp))), grp)
@@ -63,7 +63,7 @@ stopifnot(sg[["disp_total"]] == 1, sg[["disp_trans"]] == 1, sg[["disp_mid"]] == 
 z$HYT.SC.N <- 0                                                     # trans: phi_Pc phi_He > phi_Pe phi_Hc is 0.04 against 0: positive
 sg <- .all_signs(gm0, z, .all_contrasts(gm0, z)); stopifnot(sg[["disp_trans"]] == 1, is.na(sg[["disp_mid"]]))
 z2 <- gp0; z2$MIX.SC <- 0; z2$MIX.SE <- 0
-sg <- .all_signs(gm0, z2, .all_contrasts(gm0, z2)); stopifnot(is.na(sg[["disp_total"]]), is.na(sg[["kbal_total"]]), is.na(sg[["rtheta_total"]]), sg[["rdisp_total"]] == 0)
+sg <- .all_signs(gm0, z2, .all_contrasts(gm0, z2)); stopifnot(is.na(sg[["disp_total"]]), is.na(sg[["kbal_total"]]), is.na(sg[["ralpha_total"]]), sg[["rdisp_total"]] == 0)
 m0 <- gm0; m0$MIX.SE <- 0                                            # a zero mean is handled like a zero dispersion
 sg <- .all_signs(m0, gp0, .all_contrasts(m0, gp0)); stopifnot(sg[["mean_total"]] == 1, sg[["kbal_total"]] == -1)
 ## the sign test with the zero-tolerant sides: undefined and tied replicates on the null side
@@ -72,19 +72,19 @@ stopifnot(sign_boot_p(c(1, 1, NA, 0, -1), 1) == min(1, 2 * (1 + 3) / 6))
 ## ---- identities and the raw factors ----
 for (r in 1:50) {
   gm <- setNames(as.list(exp(rnorm(length(grp)))), grp); gp <- setNames(as.list(exp(rnorm(length(grp), -2))), grp)
-  xi <- rnorm(1, 0, 0.7); gps <- gp; gps[startsWith(grp, "HY")] <- lapply(gps[startsWith(grp, "HY")], function(v) v * 2^(-xi))
+  log2_xi <- rnorm(1, 0, 0.7); gps <- gp; gps[startsWith(grp, "HY")] <- lapply(gps[startsWith(grp, "HY")], function(v) v * 2^(-log2_xi))
   a <- .all_contrasts(gm, gps)
   for (q in c("mean", "disp", "bsize", "kbal"))
     stopifnot(abs(a[[paste0(q, "_inh_c")]] - (a[[paste0(q, "_mid")]] - a[[paste0(q, "_trans")]] / 2)) < 1e-12,
               abs(a[[paste0(q, "_inh_e")]] - (a[[paste0(q, "_mid")]] + a[[paste0(q, "_trans")]] / 2)) < 1e-12,
               abs(a[[paste0(q, "_par_sc")]] - (a[[paste0(q, "_mid")]] - a[[paste0(q, "_total")]] / 2)) < 1e-12,
               abs(a[[paste0(q, "_par_se")]] - (a[[paste0(q, "_mid")]] + a[[paste0(q, "_total")]] / 2)) < 1e-12)
-  ## raw factors: equal parental values and equal hybrid allele values, so the raw and log2 Delta_dom share a sign for phi, theta, beta and kappa
+  ## raw factors: equal parental values and equal hybrid allele values, so the raw and log2 Delta_dom share a sign for phi, alpha, beta and kappa
   e <- gm; f <- gp
   for (k in grp) { e[[k]] <- if (startsWith(k, "HY")) gm$HYT.SC else gm$MIX.SC; f[[k]] <- if (startsWith(k, "HY")) gp$HYT.SC else gp$MIX.SC }
-  fs <- f; fs[startsWith(grp, "HY")] <- lapply(fs[startsWith(grp, "HY")], function(v) v * 2^(-xi))
+  fs <- f; fs[startsWith(grp, "HY")] <- lapply(fs[startsWith(grp, "HY")], function(v) v * 2^(-log2_xi))
   a <- .all_contrasts(e, fs)
-  stopifnot(sign(a[["rdisp_mid"]]) == sign(a[["disp_mid"]]), sign(a[["rtheta_mid"]]) == -sign(a[["disp_mid"]]),
+  stopifnot(sign(a[["rdisp_mid"]]) == sign(a[["disp_mid"]]), sign(a[["ralpha_mid"]]) == -sign(a[["disp_mid"]]),
             sign(a[["rbsize_mid"]]) == sign(a[["bsize_mid"]]), sign(a[["rkbal_mid"]]) == sign(a[["kbal_mid"]]))
 }
 
@@ -114,16 +114,16 @@ stopifnot(identical(plan_draw(pl, 7), plan_draw(pl, 7)), identical(make_draws(NC
 set.seed(99); r1 <- runif(1); set.seed(99); invisible(plan_draw(pl, 3)); r2 <- runif(1); stopifnot(r1 == r2)     # a draw leaves the caller's stream alone
 
 ## ---- Xi fixed, fit status, families ----
-XI <- 0.6; SH <- setNames(rep(XI, G), gn)
+LOG2.XI <- 0.6; SH <- setNames(rep(LOG2.XI, G), gn)
 b0 <- boot_contrasts_one("g1", E, FITS, M, pl, ET, shift = NULL)
 ba <- boot_contrasts_one("g1", E, FITS, M, pl, ET, shift = SH)
-## the shifted dispersion replicates of disp_mid: the unshifted replicates minus Xi, recomputed here from the same draws
+## the shifted dispersion replicates of disp_mid: the unshifted replicates minus log2 Xi, recomputed here from the same draws
 dmid <- vapply(1:30, function(b) { d <- plan_draw(pl, b)
   f <- lapply(setNames(grp, grp), function(g) { i <- d[[.DRAW.KEY[[g]]]]; .fit_one(M[[g]]["g1", i], E[[g]][i], if (length(ET[[g]]) > 1) ET[[g]][i] else ET[[g]]) })
   ph <- lapply(f, function(x) if (is.finite(x[["disp"]])) unname(x[["disp"]]) else 0); mu_ <- lapply(f, function(x) unname(x[["mu"]]))
   .all_contrasts(mu_, ph)[["disp_mid"]] }, numeric(1))
-stopifnot(abs(ba$adisp_mid_p - sign_boot_p(sign(dmid - XI), sign(ba$adisp_mid_est))) < 1e-12, abs(b0$disp_mid_p - sign_boot_p(sign(dmid), sign(b0$disp_mid_est))) < 1e-12,
-          isTRUE(all.equal(ba$adisp_mid_lo, .boot_summary(dmid - XI)[["lo"]])), abs(ba$adisp_mid_est - (b0$disp_mid_est - XI)) < 1e-12)
+stopifnot(abs(ba$adisp_mid_p - sign_boot_p(sign(dmid - LOG2.XI), sign(ba$adisp_mid_est))) < 1e-12, abs(b0$disp_mid_p - sign_boot_p(sign(dmid), sign(b0$disp_mid_est))) < 1e-12,
+          isTRUE(all.equal(ba$adisp_mid_lo, .boot_summary(dmid - LOG2.XI)[["lo"]])), abs(ba$adisp_mid_est - (b0$disp_mid_est - LOG2.XI)) < 1e-12)
 for (g in grp) stopifnot(ba[[paste0("fs_", g, "_fit")]] + ba[[paste0("fs_", g, "_bnd")]] + ba[[paste0("fs_", g, "_fail")]] == 30)
 ## the mean family refits means alone, with the same estimates and replicates as the full run; the dispersion family keeps every non-mean column
 bm <- boot_contrasts_one("g1", E, FITS, M, pl, ET, shift = SH, family = "mean"); bd <- boot_contrasts_one("g1", E, FITS, M, pl, ET, shift = SH, family = "disp")
@@ -131,7 +131,7 @@ stopifnot(all(grepl("^mean_|^gene$|^n_boot$", names(bm))), isTRUE(all.equal(unli
           isTRUE(all.equal(unlist(bd[-1]), unlist(ba[names(bd)][-1]))), !any(grepl("^mean_|^w|^cor_", names(bd))), all(boot_family_cols(names(ba), "disp") %in% names(bd)))
 ## a gene absent from the shift (no finite log2 mu_H) has every shifted column NA, interval and tests included
 bx <- boot_contrasts_one("g1", E, FITS, M, pl, ET, shift = SH[-1])
-ax <- grep("^a(disp|rdisp|rtheta|bsize|rbsize|kbal|rkbal)_", names(bx), value = TRUE)
+ax <- grep("^a(disp|rdisp|ralpha|bsize|rbsize|kbal|rkbal)_", names(bx), value = TRUE)
 stopifnot(length(ax) > 0, all(vapply(bx[ax], is.na, logical(1))), isTRUE(all.equal(unlist(bx[names(b0)][-1]), unlist(b0[-1]))))
 ## the dominance degree's interval: an undefined replicate is -Inf below and +Inf above
 rc <- .ratio_cdf(1, 2, c(1:38, NaN, NaN), rep(2, 40))

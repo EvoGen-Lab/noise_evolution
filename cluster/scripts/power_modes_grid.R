@@ -1,7 +1,7 @@
 ###############################################################
 ### power_modes_grid.R
 ### Reads the cis/trans power-grid inputs, runs one simulated power
-### estimate per grid row (mean reads x size x rho x f x design x depth
+### estimate per grid row (mean reads x size x rho x chi x design x depth
 ### ratio) on a FORK cluster, saves the output. Each row covers every
 ### SIZE.RATIO value, the cis and trans contrasts on paired-allele hybrid
 ### data with the pipeline's bootstrap sign test (power_modes_row()).
@@ -11,7 +11,7 @@
 ### negative binomial, at the real design (DESIGN: N.PSC, N.PSE, N.H).
 ###
 ### Inputs  : power_modes_inputs.rda (MODES.INPUTS, a list holding GRID,
-###           MEAN.READS, SIZE, RHO, FRAC, DESIGN, DEPTH.RATIO, SIZE.RATIO,
+###           MEAN.READS, SIZE, RHO, CHI, DESIGN, DEPTH.RATIO, SIZE.RATIO,
 ###           EXPOSURE.CV, ALPHA, NJ, NI, PI1, N.MIX, SEED.BASE)
 ### Output  : power_modes_output_<k>of<K>.rda for array task k of K, holding
 ###           ROWS.PART (the GRID rows this task computed), RESULTS.PART
@@ -32,7 +32,7 @@ write_pkg_versions("power_modes_grid")   # R and package versions of this job, c
 
 load("power_modes_inputs.rda")
 list2env(MODES.INPUTS, environment())
-## GRID, MEAN.READS, SIZE, RHO, FRAC, DESIGN, DEPTH.RATIO, SIZE.RATIO, EXPOSURE.CV, ALPHA, NJ, NI, PI1, N.MIX, SEED.BASE
+## GRID, MEAN.READS, SIZE, RHO, CHI, DESIGN, DEPTH.RATIO, SIZE.RATIO, EXPOSURE.CV, ALPHA, NJ, NI, PI1, N.MIX, SEED.BASE
 
 NUM.CORES <- as.integer(Sys.getenv("SLURM_CPUS_PER_TASK", unset = detectCores()))
 
@@ -56,8 +56,8 @@ flush.console()
 T0 <- Sys.time()
 ## power_modes_row() (R/functions_power.R): power of the cis and trans contrasts for one GRID row over the SIZE.RATIO sweep, applied over the rows in chunks
 ## with a progress line after each (par_chunks())
-RESULTS.PART <- par_chunks(CL, MY.ROWS, power_modes_row, ALPHA = ALPHA, DEPTH.RATIO = DEPTH.RATIO, DESIGN = DESIGN,
-                           EXPOSURE.CV = EXPOSURE.CV, FRAC = FRAC, GRID = GRID, MEAN.READS = MEAN.READS, N.MIX = N.MIX, NI = NI, NJ = NJ, PI1 = PI1,
+RESULTS.PART <- par_chunks(CL, MY.ROWS, power_modes_row, ALPHA = ALPHA, CHI = CHI, DEPTH.RATIO = DEPTH.RATIO, DESIGN = DESIGN,
+                           EXPOSURE.CV = EXPOSURE.CV, GRID = GRID, MEAN.READS = MEAN.READS, N.MIX = N.MIX, NI = NI, NJ = NJ, PI1 = PI1,
                            RHO = RHO, SEED.BASE = SEED.BASE, SIZE = SIZE, SIZE.RATIO = SIZE.RATIO, unit = "rows")
 ROWS.PART    <- MY.ROWS
 KEY.PART     <- MODES.INPUTS

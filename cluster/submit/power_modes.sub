@@ -1,13 +1,13 @@
 #!/bin/sh -l
 # FILENAME:  power_modes.sub
 #
-# Cis and trans power grid on paired-allele hybrid data: the rows of GRID (mean reads x size x rho x f x design x
+# Cis and trans power grid on paired-allele hybrid data: the rows of GRID (mean reads x size x rho x chi x design x
 # depth ratio) dealt round-robin across the array tasks. Each row simulates every SIZE.RATIO value, the cis
 # contrast and the trans contrast, each tested on the mean and the dispersion by the bootstrap sign test. Each task
 # requests 1 node and 24 cores.
 #
 # Sizing. The reduced grid defined in power_analysis.R Section 10.9 has about 112 rows (2 mean reads x 2 sizes x 4 rho x
-# about 7 f) at the real design (the parent and hybrid cell counts of the Section 2 checkpoint), NJ = 200 datasets and
+# about 7 chi) at the real design (the parent and hybrid cell counts of the Section 2 checkpoint), NJ = 200 datasets and
 # NI = 2000 bootstrap replicates per dataset (NI sets the smallest p-value, 2 / (NI + 1), which BH power needs to resolve).
 # Each replicate refits 4 groups once per dataset and 2 groups per SIZE.RATIO value (22 fits at 9 ratios, the margin
 # ratio 1.15 among them), so a row takes 8.8e6 Cox-Reid fits. One fit takes about 0.7 ms at 850 cells and 1.5 ms at

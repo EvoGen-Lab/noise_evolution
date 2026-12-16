@@ -7,7 +7,7 @@
 ###           CONTRAST.ETAS: the split variance of every cell of every dataset, which every replicate reads for its resampled cells; GATES: the contrasts each
 ###           gene's fits define; STATE.COND: per tube each cell's
 ###           summed program count and depth factor, the program genes and the pseudocount; COND.KEY: the fingerprint of the inputs; N.COND.ARRAY;
-###           DOM.SHIFT: the fixed shared shift Xi per gene, so the shifted contrasts are conditioned too)
+###           DOM.SHIFT: the fixed shared shift log2 Xi per gene, so the shifted contrasts are conditioned too)
 ### Output  : gene_cond_output_<k>of<K>.rda for array task k of K, holding COND.CONTRASTS (one row per gene of block k, cond_contrasts_one()) and COND.KEY.
 ###           The genes are split into K consecutive blocks; a finished task leaves its file, so resubmitting the array computes only the missing blocks.
 ###

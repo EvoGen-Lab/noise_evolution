@@ -51,7 +51,7 @@ DOC.CHECKS <- data.frame(rbind(
   c("Contrasts", "Gene sets and exclusions per contrast and scale (observed-fit rules)", "E4", "data", "Section 2"),
   c("Contrasts: bootstrap intervals", "Coverage of the percentile intervals with zero refits at -Inf", "E3", "sim", "none"),
   c("Statistical power", "Partition fractions and sizes; cis variance falls as 1/n; equal precision; depth balance; call stability", "C1, C2, C3, C6", "data", "Section 2"),
-  c("Statistical power", "Trans needs a larger effect than cis; the split fraction at equal power; var_trans - var_cis against 4 / N_P", "MODES.MDE, F.CROSS, SD.WIDE", "pipeline",
+  c("Statistical power", "Trans needs a larger effect than cis; the partition fraction chi at equal power; var_trans - var_cis against 4 / N_P", "MODES.MDE, CHI.CROSS, SD.WIDE", "pipeline",
     "Section 10 modes checkpoint (power_analysis.R 10.9 to 10.14)"),
   c("Model assumptions: large samples", "Every partition keeps about 800 cells", "PARTITION.REPORT", "pipeline", "Section 2"),
   c("Separate partitions for each quantity", "Mean and dispersion errors covary on shared cells by mu (E[(a - 1)^3] - 2 phi^2) / N", "A4, A10, C7", "sim, data", "Section 2 (data arms)"),
@@ -73,7 +73,7 @@ names(DOC.CHECKS) <- c("section", "statement", "checks", "part", "needs")
 ## Where each pipeline table lives: the checkpoint file that holds it
 DOC.MODES.CKPT <- file.path(CHECKPOINT.DIR, "section10_modes_checkpoint.rda")
 DOC.PIPELINE <- c(PILOT.PRECISION = ckpt_path(2), STRUCT.COUPLING = ckpt_path(3), GENE.TABLE = ckpt_path(2), DROPOUT.AIC = ckpt_path(2), ROUTE.CHECK = ckpt_path(2),
-                  PARTITION.REPORT = ckpt_path(2), STATE.FLAG.SUMMARY = ckpt_path(2), MODES.MDE = DOC.MODES.CKPT, F.CROSS = DOC.MODES.CKPT, SD.WIDE = DOC.MODES.CKPT)
+                  PARTITION.REPORT = ckpt_path(2), STATE.FLAG.SUMMARY = ckpt_path(2), MODES.MDE = DOC.MODES.CKPT, CHI.CROSS = DOC.MODES.CKPT, SD.WIDE = DOC.MODES.CKPT)
 
 ## ---- The check scripts and what each needs ----
 HAVE <- vapply(1:8, function(n) file.exists(ckpt_path(n)), logical(1))

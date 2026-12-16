@@ -12,9 +12,9 @@
 ###             group trends of log2 phi in log2 mu that give the mean-adjusted dispersion mdisp)
 ###   Output  : gene_boot_output_<k>of<K>.rda for array task k of K, holding BOOT.CONTRASTS (one row per gene) for seed replicate k, unshifted, 1,000 replicates.
 ###             Replicate 1 is the first stage; the others check seed adequacy. analysis.R picks the calibrators from the stage-1 BH q-values of the log2 total
-###             and trans dispersion contrasts and fits the shared shift Xi once.
+###             and trans dispersion contrasts and fits the shared shift log2 Xi once.
 ### Stage 2 (one task, gene_boot_shift.sub; after analysis.R has written gene_shift_inputs.rda)
-###   Inputs  : gene_boot_inputs.rda and gene_shift_inputs.rda (DOM.SHIFT: Xi at each gene's log2 mu_H, named by gene, held fixed in every replicate)
+###   Inputs  : gene_boot_inputs.rda and gene_shift_inputs.rda (DOM.SHIFT: log2 Xi at each gene's log2 mu_H, named by gene, held fixed in every replicate)
 ###   Output  : gene_boot_shift_output.rda, holding BOOT.CONTRASTS for the stage-1 draws of replicate 1 with the shift: the stage-1 columns (unchanged), the
 ###             shifted contrasts a<quantity>_<mode>_* and the degrees of dominance k_<quantity>_* and kt_<quantity>_*.
 ### Stages 3 and 4 (job arrays over gene blocks, gene_boot_stage.sub; after analysis.R has written gene_stage<s>_inputs.rda)

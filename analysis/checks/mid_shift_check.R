@@ -16,7 +16,7 @@
 ###                   calibrators and their median bootstrap SE of d.
 ### The calibrator median is also given by tercile of mean expression, since a capture or culture shift on the log2 mean should not depend on expression.
 ### Decision read from the table: a calibrator median small against the typical significant d and with an interval that covers zero leaves d unadjusted;
-### otherwise a shared shift is subtracted (the pipeline fits Xi once, a robust line in log2 mu_H over equivalent calibrators, and holds it fixed in every
+### otherwise a shared shift is subtracted (the pipeline fits log2 Xi once, a robust line in log2 mu_H over equivalent calibrators, and holds it fixed in every
 ### replicate).
 ### d is recomputed here from the observed allele fits of all hybrid cells (CONTRAST.FITS) with the current contrast definition (geometric midpoints on the
 ### log2 scale); its PR q-values (trans, total, mid) and SEs come from the checkpoint as written (the pipeline's mid contrast uses the trans cells).

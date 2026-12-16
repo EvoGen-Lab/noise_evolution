@@ -40,7 +40,7 @@
 ###     .cr_loglik() - The Cox-Reid adjusted profile log-likelihood of phi for one gene in one group.
 ###     .pois_loglinear() - The state-conditioned mean: Poisson score equations for a log mean linear in cell-state covariates.
 ###     fit_dispersion() - The pipeline's dispersion estimator (Cox-Reid NB or weighted moments) with the split correction; optional state covariate.
-###     .fit_one() - fit_dispersion(method = "NB") reduced to c(mu, disp, theta), the form of every bootstrap refit.
+###     .fit_one() - fit_dispersion(method = "NB") reduced to c(mu, disp, alpha), the form of every bootstrap refit.
 ###     fit_counts_offset() - fit_dispersion() on every gene of a matrix (one core or a PSOCK cluster): DISP, MU and derived columns.
 ###     gene_fit_status() - The fit status of every gene of one dataset (positive, zero_boundary, failed, no_information, missing).
 ###   5. CLUSTER ROUND TRIPS (every cluster job)
@@ -51,8 +51,8 @@
 ###   6. INTERNAL PILOT AND THE CIS/TRANS PARTITIONS (Section 2.1, gene_pilot.R)
 ###     zero_fail_frac() - The fraction of one group's pilot refits at a zero or failed dispersion.
 ###     pilot_split_se_one() - One gene's pilot bootstrap SEs, allele covariances and zero fractions in the four undivided datasets.
-###     fstar_from_r() - The split fraction f* = [(2 + r) - sqrt(r^2 + 4)] / (2 r) that equalises the cis and trans variances.
-###     split_indices_by_depth() - Depth-matched split of depth-ordered hybrid cells into cis and trans cells at a fraction f.
+###     chi_from_gamma() - The partition fraction chi = [(2 + gamma) - sqrt(gamma^2 + 4)] / (2 gamma) that equalises the cis and trans variances.
+###     split_indices_by_depth() - Depth-matched split of depth-ordered hybrid cells into cis and trans cells at a partition fraction chi.
 ###   7. CONTRASTS: MODES, GROUPS, VALUES AND SIGNS (Section 2.3)
 ###     dom_col() - The column stem of a quantity and mode after the shared shift (a<q>_<md> where the shift moves it).
 ###     .contrast_value() - The log2 contrast of one mode: the weighted sum of the log2 group values.
@@ -60,7 +60,7 @@
 ###     .disp_contrasts() - The log2 and the raw contrast of phi for one mode, defined for phi >= 0 in every group.
 ###     .mode_contrasts() - The mean, log2 dispersion and raw dispersion contrasts of the given modes from per-group fits.
 ###     .burst_q() - The raw burst frequency, burst size or kinetic balance of one group.
-###     .contrast_burst_raw() - The raw contrast of theta, beta or kappa for one reporting mode, from its own partition.
+###     .contrast_burst_raw() - The raw contrast of alpha, beta or kappa for one reporting mode, from its own partition.
 ###     .all_contrasts() - Every quantity of .NB.QUANTITIES in every reporting mode: the one definition of every contrast.
 ###     .prod_sign() - The side of zero of one log2 contrast from products of the group values, defined at a zero fit.
 ###     .group_values() - f(mu, phi) of every group of one mode, the values the product-form signs read.
@@ -84,12 +84,12 @@
 ###     mdisp_trend_fit() - The trend of log2 phi in log2 mu of one group (robust loess), on a grid.
 ###   10. PER-GENE BOOTSTRAP OF CONTRASTS (Section 2.3, gene_boot.R)
 ###     .eta_at() - The split variances of the cells of a fit (a scalar for a parent).
-###     .scale_hyb() - The shared shift applied to per-group dispersions: every hybrid-allele value divided by 2^Xi.
+###     .scale_hyb() - The shared shift applied to per-group dispersions: every hybrid-allele value divided by Xi.
 ###     .ratio_mean() - The ratio estimate of a group's mean rate, the refit of the mean family.
 ###     fit_group_values() - Gene g's fitted mu and phi in every group of a list of fits.
 ###     boot_contrasts_one() - One gene's bootstrap: estimates, SEs, intervals, sign and equivalence tests of every contrast (gene_boot.R).
 ###   11. SHARED SHIFT (Section 2.3; Methods: Hybrid noise shift)
-###     dom_shift_curve() - The shared shift Xi: one robust line of the mid log2 dispersion contrast on log2 mu_H over calibrators.
+###     dom_shift_curve() - The shared shift log2 Xi: one robust line of the mid log2 dispersion contrast on log2 mu_H over calibrators.
 ###   12. STAGED BOOTSTRAP AND THE REACH OF EVERY CONTRAST (Section 2.3)
 ###     boot_family_cols() - The bootstrap columns of one family (mean or dispersion) of the staged bootstrap.
 ###     .mc_unsettled() - Which tests of one BH family could still change their decision with more replicates.
@@ -602,9 +602,9 @@ WEIGHTED.TOL      <- 1e-8
 
 # fit_dispersion: the pipeline's dispersion estimator for one gene in one group, shared by the observed fits and every bootstrap and power-grid refit, so an
 # observed value and the distribution it is compared against are measured identically. Counts follow y_i ~ NB(M_i, phi) with M_i = O_i mu: mu is a rate per
-# unit offset, phi the dispersion of Var(y_i) = M_i + phi M_i^2 (the noise; larger is noisier) and theta = 1 / phi the NB size, which behaves as burst
+# unit offset, phi the dispersion of Var(y_i) = M_i + phi M_i^2 (the noise; larger is noisier) and alpha = 1 / phi the NB size, which behaves as burst
 # frequency. Both methods take the ratio estimate mu = sum(y) / sum(O), free of phi.
-#   "NB": phi maximizes the Cox-Reid adjusted profile likelihood (.cr_loglik()) over log(phi) on the search range. phi = 0 (theta = Inf) when the adjusted
+#   "NB": phi maximizes the Cox-Reid adjusted profile likelihood (.cr_loglik()) over log(phi) on the search range. phi = 0 (alpha = Inf) when the adjusted
 #     slope at zero, sum((y - M)^2) - sum(M) + sum(M^2) / sum(M), is not positive (with equal offsets, sum((y - m)^2) <= (N - 1) m) and no interior value of
 #     the adjusted likelihood exceeds its value at zero; a search that returns no finite maximum is restarted (Methods: Estimating phi).
 #   "weighted": the weighted method of moments of Methods Appendix C, which uses only the first two moments of the counts. With p_i = O_i / sum(O),
@@ -623,7 +623,7 @@ WEIGHTED.TOL      <- 1e-8
 # sum(w_i eta_i M_i^2) / sum(w_i B_i), the term the split error adds to its estimating equation. The corrected dispersion is phi* - delta, truncated at zero.
 # Base R only and RNG-free, so fork-safe.
 # Returns a named numeric vector:
-#   mu, disp (the corrected phi, 0 at the boundary), theta = 1 / disp (Inf at 0),
+#   mu, disp (the corrected phi, 0 at the boundary), alpha = 1 / disp (Inf at 0),
 #   disp_app (the fitted phi* before the split correction, 0 when the fit sits on the boundary), split_bias (the subtracted term, 0 without eta),
 #   disp_raw (the corrected phi before the truncation at zero, signed),
 #   boundary (1 when disp = 0, a valid Poisson-limit estimate), converged (NB: 1 unless the fit failed; weighted: 1 when the iteration met WEIGHTED.TOL), iter (weighted only),
@@ -645,7 +645,7 @@ fit_dispersion <- function(counts, expo, eta = 0, method = c("NB", "weighted"), 
     z <- as.matrix(z)
     stopifnot(is.numeric(z), nrow(z) == length(counts), all(is.finite(z)))
   }
-  out <- c(mu = NA_real_, disp = NA_real_, theta = NA_real_, disp_app = NA_real_, split_bias = NA_real_, disp_raw = NA_real_,
+  out <- c(mu = NA_real_, disp = NA_real_, alpha = NA_real_, disp_app = NA_real_, split_bias = NA_real_, disp_raw = NA_real_,
            boundary = NA_real_, converged = NA_real_, iter = NA_real_, hit_range = NA_real_, interior = NA_real_, restarted = NA_real_)
   if (!is.null(z)) out <- c(out, setNames(rep(NA_real_, ncol(z)), paste0("beta", seq_len(ncol(z)))), mean_converged = NA_real_)
   keep <- is.finite(counts) & is.finite(expo) & expo > 0
@@ -728,19 +728,19 @@ fit_dispersion <- function(counts, expo, eta = 0, method = c("NB", "weighted"), 
   out[["split_bias"]] <- delta
   corrected <- est - delta
   out[["disp_raw"]] <- corrected
-  if (corrected <= 0) out[c("disp", "theta", "boundary")] <- c(0, Inf, 1)
-  else out[c("disp", "theta", "boundary")] <- c(corrected, 1 / corrected, 0)
+  if (corrected <= 0) out[c("disp", "alpha", "boundary")] <- c(0, Inf, 1)
+  else out[c("disp", "alpha", "boundary")] <- c(corrected, 1 / corrected, 0)
   out
 }
 
-# .fit_one: fit_dispersion(method = "NB") reduced to c(mu, disp, theta), the form every bootstrap and power-grid refit uses (gene_boot.R, gene_cond.R,
+# .fit_one: fit_dispersion(method = "NB") reduced to c(mu, disp, alpha), the form every bootstrap and power-grid refit uses (gene_boot.R, gene_cond.R,
 # gene_pilot.R, power_grid.R); a top-level name that PSOCK workers export.
-.fit_one <- function(counts, expo, eta = 0) fit_dispersion(counts, expo, eta, "NB")[c("mu", "disp", "theta")]
+.fit_one <- function(counts, expo, eta = 0) fit_dispersion(counts, expo, eta, "NB")[c("mu", "disp", "alpha")]
 
 ## fit_counts_offset: fit_dispersion() on every gene (row) of a genes x cells matrix against one shared exposure vector, as a per-gene table: DISP (phi),
 ## MU, MEAN_CT, N_EXPR, FANO and CV of a cell with offset 1 (the median library), BSIZE = MU * DISP (mean count per burst), and the fit's DISP_APP (phi*
-## before the split correction), HIT_RANGE, BOUNDARY and CONVERGED. theta = 1 / DISP behaves as burst frequency, so a log2 DISP contrast is the negative of
-## the log2 theta contrast. eta is the split variance of each cell (one value per column of mat, 0 for a parent), the same for every gene of the dataset,
+## before the split correction), HIT_RANGE, BOUNDARY and CONVERGED. alpha = 1 / DISP behaves as burst frequency, so a log2 DISP contrast is the negative of
+## the log2 alpha contrast. eta is the split variance of each cell (one value per column of mat, 0 for a parent), the same for every gene of the dataset,
 ## and method the estimator ("NB" or "weighted").
 ## cl is optional: NULL fits on one core; a PSOCK cluster from parallel::makeCluster() splits the genes into one chunk per worker, each chunk carrying all
 ## cells for its genes. A PSOCK worker starts with an empty workspace, so the functions the fit needs are sent to it here: fit_counts_offset() and
@@ -857,9 +857,9 @@ par_chunks <- function(cl, items, fun, ..., unit = "items", n_updates = 40, fold
 ## ============================================================
 ## 6. INTERNAL PILOT AND THE CIS/TRANS PARTITIONS (Section 2.1, gene_pilot.R)
 ## ============================================================
-## The hybrid cells are divided into cis and trans cells at the fraction f* set by the internal pilot (pilot_split_se_one(), gene_pilot.R): cis uses f* N_h
-## hybrid cells; trans uses the other (1 - f*) N_h together with the parents, whose fixed variance term B the split cannot reduce. The pilot reads only variance
-## components (A, B), never a cis or trans estimate, so f* is a design choice from nuisance parameters, the internal-pilot design of sample-size
+## The hybrid cells are divided into cis and trans cells at the partition fraction chi set by the internal pilot (pilot_split_se_one(), gene_pilot.R): cis uses
+## chi N_h hybrid cells; trans uses the other (1 - chi) N_h together with the parents, whose fixed variance term B the split cannot reduce. The pilot reads only
+## variance components (A, B), never a cis or trans estimate, so chi is a design choice from nuisance parameters, the internal-pilot design of sample-size
 ## re-estimation.
 
 # zero_fail_frac: the fraction of one group's resampled refits whose dispersion is zero or that failed (a non-finite estimate: no counts in the resample or a
@@ -910,23 +910,23 @@ pilot_split_se_one <- function(g, B, expos, mats, etas, seed) {
   data.frame(gene = g, t(se), t(cv), t(zf), row.names = NULL, check.names = FALSE)
 }
 
-## fstar_from_r: closed-form split fraction f* = [(2+r) - sqrt(r^2+4)] / (2r) for r = B*Nh/A. r -> 0
-## (parent term negligible) recovers the even split f* = 0.5, since there is then no asymmetry to correct for.
-fstar_from_r <- function(r) {
-  out <- rep(0.5, length(r))
-  ok <- is.finite(r) & abs(r) > 1e-8
-  out[ok] <- ((2 + r[ok]) - sqrt(r[ok]^2 + 4)) / (2 * r[ok])
+## chi_from_gamma: closed-form partition fraction chi = [(2 + gamma) - sqrt(gamma^2 + 4)] / (2 gamma) for the partition ratio gamma = B N_h / A.
+## gamma -> 0 (parent term negligible) recovers the even split chi = 0.5, since there is then no asymmetry to correct for.
+chi_from_gamma <- function(gamma) {
+  out <- rep(0.5, length(gamma))
+  ok <- is.finite(gamma) & abs(gamma) > 1e-8
+  out[ok] <- ((2 + gamma[ok]) - sqrt(gamma[ok]^2 + 4)) / (2 * gamma[ok])
   out
 }
 
-## split_indices_by_depth: depth-matched split of depth-ordered hybrid cells at fraction f (0 < f <= 0.5).
-## The c group takes round(f * n) evenly spaced positions along the depth order and
-## the t group takes the rest, so both groups span the full depth range (f = 0.5 is
+## split_indices_by_depth: depth-matched split of depth-ordered hybrid cells at partition fraction chi (0 < chi <= 0.5).
+## The c group takes round(chi * n) evenly spaced positions along the depth order and
+## the t group takes the rest, so both groups span the full depth range (chi = 0.5 is
 ## strict every-other-cell alternation). Contiguous blocks of a depth-sorted order
 ## would confound the split with depth. Returns list(c, t) of cell positions.
-split_indices_by_depth <- function(n, f) {
-  stopifnot(is.numeric(n), length(n) == 1, n >= 2, is.numeric(f), length(f) == 1, f > 0, f <= 0.5)
-  n_c <- max(1, round(f * n))
+split_indices_by_depth <- function(n, chi) {
+  stopifnot(is.numeric(n), length(n) == 1, n >= 2, is.numeric(chi), length(chi) == 1, chi > 0, chi <= 0.5)
+  n_c <- max(1, round(chi * n))
   c_pos <- unique(round(seq(1, n, length.out = n_c)))
   list(c = c_pos, t = setdiff(seq_len(n), c_pos))
 }
@@ -939,7 +939,7 @@ split_indices_by_depth <- function(n, f) {
 
 ## Contrast definitions (Methods: Contrasts, Contrasts between groups, Derived comparisons). Every contrast is a weighted sum over the groups it uses, with
 ## weights lambda_r of +-1 or +-1/2 (.MODE.WEIGHTS). Each midpoint is taken on the scale of its contrast: on the log2 scale (means and dispersions) the per-genome
-## hybrid and the midparent are geometric means, log2 x_H = (log2 x_Hc + log2 x_He) / 2, and on the raw scale (phi, theta, beta, kappa) arithmetic means.
+## hybrid and the midparent are geometric means, log2 x_H = (log2 x_Hc + log2 x_He) / 2, and on the raw scale (phi, alpha, beta, kappa) arithmetic means.
 ##   total    Pc +1, Pe -1                  the two parents (Delta_total = Delta_cis + Delta_trans)
 ##   cis      Hc +1, He -1                  the two hybrid alleles of the cis cells, which share one trans environment
 ##   trans    Pc +1, Pe -1, Hc -1, He +1    the parental ratio minus the hybrid allele ratio of the trans cells
@@ -956,9 +956,9 @@ split_indices_by_depth <- function(n, f) {
 ## a contrast; HYB.COMB and the allele fits of all hybrid cells (HYB.SC, HYB.SE) are fitted for reporting and for the expression covariate log2 mu_H only.
 ##
 ## The suffixed modes are internal: they are the reported modes computed from the partitions chosen to balance the power of each quantity (Methods: Separate
-## partitions for each quantity): _n the dispersion partition (HYC.N / HYT.N, f_disp, read through .DISP_SOURCE), _k the kinetic balance partition
-## (HYC.K / HYT.K, f_kbal, .KBAL_SOURCE) and _z the burst size partition (HYC.Z / HYT.Z, f_bsize, .BSIZE_SOURCE); the unsuffixed modes use the mean partition
-## (HYC / HYT, f_mean). Kinetic balance and burst size take the mean and the dispersion from the same cells of their own partition.
+## partitions for each quantity): _n the dispersion partition (HYC.N / HYT.N, chi_disp, read through .DISP_SOURCE), _k the kinetic balance partition
+## (HYC.K / HYT.K, chi_kbal, .KBAL_SOURCE) and _z the burst size partition (HYC.Z / HYT.Z, chi_bsize, .BSIZE_SOURCE); the unsuffixed modes use the mean partition
+## (HYC / HYT, chi_mean). Kinetic balance and burst size take the mean and the dispersion from the same cells of their own partition.
 .MODE.TEMPLATE <- list(
   cis    = list(g = c("HYC.SC", "HYC.SE"), w = c(1, -1)),
   trans  = list(g = c("MIX.SC", "MIX.SE", "HYT.SC", "HYT.SE"), w = c(1, -1, -1, 1)),
@@ -993,7 +993,7 @@ split_indices_by_depth <- function(n, f) {
 .DOM.MODES <- c("mid", "par_sc", "par_se", "inh_c", "inh_e")
 
 ## Which mode supplies the dispersion (noise axis) value of each reported mode: the dispersion partition for every mode on the hybrid alleles. mean_* uses the
-## mode's own name (the mean partition, f_mean).
+## mode's own name (the mean partition, chi_mean).
 .DISP_SOURCE <- setNames(c("total", paste0(.OUT_MODES[-1], "_n")), .OUT_MODES)
 
 ## Which mode supplies the mean and the dispersion of a kinetic balance contrast, from the same cells of the kinetic balance partition.
@@ -1016,12 +1016,12 @@ split_indices_by_depth <- function(n, f) {
 ## all hybrid cells (HYB.SC, HYB.SE) are fitted for reporting only.
 .CONTRAST.GROUPS <- setdiff(names(.DRAW.KEY), c("HYB.COMB", "HYB.SC", "HYB.SE"))
 
-## .NB.QUANTITIES: the tested NB quantities and whether their bootstrap replicates can be infinite (log2 quantities and raw theta and kappa, at a zero mean or
+## .NB.QUANTITIES: the tested NB quantities and whether their bootstrap replicates can be infinite (log2 quantities and raw alpha and kappa, at a zero mean or
 ## dispersion). .SHIFT.QUANTITIES: the quantities the shared shift moves (every dispersion-family quantity; the mean carries no shift), and the modes in which it
 ## moves each one: on the log2 scale the shift is the same in both alleles, so it cancels in cis and trans and moves only the contrasts of the hybrid with the
 ## parents (.DOM.MODES); on the raw scale it scales the allele values and moves every contrast that uses the hybrid.
-.NB.QUANTITIES <- c(mean = TRUE, disp = TRUE, rdisp = FALSE, rtheta = TRUE, bsize = TRUE, rbsize = FALSE, kbal = TRUE, rkbal = TRUE)
-.SHIFT.QUANTITIES <- list(disp = .DOM.MODES, rdisp = setdiff(.OUT_MODES, "total"), rtheta = setdiff(.OUT_MODES, "total"), bsize = .DOM.MODES,
+.NB.QUANTITIES <- c(mean = TRUE, disp = TRUE, rdisp = FALSE, ralpha = TRUE, bsize = TRUE, rbsize = FALSE, kbal = TRUE, rkbal = TRUE)
+.SHIFT.QUANTITIES <- list(disp = .DOM.MODES, rdisp = setdiff(.OUT_MODES, "total"), ralpha = setdiff(.OUT_MODES, "total"), bsize = .DOM.MODES,
                           rbsize = setdiff(.OUT_MODES, "total"), kbal = .DOM.MODES, rkbal = setdiff(.OUT_MODES, "total"))
 
 ## dom_col: the BURST.CONTRASTS column stem of quantity q in mode md after the shared shift: a<q>_<md> where the shift moves the contrast
@@ -1062,29 +1062,29 @@ dom_col <- function(q, md) if (md %in% .SHIFT.QUANTITIES[[q]]) paste0("a", q, "_
   out
 }
 
-## .burst_q: the raw kinetic quantity of one group from its rate mu and dispersion phi, for finite mu >= 0 and phi >= 0 (NA otherwise). kind "theta" is
-## the burst frequency theta = 1 / phi; "bsize" the burst size beta = mu phi (counts per burst), 0 at phi = 0; "kbal" the kinetic balance
-## kappa = theta / beta = 1 / (mu phi^2). theta and kappa are infinite at phi = 0, which a bootstrap replicate keeps and the sign test reads.
+## .burst_q: the raw kinetic quantity of one group from its rate mu and dispersion phi, for finite mu >= 0 and phi >= 0 (NA otherwise). kind "alpha" is
+## the burst frequency alpha = 1 / phi; "bsize" the burst size beta = mu phi (counts per burst), 0 at phi = 0; "kbal" the kinetic balance
+## kappa = alpha / beta = 1 / (mu phi^2). alpha and kappa are infinite at phi = 0, which a bootstrap replicate keeps and the sign test reads.
 .burst_q <- function(mu, phi, kind) {
   if (!is.finite(mu) || !is.finite(phi) || mu < 0 || phi < 0) return(NA_real_)
-  switch(kind, theta = 1 / phi, bsize = mu * phi, kbal = 1 / (mu * phi^2))
+  switch(kind, alpha = 1 / phi, bsize = mu * phi, kbal = 1 / (mu * phi^2))
 }
 
-## .contrast_burst_raw: the raw (difference) contrast of burst frequency theta, burst size or kinetic balance (kind "theta", "bsize", "kbal") for reporting mode
+## .contrast_burst_raw: the raw (difference) contrast of burst frequency alpha, burst size or kinetic balance (kind "alpha", "bsize", "kbal") for reporting mode
 ## md (one of .OUT_MODES) from named lists of fitted mean rates (gv_mu) and split-corrected dispersions (gv_phi). Each group's
-## quantity uses its per-genome rate and its dispersion from the same cells: those of the noise partition for theta (.DISP_SOURCE), the burst size partition
+## quantity uses its per-genome rate and its dispersion from the same cells: those of the noise partition for alpha (.DISP_SOURCE), the burst size partition
 ## (.BSIZE_SOURCE) or the kinetic balance partition (.KBAL_SOURCE) for cis and trans. The contrast is sum_r lambda_r x_r with the weights of the source mode
-## (.MODE.WEIGHTS), so the per-genome hybrid value is the average of the allele values, theta_H = (theta_Hc + theta_He) / 2, beta_H = (mu_Hc phi_Hc +
-## mu_He phi_He) / 2, kappa_H = (kappa_Hc + kappa_He) / 2, and the midparent the average of the parents. An infinite group value (theta or kappa at phi = 0)
+## (.MODE.WEIGHTS), so the per-genome hybrid value is the average of the allele values, alpha_H = (alpha_Hc + alpha_He) / 2, beta_H = (mu_Hc phi_Hc +
+## mu_He phi_He) / 2, kappa_H = (kappa_Hc + kappa_He) / 2, and the midparent the average of the parents. An infinite group value (alpha or kappa at phi = 0)
 ## gives +-Inf by the sign of its weight, NaN when both signs meet.
 .contrast_burst_raw <- function(md, gv_mu, gv_phi, kind) {
-  smd <- switch(kind, theta = .DISP_SOURCE[[md]], bsize = .BSIZE_SOURCE[[md]], kbal = .KBAL_SOURCE[[md]])
+  smd <- switch(kind, alpha = .DISP_SOURCE[[md]], bsize = .BSIZE_SOURCE[[md]], kbal = .KBAL_SOURCE[[md]])
   q <- vapply(.MODES[[smd]], function(k) .burst_q(gv_mu[[k]], gv_phi[[k]], kind), numeric(1))
   sum(.MODE.WEIGHTS[[smd]] * q)
 }
 
 ## .all_contrasts: every quantity of .NB.QUANTITIES in every reporting mode from named lists of per-group mean rates (gv_mu) and dispersions (gv_phi), as one
-## named vector with entries <quantity>_<mode>. The mean comes from the mode's own (mean) partition, the dispersion and raw theta from the noise partition
+## named vector with entries <quantity>_<mode>. The mean comes from the mode's own (mean) partition, the dispersion and raw alpha from the noise partition
 ## (.DISP_SOURCE), burst size from the burst size partition (.BSIZE_SOURCE) and kinetic balance from the kinetic balance partition (.KBAL_SOURCE). On the log2
 ## scale log2 beta = log2 mu + log2 phi and log2 kappa = -log2 mu - 2 log2 phi, so their contrasts are sums of the mean and dispersion contrasts of their own
 ## partition. The one definition of every contrast for the observed fits, each bootstrap replicate, the moment estimator, the shifted values and the conditioned fits.
@@ -1094,7 +1094,7 @@ dom_col <- function(q, md) if (md %in% .SHIFT.QUANTITIES[[q]]) paste0("a", q, "_
   for (md in .OUT_MODES) {
     smd <- .DISP_SOURCE[[md]]; kmd <- .KBAL_SOURCE[[md]]; zmd <- .BSIZE_SOURCE[[md]]
     out[paste0(names(.NB.QUANTITIES), "_", md)] <- c(
-      mc[md, "mean"], mc[smd, "disp"], mc[smd, "raw"], .contrast_burst_raw(md, gv_mu, gv_phi, "theta"),
+      mc[md, "mean"], mc[smd, "disp"], mc[smd, "raw"], .contrast_burst_raw(md, gv_mu, gv_phi, "alpha"),
       mc[zmd, "mean"] + mc[zmd, "disp"], .contrast_burst_raw(md, gv_mu, gv_phi, "bsize"),
       -mc[kmd, "mean"] - 2 * mc[kmd, "disp"], .contrast_burst_raw(md, gv_mu, gv_phi, "kbal"))
   }
@@ -1110,7 +1110,7 @@ dom_col <- function(q, md) if (md %in% .SHIFT.QUANTITIES[[q]]) paste0("a", q, "_
 ## zero, and the contrast takes the sign of the other side; when both sides are zero the replicate is undefined (NA). Each side is formed as the sum of the
 ## logarithms of its factors (-Inf for a zero factor), the same comparison of products without underflow. The shared shift enters through the group values
 ## (the hybrid allele values are divided by 2 raised to the shift of their quantity before the call), so the shifted comparison is the product form with
-## 2^(2 Xi) on the parental side (Delta_dom of phi: phi_Hc phi_He > 2^(2 Xi) phi_Pc phi_Pe). x holds the group values in the order of .MODES[[mode]]; a value
+## Xi^2 on the parental side (Delta_dom of phi: phi_Hc phi_He > Xi^2 phi_Pc phi_Pe). x holds the group values in the order of .MODES[[mode]]; a value
 ## that is missing or negative leaves the sign undefined.
 .prod_sign <- function(mode, x) {
   w <- .MODE.WEIGHTS[[mode]]
@@ -1126,8 +1126,8 @@ dom_col <- function(q, md) if (md %in% .SHIFT.QUANTITIES[[q]]) paste0("a", q, "_
 
 ## .all_signs: the side of zero of every contrast of .all_contrasts() (vals), as -1, 0, 1 or NA (undefined), from the same group values. The log2 quantities
 ## take the product form (.prod_sign()) on the group values of their source partition: the mean on mu, the dispersion on phi, the burst size on beta = mu phi,
-## and the kinetic balance on u = mu phi^2 with the sign reversed, since kappa = 1 / u (u stays finite where kappa is infinite). Log2 theta is the dispersion
-## with its sign reversed and is not tested separately. The raw quantities are differences of the group values, whose sign is read directly (+-Inf for theta
+## and the kinetic balance on u = mu phi^2 with the sign reversed, since kappa = 1 / u (u stays finite where kappa is infinite). Log2 alpha is the dispersion
+## with its sign reversed and is not tested separately. The raw quantities are differences of the group values, whose sign is read directly (+-Inf for alpha
 ## and kappa at phi = 0, NaN undefined).
 .all_signs <- function(gv_mu, gv_phi, vals) {
   sg <- setNames(sign(vals), names(vals)); sg[is.nan(vals) | is.na(vals)] <- NA_real_
@@ -1176,8 +1176,8 @@ dom_col <- function(q, md) if (md %in% .SHIFT.QUANTITIES[[q]]) paste0("a", q, "_
 ## stream through with_local_seed(), so draws are independent of any RNG use inside the fitting code. Plans with different base seeds give fresh replicates:
 ## for B below DRAW.SEED.STRIDE no two (base, b) pairs share a seed.
 ##
-## splits is a named list of the hybrid-cell positions (columns of HYB.SC) of the cis side of each partition: HYC (mean, f_mean), HYC.N (dispersion, f_disp),
-## HYC.K (kinetic balance, f_kbal) and HYC.Z (burst size, f_bsize). Each returned hybrid index vector gives positions within its own dataset's columns (the
+## splits is a named list of the hybrid-cell positions (columns of HYB.SC) of the cis side of each partition: HYC (mean, chi_mean), HYC.N (dispersion, chi_disp),
+## HYC.K (kinetic balance, chi_kbal) and HYC.Z (burst size, chi_bsize). Each returned hybrid index vector gives positions within its own dataset's columns (the
 ## cis cells in increasing position, as split_indices_by_depth() returns them, and the trans cells likewise), the layout boot_contrasts_one() expects; HYB
 ## indexes the full hybrid column order.
 DRAW.SEED.STRIDE <- 100003     # larger than any B, and base * stride + B stays below 2^31 for base seeds up to about 21,000
@@ -1214,7 +1214,7 @@ make_draws <- function(ncells, B, seed = 1, splits) {
 }
 
 ## .boot_summary: the standard error and the 95% percentile interval of a vector of bootstrap draws (Methods: Tests of contrasts). With inf = TRUE (the
-## log2 quantities and raw theta and kappa) a draw at a zero mean or dispersion arrives as -Inf or +Inf and is kept, and an undefined draw (NaN or NA: +Inf and
+## log2 quantities and raw alpha and kappa) a draw at a zero mean or dispersion arrives as -Inf or +Inf and is kept, and an undefined draw (NaN or NA: +Inf and
 ## -Inf in one contrast) counts as -Inf for the lower percentile and +Inf for the upper, so an interval has no finite bound when its undefined draws outnumber
 ## either of its tails. The bounds are the 2.5% and 97.5% percentiles (type 1, which does not interpolate across an infinite value) and may be one-sided or
 ## unbounded; the SE is the interquantile range divided by 3.92 (twice the 97.5% normal quantile), infinite when a bound is. With inf = FALSE the draws are
@@ -1261,12 +1261,12 @@ equiv_boot_p <- function(x, delta) {
 }
 
 ## .QUANTITY.GATE: the definition flags (scale_mode, see apply_gate()) that every quantity needs from the observed fits (Methods: Tests of contrasts).
-## mean needs informative means; the log2 dispersion quantities and raw theta a fitted phi > 0 in every group of the noise source; raw phi a fitted
+## mean needs informative means; the log2 dispersion quantities and raw alpha a fitted phi > 0 in every group of the noise source; raw phi a fitted
 ## phi >= 0; burst size and kinetic balance informative means and phi > 0 in every group of their own source mode (raw burst size phi >= 0, since
 ## beta = mu phi is defined at zero; raw kappa phi > 0, since it is infinite at zero). A failed observed fit fails every flag of the groups it enters. The moment
 ## estimates (w<quantity>) and the shifted contrasts (a<quantity>) need the flags of their quantity, and mdisp the flag of the log2 dispersion.
 .QUANTITY.GATE <- local({
-  base <- list(mean = "mean", disp = "log", rdisp = "raw", rtheta = "log", bsize = "bsize", rbsize = "rbsize", kbal = "kbal", rkbal = "kbal")
+  base <- list(mean = "mean", disp = "log", rdisp = "raw", ralpha = "log", bsize = "bsize", rbsize = "rbsize", kbal = "kbal", rkbal = "kbal")
   c(base, setNames(base[-1], paste0("w", names(base)[-1])), setNames(base[-1], paste0("a", names(base)[-1])), list(mdisp = "log"))
 })
 
@@ -1372,10 +1372,10 @@ mdisp_trend_fit <- function(fit, span = 0.5, n_grid = 200) {
 ## .eta_at: the split variances of the cells ix of a fit: eta itself when it is one value for every cell (0 for a parent), eta[ix] otherwise.
 .eta_at <- function(eta, ix) if (length(eta) > 1) eta[ix] else eta
 
-## .scale_hyb: the shared shift applied to a named list of per-group dispersions: every hybrid-allele value divided by 2^xi, the parents unchanged.
-.scale_hyb <- function(gv, xi) {
+## .scale_hyb: the shared shift applied to a named list of per-group dispersions: every hybrid-allele value divided by 2^log2_xi, the parents unchanged.
+.scale_hyb <- function(gv, log2_xi) {
   h <- startsWith(names(gv), "HY")
-  gv[h] <- lapply(gv[h], function(v) v * 2^(-xi))
+  gv[h] <- lapply(gv[h], function(v) v * 2^(-log2_xi))
   gv
 }
 
@@ -1395,23 +1395,23 @@ fit_group_values <- function(fits, g) list(mu = lapply(fits, function(f) f[g, "M
 ## split correction is computed on its resampled cells (fit_dispersion(eta)). Every replicate refits every group with the observed estimators and corrections
 ## and rebuilds every contrast from them (.all_contrasts()). A failed refit counts as a zero dispersion, because fits fail mainly where counts are low and the
 ## noise is near the Poisson limit. A zero mean or dispersion is -Inf on the log2 scale in its group, so a log2 replicate is +-Inf with the side set by the
-## group's weight lambda_r, and NaN (undefined) when both signs meet; raw theta = 1 / phi and kappa = 1 / (mu phi^2) are infinite at phi = 0. Every replicate
+## group's weight lambda_r, and NaN (undefined) when both signs meet; raw alpha = 1 / phi and kappa = 1 / (mu phi^2) are infinite at phi = 0. Every replicate
 ## stays in the draws: the intervals are percentile intervals of the log2 or raw replicate values, one-sided or unbounded where infinite replicates reach a tail
 ## (.boot_summary()). The p-value is the bootstrap sign test (sign_boot_p()) on the side of zero of each replicate, read from products of the fitted values
 ## (.all_signs()), which stays defined at a zero fit; an undefined replicate and an exact tie count on the null side. Quantities: mean (log2), disp (log2
-## phi), rdisp (raw phi), rtheta (raw theta), bsize and rbsize (burst size beta = mu phi), kbal and rkbal (kinetic balance kappa); log2 theta = -log2 phi, so
+## phi), rdisp (raw phi), ralpha (raw alpha), bsize and rbsize (burst size beta = mu phi), kbal and rkbal (kinetic balance kappa); log2 alpha = -log2 phi, so
 ## its estimate, interval and p-value follow from disp. methods "NB" is the pipeline estimator; adding "weighted" refits every resample with the moment
 ## estimator (Methods Appendix C) on the same cells and adds the w* columns, estimates and intervals only; analysis.R (Section 2.3) flags a moment estimate
 ## outside the Cox-Reid interval of the gene's final stage (w<quantity>_<mode>_flag). The mean axis stays with NB. gates is the genes x
 ## contrasts logical matrix of the contrasts the observed fits define (apply_gate()): a failed observed fit leaves no estimate, interval or p-value on any
-## scale, and a zero observed estimate none on log2 and none for raw theta or kappa.
+## scale, and a zero observed estimate none on log2 and none for raw alpha or kappa.
 ## fs_<dataset>_fit, _bnd and _fail count the replicates whose dispersion refit of that dataset was fitted (phi > 0), on the boundary (phi = 0, from the zero
 ## rule or from truncation after the split correction) or failed (no finite phi; counted as zero in the contrasts).
-## shift is a vector of the shared shift Xi at each gene's log2 mu_H, named by gene, from the curve fitted once on the observed data and held at that value in
-## every replicate (Methods: Hybrid noise shift). The adjustment acts on contrasts: each hybrid-allele dispersion is multiplied by 2^-Xi when the shifted
-## contrasts are formed (.scale_hyb()), and the stored group estimates are unchanged. This moves the log2 contrasts of the hybrid with the parents by -Xi for
-## phi and beta, +Xi for theta and +2 Xi for kappa, and divides each hybrid allele value by its quantity's factor on the raw scale (2^Xi for phi and beta,
-## 2^-Xi for theta, 2^-2Xi for kappa), in every raw contrast that uses the hybrid. The shifted contrasts are a<quantity>_<mode>_est, _se, _lo, _hi, _p, _pe,
+## shift is a vector of the shared shift log2 Xi at each gene's log2 mu_H, named by gene, from the curve fitted once on the observed data and held at that value in
+## every replicate (Methods: Hybrid noise shift). The adjustment acts on contrasts: each hybrid-allele dispersion is multiplied by Xi^-1 when the shifted
+## contrasts are formed (.scale_hyb()), and the stored group estimates are unchanged. This moves the log2 contrasts of the hybrid with the parents by -log2 Xi for
+## phi and beta, +log2 Xi for alpha and +2 log2 Xi for kappa, and divides each hybrid allele value by its quantity's factor on the raw scale (Xi for phi and beta,
+## Xi^-1 for alpha, Xi^-2 for kappa), in every raw contrast that uses the hybrid. The shifted contrasts are a<quantity>_<mode>_est, _se, _lo, _hi, _p, _pe,
 ## _pe_lo and _pe_hi for the modes the shift moves (.SHIFT.QUANTITIES). With shift, the degrees of dominance k = 2 Delta_dom / Delta_total (k_<quantity>_*,
 ## k_dom of the classes) and k_trans = 2 Delta_dom / Delta_trans (kt_<quantity>_*, k_dom_trans) of every quantity, from the shifted Delta_dom in each replicate
 ## (and the shifted raw trans contrast), are added with their bootstrap distribution (.ratio_cdf()); Delta_total is the parental contrast. They describe where
@@ -1438,10 +1438,10 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
   do_m <- !is.null(trend) && fit_disp; mcols <- paste0("disp_", .OUT_MODES); mnames <- paste0("mdisp_", .OUT_MODES)
   B <- if (inherits(draws, "draw_plan")) draws$B else length(draws)
   grp_all <- .CONTRAST.GROUPS; cn <- .ALL.CONTRAST.NAMES; mean_cn <- paste0("mean_", .OUT_MODES)
-  xi <- if (is.null(shift)) NULL else if (g %in% names(shift)) unname(shift[[g]]) else NA_real_
+  log2_xi <- if (is.null(shift)) NULL else if (g %in% names(shift)) unname(shift[[g]]) else NA_real_
   ## Replicate matrices (rows replicates, columns .ALL.CONTRAST.NAMES): D the contrast values and SG their sides of zero; DA, SA the same after the shared
   ## shift; DW the moment estimator; MD, MS the mean-adjusted dispersion; CS the sides of zero of cis minus trans of each classified quantity.
-  D <- matrix(NA_real_, B, length(cn), dimnames = list(NULL, cn)); SG <- D; DW <- if (do_w) D; DA <- if (!is.null(xi) && fit_disp) D; SA <- DA
+  D <- matrix(NA_real_, B, length(cn), dimnames = list(NULL, cn)); SG <- D; DW <- if (do_w) D; DA <- if (!is.null(log2_xi) && fit_disp) D; SA <- DA
   CS <- matrix(NA_real_, B, length(.CLASS.QUANTITIES), dimnames = list(NULL, .CLASS.QUANTITIES))
   MD <- matrix(NA_real_, B, length(mnames), dimnames = list(NULL, mnames)); MS <- MD
   fs <- matrix(0L, length(grp_all), 3, dimnames = list(grp_all, c("fit", "bnd", "fail")))
@@ -1469,7 +1469,7 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
     cs <- .cmt_signs(gv.mu, gv.bf); CS[b, names(cs)] <- cs
     if (do_m) { pa <- .trend_adjust(gv.mu, gv.bf, trend); am <- .all_contrasts(gv.mu, pa)
       MD[b, ] <- am[mcols]; MS[b, ] <- .all_signs(gv.mu, pa, am)[mcols]; CS[b, "mdisp"] <- .cmt_signs(gv.mu, pa)[["disp"]] }
-    if (!is.null(DA)) { sb <- .scale_hyb(gv.bf, xi); DA[b, ] <- .all_contrasts(gv.mu, sb); SA[b, ] <- .all_signs(gv.mu, sb, DA[b, ]) }
+    if (!is.null(DA)) { sb <- .scale_hyb(gv.bf, log2_xi); DA[b, ] <- .all_contrasts(gv.mu, sb); SA[b, ] <- .all_signs(gv.mu, sb, DA[b, ]) }
     if (do_w) {
       gv.w <- lapply(setNames(grp_all, grp_all), function(grp) { ix <- d[[.DRAW.KEY[[grp]]]]
         v <- unname(fit_dispersion(mats[[grp]][g, ix], expos[[grp]][ix], .eta_at(etas[[grp]], ix), "weighted")[["disp"]]); if (is.finite(v)) v else 0 })
@@ -1481,7 +1481,7 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
   fv <- fit_group_values(fits[grp_all], g)
   o <- .all_contrasts(fv$mu, fv$disp)
   om <- if (do_m) setNames(.all_contrasts(fv$mu, .trend_adjust(fv$mu, fv$disp, trend))[mcols], mnames) else NULL
-  if (!is.null(xi)) oa <- .all_contrasts(fv$mu, .scale_hyb(fv$disp, xi))
+  if (!is.null(log2_xi)) oa <- .all_contrasts(fv$mu, .scale_hyb(fv$disp, log2_xi))
   if (do_w) {
     fw <- lapply(setNames(grp_all, grp_all), function(grp) unname(fit_dispersion(mats[[grp]][g, ], expos[[grp]], etas[[grp]], "weighted")[["disp"]]))
     ow <- .all_contrasts(fv$mu, fw)
@@ -1509,7 +1509,7 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
     for (q in names(.NB.QUANTITIES)) {
       nm <- paste0(q, "_", md); inf <- .NB.QUANTITIES[[q]]
       put(nm, o[[nm]], D[, nm], inf, SG[, nm], dlt(q, md))
-      if (!is.null(xi) && md %in% .SHIFT.QUANTITIES[[q]]) put(paste0("a", nm), oa[[nm]], DA[, nm], inf, SA[, nm], dlt(q, md))
+      if (!is.null(log2_xi) && md %in% .SHIFT.QUANTITIES[[q]]) put(paste0("a", nm), oa[[nm]], DA[, nm], inf, SA[, nm], dlt(q, md))
       if (do_w && q != "mean") put(paste0("w", nm), ow[[nm]], DW[, nm], inf)
     }
     if (do_m) put(paste0("mdisp_", md), om[[paste0("mdisp_", md)]], MD[, paste0("mdisp_", md)], TRUE, MS[, paste0("mdisp_", md)], dlt("mdisp", md))
@@ -1533,7 +1533,7 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
         if (is.null(margin)) NULL else unname(margin[[q]]))
   }
   ## The degrees of dominance from the gated estimates: a quantity whose dominance or reference contrast is undefined has no k.
-  if (!is.null(xi) && fit_disp) for (q in names(.NB.QUANTITIES)) {
+  if (!is.null(log2_xi) && fit_disp) for (q in names(.NB.QUANTITIES)) {
     pick <- function(md) { a <- md %in% .SHIFT.QUANTITIES[[q]]; nm <- paste0(q, "_", md)
       list(est = out[[paste0(if (a) "a" else "", nm, "_est")]], x = if (a) DA[, nm] else D[, nm]) }
     dm <- pick("mid")
@@ -1550,14 +1550,14 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
 ## ============================================================
 ## 11. SHARED SHIFT (Section 2.3; Methods: Hybrid noise shift)
 ## ============================================================
-## Both hybrid alleles are noisier than the parents by an amount that falls with expression (checks MID1 to MID6). The shift Xi(log2 mu_H) is one straight
+## Both hybrid alleles are noisier than the parents by an amount that falls with expression (checks MID1 to MID6). The shift log2 Xi(log2 mu_H) is one straight
 ## line: a robust (bisquare) regression of Delta_dom(log2 phi) (the mid contrast) on log2 mu_H (the geometric per-genome hybrid mean of the allele fits on all
 ## hybrid cells) over calibrator genes, whose trans and total log2 dispersion contrasts are shown equivalent to zero at the first bootstrap stage (BH across
 ## genes) and whose observed Delta_dom is finite, so their Delta_dom should sit near zero but for the shared shift. The calibrator set and the curve are fixed
-## from the observed data (analysis.R Section 2.3), each gene's Xi is stored, and every later stage (boot_contrasts_one(shift = )) divides every hybrid-allele
-## dispersion by 2^Xi when it forms the shifted contrasts, in the observed data and in every replicate. This moves the log2 contrasts of the hybrid with the
-## parents by -Xi for phi and beta, +Xi for theta and +2 Xi for kappa, and scales the hybrid allele values of every raw contrast that uses the hybrid. Nothing
-## refits Xi or reselects calibrators inside the bootstrap.
+## from the observed data (analysis.R Section 2.3), each gene's log2 Xi is stored, and every later stage (boot_contrasts_one(shift = )) divides every hybrid-allele
+## dispersion by Xi when it forms the shifted contrasts, in the observed data and in every replicate. This moves the log2 contrasts of the hybrid with the
+## parents by -log2 Xi for phi and beta, +log2 Xi for alpha and +2 log2 Xi for kappa, and scales the hybrid allele values of every raw contrast that uses the hybrid. Nothing
+## refits log2 Xi or reselects calibrators inside the bootstrap.
 
 ## dom_shift_curve: the shared rise at every gene's log2 mu_H (x), from a straight line of d on x fitted to the calibrator genes (cal) with finite d and x by
 ## bisquare M-estimation (MASS::rlm), which gives genes far from the shared rise, such as genes with real dominance among the calibrators, little weight. A line
@@ -1583,7 +1583,7 @@ dom_shift_curve <- function(d, x, cal, extend = TRUE) {
 ## ============================================================
 
 ## .BOOT.FAMILIES: the column families of the staged bootstrap (Methods: Bootstrap tests of significance). The mean contrasts and the contrasts that need a
-## dispersion fit (phi, theta, beta and kappa, before and after the shared shift, with the degrees of dominance) are staged separately, so a mean contrast that
+## dispersion fit (phi, alpha, beta and kappa, before and after the shared shift, with the degrees of dominance) are staged separately, so a mean contrast that
 ## needs more replicates forces no dispersion refits. boot_family_cols() picks a family's bootstrap columns (SE, interval, sign-test and equivalence p-values,
 ## and for the dispersion family the degrees of dominance and the fit-status counts) from a table of boot_contrasts_one() output, the cis minus trans contrast
 ## (cmt) included; the estimates are the observed contrasts and stay as they are.
@@ -1854,7 +1854,7 @@ seed_check_rows <- function(m, checks, count_label) {
 
 ## .COND.QUANTITIES: the NB quantities of the state-conditioned layer (cond_contrasts_one()), with the definition flag each needs, as in .QUANTITY.GATE.
 ## .COND.GATE maps their output prefixes, c<quantity> (the conditioned estimate) and d<quantity> (unconditioned minus conditioned), to those flags.
-.COND.QUANTITIES <- unlist(.QUANTITY.GATE[c("mean", "disp", "rdisp", "rtheta", "bsize", "kbal", "rbsize", "rkbal")])
+.COND.QUANTITIES <- unlist(.QUANTITY.GATE[c("mean", "disp", "rdisp", "ralpha", "bsize", "kbal", "rbsize", "rkbal")])
 .COND.GATE <- local({
   q <- c(.COND.QUANTITIES, setNames(.COND.QUANTITIES[names(.SHIFT.QUANTITIES)], paste0("a", names(.SHIFT.QUANTITIES))))
   as.list(c(setNames(q, paste0("c", names(q))), setNames(q, paste0("d", names(q)))))
@@ -1891,9 +1891,9 @@ state_scores <- function(g, mats, state) {
 ## boot_contrasts_one()), without and with the gene's program score in the mean (state_scores(), fit_dispersion(z = )), and builds every contrast from each set of
 ## fits (.all_contrasts()). Resampled cells keep their scores. For every quantity of .COND.QUANTITIES and every reporting mode the output holds the conditioned
 ## estimate with its SE and 95% percentile interval (c<quantity>_<mode>_est, _se, _lo, _hi) and the paired change, unconditioned minus conditioned, with its
-## interval from the same draws (d<quantity>_<mode>_est, _lo, _hi). shift (the observed shared shift Xi named by gene, as in boot_contrasts_one()) adds the same
+## interval from the same draws (d<quantity>_<mode>_est, _lo, _hi). shift (the observed shared shift log2 Xi named by gene, as in boot_contrasts_one()) adds the same
 ## for the shifted contrasts (ca<quantity>_<mode>_*, da<quantity>_<mode>_*, the modes of .SHIFT.QUANTITIES): both fits divide every hybrid-allele dispersion by
-## 2^Xi, so the flags of the shifted calls read the conditioned shifted contrasts. A failed refit counts as a zero dispersion, and zeros enter the log2 draws as
+## Xi, so the flags of the shifted calls read the conditioned shifted contrasts. A failed refit counts as a zero dispersion, and zeros enter the log2 draws as
 ## +-Inf, as in the reported bootstrap. Per group: cslope_<dataset>, the observed log2 change of the gene's mean per log2 unit of program score (tau, Methods
 ## Appendix E). gates sets the contrasts the fits do not define to NA (apply_gate() with .COND.GATE). The conditioned contrasts are estimated, not tested.
 cond_contrasts_one <- function(g, expos, mats, draws, etas, state, gates = NULL, shift = NULL) {
@@ -1901,7 +1901,7 @@ cond_contrasts_one <- function(g, expos, mats, draws, etas, state, gates = NULL,
   B <- if (is_plan) draws$B else length(draws)
   stopifnot(is.list(etas), all(.CONTRAST.GROUPS %in% names(etas)), is_plan || is.list(draws), B >= 3, is.null(shift) || (is.numeric(shift) && !is.null(names(shift))))
   grp_all <- .CONTRAST.GROUPS; cn <- .ALL.CONTRAST.NAMES
-  xi <- if (is.null(shift)) NULL else if (g %in% names(shift)) unname(shift[[g]]) else NA_real_
+  log2_xi <- if (is.null(shift)) NULL else if (g %in% names(shift)) unname(shift[[g]]) else NA_real_
   zs <- state_scores(g, mats, state)
   empty <- matrix(NA_real_, B, length(cn), dimnames = list(NULL, cn))
   D <- list(u = empty, c = empty, ua = empty, ca = empty)
@@ -1916,14 +1916,14 @@ cond_contrasts_one <- function(g, expos, mats, draws, etas, state, gates = NULL,
     }
     mu_u <- lapply(fu, function(x) unname(x[["mu"]])); mu_c <- lapply(fc, function(x) unname(x[["mu"]]))
     D$u[b, ] <- .all_contrasts(mu_u, zero_fail(fu)); D$c[b, ] <- .all_contrasts(mu_c, zero_fail(fc))
-    if (!is.null(xi)) { D$ua[b, ] <- .all_contrasts(mu_u, .scale_hyb(zero_fail(fu), xi)); D$ca[b, ] <- .all_contrasts(mu_c, .scale_hyb(zero_fail(fc), xi)) }
+    if (!is.null(log2_xi)) { D$ua[b, ] <- .all_contrasts(mu_u, .scale_hyb(zero_fail(fu), log2_xi)); D$ca[b, ] <- .all_contrasts(mu_c, .scale_hyb(zero_fail(fc), log2_xi)) }
   }
   ## The observed fits of the full data, without and with the covariate
   ou <- lapply(setNames(grp_all, grp_all), function(grp) .fit_one(mats[[grp]][g, ], expos[[grp]], etas[[grp]]))
   oc <- lapply(setNames(grp_all, grp_all), function(grp) fit_dispersion(mats[[grp]][g, ], expos[[grp]], etas[[grp]], "NB", z = zs[[grp]]))
-  obs_of <- function(f, a) { ph <- lapply(f, function(x) unname(x[["disp"]])); .all_contrasts(lapply(f, function(x) unname(x[["mu"]])), if (a) .scale_hyb(ph, xi) else ph) }
+  obs_of <- function(f, a) { ph <- lapply(f, function(x) unname(x[["disp"]])); .all_contrasts(lapply(f, function(x) unname(x[["mu"]])), if (a) .scale_hyb(ph, log2_xi) else ph) }
   obs <- list(u = obs_of(ou, FALSE), c = obs_of(oc, FALSE))
-  if (!is.null(xi)) { obs$ua <- obs_of(ou, TRUE); obs$ca <- obs_of(oc, TRUE) }
+  if (!is.null(log2_xi)) { obs$ua <- obs_of(ou, TRUE); obs$ca <- obs_of(oc, TRUE) }
   out <- list(gene = g)
   for (grp in grp_all) out[[paste0("cslope_", grp)]] <- unname(oc[[grp]][["beta1"]]) / log(2)
   ## put: the conditioned estimate with its bootstrap summary, and the paired change (unconditioned minus conditioned) with its interval
@@ -1939,7 +1939,7 @@ cond_contrasts_one <- function(g, expos, mats, draws, etas, state, gates = NULL,
   for (md in .OUT_MODES) for (q in names(.COND.QUANTITIES)) {
     nm <- paste0(q, "_", md); inf <- .NB.QUANTITIES[[q]]
     put(nm, nm, obs$u[[nm]], obs$c[[nm]], D$u[, nm], D$c[, nm], inf)
-    if (!is.null(xi) && md %in% .SHIFT.QUANTITIES[[q]]) put(paste0("a", nm), nm, obs$ua[[nm]], obs$ca[[nm]], D$ua[, nm], D$ca[, nm], inf)
+    if (!is.null(log2_xi) && md %in% .SHIFT.QUANTITIES[[q]]) put(paste0("a", nm), nm, obs$ua[[nm]], obs$ca[[nm]], D$ua[, nm], D$ca[, nm], inf)
   }
   data.frame(apply_gate(out, if (is.null(gates)) NULL else gates[g, ], map = .COND.GATE), row.names = NULL, check.names = FALSE)
 }
@@ -1951,20 +1951,21 @@ cond_contrasts_one <- function(g, expos, mats, draws, etas, state, gates = NULL,
 ## ploidy_components(yc, ye, oc, oe, eta): the two-allele decomposition of the hybrid's noise and the ploidy shift (Methods Appendix D). yc and ye are genes x
 ## cells counts of the Hc and He alleles in the same cells, oc and oe their allele offsets L_Hc / D and L_He / D, and eta the split variances of those cells
 ## (split_eta()). Each allele's mean rate is the ratio of sums mu-hat = sum(y) / sum(O), and its scaled count y / (O mu-hat) has mean one. The cell averages
-##   alpha*_Hc = mean(y_c (y_c - 1) / (O_c mu_c)^2),   alpha*_He likewise,   alpha*_x = mean(y_c y_e / (O_c O_e mu_c mu_e))
+##   zeta*_Hc = mean(y_c (y_c - 1) / (O_c mu_c)^2),   zeta*_He likewise,   zeta*_x = mean(y_c y_e / (O_c O_e mu_c mu_e))
 ## estimate the second moments of the expression factors, E[z_Hc^2] = E[z_He^2] = 1 + phi_H and E[z_Hc z_He] = 1 + sigma2_v, times the split factors
 ## 1 + 3 eta-bar_Hc, 1 + 3 eta-bar_He and 1 + eta-bar_x; dividing by them gives the corrected moments, and
-##   sigma2_v = alpha_x - 1 (extrinsic: the allele covariance),   sigma2_q = (alpha_Hc + alpha_He) / 2 - alpha_x (intrinsic),
-## each truncated at zero. With pi-hat = sum(y_c) / sum(y_c + y_e), the Hc share of the summed counts, and omega = sigma2_q / (sigma2_v + sigma2_q):
-##   Lambda     = -log2(1 - 2 pi (1 - pi) omega)   the fall in log2 phi when the two alleles are summed (0 when both variances are 0),
-##   Lambda_raw = 2 pi (1 - pi) sigma2_q           the same fall on the raw scale.
-## Returns a data frame, one row per gene, of pi, sigma_v and sigma_q (the variances sigma2_v and sigma2_q), omega, Lambda, Lambda_raw and good (both allele means positive); genes that are not good
+##   sigma2_v = zeta_x - 1 (extrinsic: the allele covariance),   sigma2_q = (zeta_Hc + zeta_He) / 2 - zeta_x (intrinsic),
+## each truncated at zero. With c_share = sum(y_c) / sum(y_c + y_e), the Hc share of the summed counts (the document's c), and
+## omega = sigma2_q / (sigma2_v + sigma2_q):
+##   Lambda     = -log2(1 - 2 c_share (1 - c_share) omega)   the fall in log2 phi when the two alleles are summed (0 when both variances are 0),
+##   Lambda_raw = 2 c_share (1 - c_share) sigma2_q           the same fall on the raw scale.
+## Returns a data frame, one row per gene, of c_share, sigma_v and sigma_q (the variances sigma2_v and sigma2_q), omega, Lambda, Lambda_raw and good (both allele means positive); genes that are not good
 ## have NA components. Genes are processed in blocks so the scaled-count matrices stay small.
 ploidy_components <- function(yc, ye, oc, oe, eta, block = 500) {
   stopifnot(identical(dim(yc), dim(ye)), ncol(yc) == length(oc), length(oc) == length(oe), all(oc > 0), all(oe > 0),
             all(c("Hc", "He", "x") %in% names(eta)), length(eta$Hc) == length(oc))
   n_g <- nrow(yc)
-  nm <- c("pi", "sigma_v", "sigma_q", "omega", "Lambda", "Lambda_raw")
+  nm <- c("c_share", "sigma_v", "sigma_q", "omega", "Lambda", "Lambda_raw")
   out <- matrix(NA_real_, n_g, length(nm), dimnames = list(rownames(yc), nm))
   f_c <- 1 + 3 * mean(eta$Hc); f_e <- 1 + 3 * mean(eta$He); f_x <- 1 + mean(eta$x)
   for (rows in split(seq_len(n_g), ceiling(seq_len(n_g) / block))) {
@@ -1973,17 +1974,17 @@ ploidy_components <- function(yc, ye, oc, oe, eta, block = 500) {
     ok <- mc > 0 & me > 0
     mc[!ok] <- 1; me[!ok] <- 1                                    # placeholders; these rows are set to NA below
     sa <- sweep(a, 2, oc, "/") / mc; sb <- sweep(b, 2, oe, "/") / me          # scaled counts y / (O mu), mean one
-    a_c <- rowMeans(sweep(a * (a - 1), 2, oc^2, "/")) / mc^2 / f_c
-    a_e <- rowMeans(sweep(b * (b - 1), 2, oe^2, "/")) / me^2 / f_e
-    a_x <- rowMeans(sa * sb) / f_x
-    sv <- pmax(a_x - 1, 0); sq <- pmax(0.5 * (a_c + a_e) - a_x, 0)
-    pi_h <- rowSums(a) / (rowSums(a) + rowSums(b)); wt <- 2 * pi_h * (1 - pi_h)
+    zeta_c <- rowMeans(sweep(a * (a - 1), 2, oc^2, "/")) / mc^2 / f_c
+    zeta_e <- rowMeans(sweep(b * (b - 1), 2, oe^2, "/")) / me^2 / f_e
+    zeta_x <- rowMeans(sa * sb) / f_x
+    sv <- pmax(zeta_x - 1, 0); sq <- pmax(0.5 * (zeta_c + zeta_e) - zeta_x, 0)
+    c_share <- rowSums(a) / (rowSums(a) + rowSums(b)); wt <- 2 * c_share * (1 - c_share)
     om <- ifelse(sv + sq > 0, sq / (sv + sq), NA_real_)
-    res <- cbind(pi_h, sv, sq, om, ifelse(is.finite(om), -log2(1 - wt * om), 0), wt * sq)
+    res <- cbind(c_share, sv, sq, om, ifelse(is.finite(om), -log2(1 - wt * om), 0), wt * sq)
     res[!ok, ] <- NA_real_
     out[rows, ] <- res
   }
-  data.frame(out, good = is.finite(out[, "pi"]), row.names = rownames(yc))
+  data.frame(out, good = is.finite(out[, "c_share"]), row.names = rownames(yc))
 }
 
 ## nb_dropout_aic: one gene's NB fit with and without a dropout (zero-inflation) term, compared by AIC. Both are maximum likelihood fits with the cell's

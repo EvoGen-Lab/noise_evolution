@@ -20,7 +20,7 @@
 ###     bh_power() - Power at a Benjamini-Hochberg FDR from the p-values of null and alternative datasets; untested datasets are outside the family and count as not called.
 ###     power_modes_row() - power of the cis and trans contrasts for one grid row, on paired-allele hybrid data (exact NB alleles, equal true effects), with the bootstrap sign test on the mean and the dispersion.
 ###     mde_interp() - Smallest log2 effect at which a power curve reaches a target, by linear interpolation.
-###     f_cross_group() - The hybrid split fraction at which cis and trans reach equal power on one grid point, interpolated over f.
+###     chi_cross_group() - The partition fraction chi at which cis and trans reach equal power on one grid point, interpolated over chi.
 ###############################################################
 
 ## ============================================================
@@ -309,8 +309,8 @@ mde_interp <- function(power, ratios, target = 0.8) {
   x[k - 1] + (target - power[k - 1]) / (power[k] - power[k - 1]) * (x[k] - x[k - 1])
 }
 
-## power_modes_row: power of the cis and trans contrasts for one row of GRID (indices m, p, h, f, n, d into
-## MEAN.READS, SIZE, RHO, FRAC, DESIGN and DEPTH.RATIO) over the SIZE.RATIO sweep. SIZE.RATIO is the effect on
+## power_modes_row: power of the cis and trans contrasts for one row of GRID (indices m, p, h, x, n, d into
+## MEAN.READS, SIZE, RHO, CHI, DESIGN and DEPTH.RATIO) over the SIZE.RATIO sweep. SIZE.RATIO is the effect on
 ## the ratio of NB sizes (the burst-frequency axis), applied as
 ##   null          ratio 1 everywhere;
 ##   cis effect    hybrid allele ratio = ratio, parental ratio = ratio, so trans = 0;
@@ -321,10 +321,10 @@ mde_interp <- function(power, ratios, target = 0.8) {
 ## size, as the parents are (rnbinom()), so the cis and the trans contrasts carry the same true effect, log2(ratio), and
 ## the alleles of a cell share the latent covariance rho / SIZE (correlation rho in the trans cells, rho / sqrt(ratio) in
 ## the cis cells at ratio). rho = 0 gives unpaired alleles. DESIGN holds the parent cell counts N.PSC and N.PSE and the
-## hybrid cell count N.H; the N.H hybrid cells are split as in the pipeline: round(f * N.H) cells (HYC) test cis and the
+## hybrid cell count N.H; the N.H hybrid cells are split as in the pipeline: round(chi * N.H) cells (HYC) test cis and the
 ## rest (HYT) test trans. Hybrid allele mean reads are MEAN.READS * DEPTH.RATIO, the hybrid-to-parent per-allele depth
 ## ratio. Exposures are lognormal with CV EXPOSURE.CV. Parental exposures are keyed by the design (as in power_grid_row()),
-## hybrid exposures and the bootstrap draws by design and f, so rows that share them draw the same values; the counts use
+## hybrid exposures and the bootstrap draws by design and chi, so rows that share them draw the same values; the counts use
 ## their own seed (SEED.BASE + i). Within a dataset the Sc parent, the trans cells and the cis cells' Sc allele are drawn
 ## once and kept across the ratio sweep (the Se allele of the cis cells is cut from the same cell factors at each ratio),
 ## so the sweep isolates the effect of SIZE.RATIO.
@@ -336,12 +336,12 @@ mde_interp <- function(power, ratios, target = 0.8) {
 ## rate at p < ALPHA among the tested datasets (type I error); power_raw is the share of all datasets with p < ALPHA, and tested
 ## the share with a p-value. Returns list(power = data.frame of mode, ratio, axis, power_bh, power_raw, tested; sd_null = SD of the
 ## observed contrast at ratio 1, by mode and axis).
-power_modes_row <- function(i, ALPHA, DEPTH.RATIO, DESIGN, EXPOSURE.CV, FRAC, GRID, MEAN.READS, N.MIX, NI, NJ,
+power_modes_row <- function(i, ALPHA, CHI, DEPTH.RATIO, DESIGN, EXPOSURE.CV, GRID, MEAN.READS, N.MIX, NI, NJ,
                             PI1, RHO, SEED.BASE, SIZE, SIZE.RATIO) {
   row <- GRID[i, ]
-  mu_p <- MEAN.READS[row$m]; size <- SIZE[row$p]; rho <- RHO[row$h]; frac <- FRAC[row$f]
+  mu_p <- MEAN.READS[row$m]; size <- SIZE[row$p]; rho <- RHO[row$h]; chi <- CHI[row$x]
   n_psc <- DESIGN$N.PSC[row$n]; n_pse <- DESIGN$N.PSE[row$n]; n_h <- DESIGN$N.H[row$n]; mu_h <- mu_p * DEPTH.RATIO[row$d]
-  n_cis <- max(2, round(frac * n_h)); n_trans <- n_h - n_cis
+  n_cis <- max(2, round(chi * n_h)); n_trans <- n_h - n_cis
   stopifnot(n_psc >= 2, n_pse >= 2, n_trans >= 2, any(SIZE.RATIO == 1), all(SIZE.RATIO > 0), rho >= 0, rho <= 1)
   modes <- c("cis", "trans"); axes <- c("mu", "disp")
   sdlog <- sqrt(log(1 + EXPOSURE.CV^2))
@@ -350,10 +350,10 @@ power_modes_row <- function(i, ALPHA, DEPTH.RATIO, DESIGN, EXPOSURE.CV, FRAC, GR
   set.seed(SEED.BASE + 1e6 + row$n)                      # parental exposures, keyed by design
   EXPO.PSC <- replicate(NJ, expo_draw(n_psc), simplify = FALSE)
   EXPO.PSE <- replicate(NJ, expo_draw(n_pse), simplify = FALSE)
-  set.seed(SEED.BASE + 2e6 + 1000 * row$n + row$f)       # hybrid exposures, keyed by design and f
+  set.seed(SEED.BASE + 2e6 + 1000 * row$n + row$x)       # hybrid exposures, keyed by design and chi
   EXPO.C <- replicate(NJ, expo_draw(n_cis), simplify = FALSE)
   EXPO.T <- replicate(NJ, expo_draw(n_trans), simplify = FALSE)
-  set.seed(SEED.BASE + 4e6 + 1000 * row$n + row$f)       # bootstrap draws, keyed by design and f
+  set.seed(SEED.BASE + 4e6 + 1000 * row$n + row$x)       # bootstrap draws, keyed by design and chi
   BOOT <- replicate(NI, list(psc = sample.int(n_psc, n_psc, replace = TRUE), pse = sample.int(n_pse, n_pse, replace = TRUE),
                              h = sample.int(n_h, n_h, replace = TRUE)), simplify = FALSE)
   BC <- lapply(BOOT, function(b) b$h[b$h <= n_cis])                  # copies of cis cells (hybrid cells 1..n_cis are the cis cells)
@@ -412,19 +412,19 @@ power_modes_row <- function(i, ALPHA, DEPTH.RATIO, DESIGN, EXPOSURE.CV, FRAC, GR
   list(power = power, sd_null = sd_null)
 }
 
-## f_cross_group: the split fraction f at which cis and trans have equal power at one grid point. w holds one row per f
-## with diff = power of cis minus power of trans; `keys` names the grid columns that identify the point. Rows with no
-## diff are dropped; a diff of exactly zero gives its f, otherwise the first sign change between neighbouring f values
-## is interpolated linearly. f_cross is NA when the two curves do not meet. Returns the key values with f_cross.
-f_cross_group <- function(w, keys) {
-  stopifnot(all(c(keys, "f", "diff") %in% names(w)))
+## chi_cross_group: the partition fraction chi at which cis and trans have equal power at one grid point. w holds one row per
+## chi with diff = power of cis minus power of trans; `keys` names the grid columns that identify the point. Rows with no
+## diff are dropped; a diff of exactly zero gives its chi, otherwise the first sign change between neighbouring chi values
+## is interpolated linearly. chi_cross is NA when the two curves do not meet. Returns the key values with chi_cross.
+chi_cross_group <- function(w, keys) {
+  stopifnot(all(c(keys, "chi", "diff") %in% names(w)))
   out <- w[1, keys, drop = FALSE]
   w <- w[is.finite(w$diff), ]
-  w <- w[order(w$f), ]
+  w <- w[order(w$chi), ]
   k0 <- which(w$diff == 0)[1]
   k  <- which(w$diff[-nrow(w)] * w$diff[-1] < 0)[1]
-  out$f_cross <- if (!is.na(k0) && (is.na(k) || k0 <= k)) w$f[k0]
-                 else if (!is.na(k)) w$f[k] - w$diff[k] / (w$diff[k + 1] - w$diff[k]) * (w$f[k + 1] - w$f[k])
-                 else NA_real_
+  out$chi_cross <- if (!is.na(k0) && (is.na(k) || k0 <= k)) w$chi[k0]
+                   else if (!is.na(k)) w$chi[k] - w$diff[k] / (w$diff[k + 1] - w$diff[k]) * (w$chi[k + 1] - w$chi[k])
+                   else NA_real_
   out
 }

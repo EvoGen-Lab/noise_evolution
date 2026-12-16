@@ -41,9 +41,9 @@ if (!any(REC$retrieved)) {
 ## G3. Displayed equations against their closed forms
 # (a) The cap: N sum O^2 / (sum O)^2 = 1 + CV^2(O) holds exactly with the population CV (divisor N); with the sample CV (divisor N - 1) it does not.
 # The ratio sum M (1 + phi M) sum M / (1 + phi M) / (sum M)^2 lies between 1 and the cap for every M and phi (Chebyshev's sum inequality).
-# (b) The balanced partition: the minus root f = [(2 + gamma) - sqrt(gamma^2 + 4)] / (2 gamma) solves gamma f^2 - (2 + gamma) f + 1 = 0 and
-# 1 / f = gamma + 1 / (1 - f), equals fstar_from_r(), and the plus root exceeds one. (c) The limits: f - (1/2 - gamma/8) is of order gamma^3
-# (the next term of the expansion is gamma^3 / 128; read from gamma = 0.01 up, where rounding stays below that term), and gamma f - 1 is of order
+# (b) The balanced partition: the minus root chi = [(2 + gamma) - sqrt(gamma^2 + 4)] / (2 gamma) solves gamma chi^2 - (2 + gamma) chi + 1 = 0 and
+# 1 / chi = gamma + 1 / (1 - chi), equals chi_from_gamma(), and the plus root exceeds one. (c) The limits: chi - (1/2 - gamma/8) is of order gamma^3
+# (the next term of the expansion is gamma^3 / 128; read from gamma = 0.01 up, where rounding stays below that term), and gamma chi - 1 is of order
 # 1 / gamma (its leading term is -1 / gamma).
 G3 <- with_local_seed(SEED.CHECKS, local({
   n_cap <- 10000; viol <- 0; cap_pop <- 0; cap_samp <- 0
@@ -53,18 +53,18 @@ G3 <- with_local_seed(SEED.CHECKS, local({
     viol <- viol + (r < 1 - 1e-12 || r > cap * (1 + 1e-12))
     cap_pop <- max(cap_pop, abs(cap - (1 + mean((O - mean(O))^2) / mean(O)^2))); cap_samp <- max(cap_samp, abs(cap - (1 + var(O) / mean(O)^2)))
   }
-  g <- 10^seq(-4, 4, by = 0.25); f <- ((2 + g) - sqrt(g^2 + 4)) / (2 * g); fp <- ((2 + g) + sqrt(g^2 + 4)) / (2 * g)
-  small <- g[g <= 0.1 & g >= 0.01]; fs <- ((2 + small) - sqrt(small^2 + 4)) / (2 * small); large <- g[g >= 10]; fl <- ((2 + large) - sqrt(large^2 + 4)) / (2 * large)
+  g <- 10^seq(-4, 4, by = 0.25); chi <- ((2 + g) - sqrt(g^2 + 4)) / (2 * g); chi_p <- ((2 + g) + sqrt(g^2 + 4)) / (2 * g)
+  small <- g[g <= 0.1 & g >= 0.01]; chi_s <- ((2 + small) - sqrt(small^2 + 4)) / (2 * small); large <- g[g >= 10]; chi_l <- ((2 + large) - sqrt(large^2 + 4)) / (2 * large)
   list(cap_violations = viol, cap_cases = n_cap, cap_identity_err_population_cv = cap_pop, cap_identity_err_sample_cv = cap_samp,
-       quad_residual = max(abs(g * f^2 - (2 + g) * f + 1)), balance_residual = max(abs(1 / f - g - 1 / (1 - f))), code_vs_doc = max(abs(fstar_from_r(g) - f)),
-       plus_root_min = min(fp), small_limit = data.frame(gamma = small, err = fs - (0.5 - small / 8), err_over_gamma3 = (fs - (0.5 - small / 8)) / small^3),
-       large_limit = data.frame(gamma = large, gamma_f_minus_1 = large * fl - 1, times_gamma = (large * fl - 1) * large))
+       quad_residual = max(abs(g * chi^2 - (2 + g) * chi + 1)), balance_residual = max(abs(1 / chi - g - 1 / (1 - chi))), code_vs_doc = max(abs(chi_from_gamma(g) - chi)),
+       plus_root_min = min(chi_p), small_limit = data.frame(gamma = small, err = chi_s - (0.5 - small / 8), err_over_gamma3 = (chi_s - (0.5 - small / 8)) / small^3),
+       large_limit = data.frame(gamma = large, gamma_chi_minus_1 = large * chi_l - 1, times_gamma = (large * chi_l - 1) * large))
 }))
 check_save("G3", G3, "code",
            headline = c(sprintf("(a) ratio outside [1, cap] in %d of %d random cases; cap identity error with the population CV %.2g, with the sample CV %.2g",
                                 G3$cap_violations, G3$cap_cases, G3$cap_identity_err_population_cv, G3$cap_identity_err_sample_cv),
-                        sprintf("(b) quadratic residual %.2g, balance residual %.2g, fstar_from_r() against the formula %.2g, smallest plus root %.4f", G3$quad_residual, G3$balance_residual, G3$code_vs_doc, G3$plus_root_min),
-                        sprintf("(c) small gamma: (f - (1/2 - gamma/8)) / gamma^3 from %.5f to %.5f (1/128 = %.5f); large gamma: (gamma f - 1) gamma from %.4f to %.4f",
+                        sprintf("(b) quadratic residual %.2g, balance residual %.2g, chi_from_gamma() against the formula %.2g, smallest plus root %.4f", G3$quad_residual, G3$balance_residual, G3$code_vs_doc, G3$plus_root_min),
+                        sprintf("(c) small gamma: (chi - (1/2 - gamma/8)) / gamma^3 from %.5f to %.5f (1/128 = %.5f); large gamma: (gamma chi - 1) gamma from %.4f to %.4f",
                                 min(G3$small_limit$err_over_gamma3), max(G3$small_limit$err_over_gamma3), 1 / 128, min(G3$large_limit$times_gamma), max(G3$large_limit$times_gamma))),
            mc_error = "exact arithmetic to rounding", script = CHECK.SCRIPT)
 
@@ -78,6 +78,6 @@ REPORT <- c("# Validation checks of the methods document", "",
             "| ID | Status | Headline numbers | Monte Carlo error | Script |", "|---|---|---|---|---|",
             sprintf("| %s | %s | %s | %s | %s |", SUMMARY$ID, SUMMARY$status, gsub("\\|", "/", gsub("; ", "<br>", SUMMARY$headline)), SUMMARY$mc_error, SUMMARY$script), "",
             "Not testable with these data (handoff section 7): species-specific ploidy effects (need diploid parental strains), capture differences between parental and",
-            "hybrid cells, and the bursty-limit reading of theta and beta.", "")
+            "hybrid cells, and the bursty-limit reading of alpha and beta.", "")
 writeLines(REPORT, file.path(CHECK.DIR, "REPORT.md"))
 cat("Wrote", file.path(CHECK.DIR, "REPORT.md"), "\n")
