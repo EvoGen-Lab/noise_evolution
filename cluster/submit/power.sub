@@ -5,11 +5,11 @@
 # tasks. Each task requests the per-job limits: 1 node, 24 cores, 10 days.
 #
 # Sizing. Each simulated dataset refits NI bootstrap replicates of the reference group once and of
-# the second group once per SIZE.RATIO value, 12 x NI Cox-Reid fits per dataset. At NJ = 1000 datasets
-# per row and NI = N.BOOT = 1000 that is 4.8e9 fits over the grid. One fit takes about 1 ms at the
-# grid's average of 1,300 cells on a development machine (0.3 ms at 400 cells, 2 ms at 2,400), so the
-# grid needs about 1,300 core-hours; allow a factor of 2 to 3 on the cluster nodes. With 16 tasks of
-# 24 cores the average task needs about 3.5 hours, and round-robin dealing spreads the costly
+# the second group once per SIZE.RATIO value (12 values, the margin ratio 1.15 among them), 13 x NI
+# Cox-Reid fits per dataset. At NJ = 1000 datasets per row and NI = N.BOOT = 1000 that is 5.2e9 fits
+# over the grid. One fit takes about 1 ms at the grid's average of 1,300 cells on a development machine
+# (0.3 ms at 400 cells, 2 ms at 2,400), so the grid needs about 1,450 core-hours; allow a factor of 2
+# to 3 on the cluster nodes. With 16 tasks of 24 cores the average task needs about 3.8 hours, and round-robin dealing spreads the costly
 # 2,400-cell rows over the tasks. The time limit has not been confirmed on the cluster, so the
 # 10-day limit stays as an upper bound. power_grid.R reads the task count from
 # SLURM_ARRAY_TASK_COUNT, so changing --array needs no other edit.

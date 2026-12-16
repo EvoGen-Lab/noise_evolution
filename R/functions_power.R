@@ -15,11 +15,10 @@
 ###     power_grid_row() - power of one grid row i (mean reads x cell count x burst-frequency size) over the SIZE.RATIO sweep, with the bootstrap sign test.
 ###     log2_axes() - log2 mean and dispersion of a fit, or of the contrast of two fits; a failed fit counts as zero.
 ###     boot_log2_axes() - log2 mean and dispersion of every bootstrap replicate of one group.
-###     gamma_unit() - Gamma draws with mean 1 and a given CV^2 (1 when the CV^2 is 0).
-###     sim_allele_counts() - Counts of one hybrid allele: Poisson with rate mu * expo * u * v, u the factor shared by both alleles of a cell and v the allele's own.
-###     paired_alleles_check() - Checks the paired-allele generator: recovered NB size against the target and the latent allele correlation against rho.
+###     pair_gamma() - The partner allele's unit-mean gamma factor in a shared-gamma pair: exact Gamma(size) marginal, shared shape rho x the smaller size.
+###     paired_alleles_check() - Checks the paired-allele generator: the gamma law and correlation of the latent factors, and the NB dispersion, log2 effect and covariance recovered from the counts.
 ###     bh_power() - Power at a Benjamini-Hochberg FDR from the p-values of null and alternative datasets; untested datasets are outside the family and count as not called.
-###     power_modes_row() - power of the cis and trans contrasts for one grid row, on paired-allele hybrid data, with the bootstrap sign test on the mean and the dispersion.
+###     power_modes_row() - power of the cis and trans contrasts for one grid row, on paired-allele hybrid data (exact NB alleles, equal true effects), with the bootstrap sign test on the mean and the dispersion.
 ###     mde_interp() - Smallest log2 effect at which a power curve reaches a target, by linear interpolation.
 ###     f_cross_group() - The hybrid split fraction at which cis and trans reach equal power on one grid point, interpolated over f.
 ###############################################################
@@ -203,47 +202,80 @@ boot_log2_axes <- function(y, e, draws) vapply(draws, function(ix) log2_axes(.fi
 ## power_grid_row() simulates one two-group contrast. The functions below simulate the contrasts the
 ## pipeline tests on the hybrid: cis compares the two alleles of the same hybrid cells; trans is the parental
 ## ratio minus the hybrid allele ratio. Both axes, mean and dispersion, are tested with the bootstrap sign test.
-## rho is the latent correlation of the two alleles of a cell (their shared, extrinsic share of variation).
+## Every allele, hybrid or parental, is exactly negative binomial with its own size, so cis and trans carry the
+## same true effect, log2 SIZE.RATIO, by construction. rho sets the cell-level variation the two alleles of a
+## hybrid cell share (their extrinsic part); it is their latent correlation when their sizes are equal.
 
-## gamma_unit: n Gamma draws with mean 1 and CV^2 cv2 (shape = rate = 1 / cv2); all ones when cv2 is 0.
-gamma_unit <- function(n, cv2) if (cv2 > 0) rgamma(n, shape = 1 / cv2, rate = 1 / cv2) else rep(1, n)
-
-## sim_allele_counts: counts of one hybrid allele in cells with exposure expo. Each count is Poisson with rate
-## mu * expo * u * v. u is the extrinsic factor, drawn once per cell by the caller and shared by both alleles
-## of the cell; v is the allele's own (intrinsic) gamma factor. The extrinsic CV^2 is cv2_ext. The allele's
-## total latent CV^2 is set to 1 / size_a, so (1 + cv2_ext)(1 + cv2_int) - 1 = 1 / size_a fixes the intrinsic
-## CV^2. The count variance is mean + mean^2 / size_a exactly, and the marginal law is close to negative
-## binomial with that size (a product of gammas is not exactly gamma; paired_alleles_check() tests the fit).
-## With cv2_ext = rho / size, the latent correlation of two alleles is cv2_ext / sqrt(CV^2_1 CV^2_2): rho for
-## two alleles of size `size`, and rho / sqrt(ratio) for sizes size and size / ratio.
-sim_allele_counts <- function(mu, expo, u, size_a, cv2_ext) {
-  stopifnot(is.numeric(mu), mu > 0, size_a > 0, cv2_ext >= 0, length(u) == length(expo))
-  cv2_int <- (1 + 1 / size_a) / (1 + cv2_ext) - 1
-  stopifnot(cv2_int >= -1e-9)
-  rpois(length(expo), mu * expo * u * gamma_unit(length(expo), max(cv2_int, 0)))
+## pair_gamma: the unit-mean latent factor of the partner allele (shape a) in n cells, given x_ref, the reference allele's
+## Gamma(a_ref, rate 1) draws, whose own unit-mean factor is x_ref / a_ref. Shared-gamma construction: G_0 ~ Gamma(a_0) is
+## the part of a cell's variation both alleles carry, G_ref ~ Gamma(a_ref - a_0) and G ~ Gamma(a - a_0) are each allele's
+## own part, and g_r = (G_0 + G_r) / a_r. A sum of independent gammas of one rate is gamma, so each g_r is exactly
+## Gamma(a_r, rate a_r): mean 1 and variance 1 / a_r = phi_r, and Poisson counts with rate offset x mu_r x g_r are exactly
+## NB with size a_r. Cov(g_ref, g) = a_0 / (a_ref a), so cor(g_ref, g) = a_0 / sqrt(a_ref a).
+## Map from rho to the shared shape: a_0 = rho min(a_ref, a). rho is the share of the noisier allele's latent variance that
+## the shared part carries; the construction needs 0 <= a_0 <= min(a_ref, a), so rho is feasible over [0, 1] for any pair of
+## sizes. The latent correlation is rho sqrt(min(a_ref, a) / max(a_ref, a)): rho for equal sizes, rho / sqrt(r) for sizes s and
+## s / r. The latent covariance is rho / max(a_ref, a), rho / s whenever the reference allele keeps size s and is the larger, so
+## the shared variation stays fixed while the partner's size is swept below s. x_ref is given, so G_0 is cut from it by beta
+## splitting: with B ~ Beta(a_0, a_ref - a_0), G_0 = x_ref B ~ Gamma(a_0) is independent of x_ref - G_0 ~ Gamma(a_ref - a_0),
+## which keeps the reference allele's counts fixed across a sweep of the partner's size.
+pair_gamma <- function(x_ref, a_ref, a, rho) {
+  stopifnot(is.numeric(x_ref), all(x_ref >= 0), length(a_ref) == 1, a_ref > 0, length(a) == 1, a > 0,
+            "rho must lie in [0, 1]" = length(rho) == 1 && rho >= 0 && rho <= 1)
+  n  <- length(x_ref)
+  a0 <- rho * min(a_ref, a)
+  g0 <- if (a0 == 0) numeric(n) else if (a0 >= a_ref) x_ref else x_ref * rbeta(n, a0, a_ref - a0)
+  own <- if (a > a0) rgamma(n, shape = a - a0) else numeric(n)
+  (g0 + own) / a
 }
 
-## paired_alleles_check: validates the generator for one (mu, size, rho) on n cells. The extrinsic CV^2 is
-## rho / size and the intrinsic CV^2 solves the total latent CV^2 = 1 / size. Fits each allele with .fit_one()
-## and stops unless the recovered NB size is within tol_size (relative) of `size` and the latent allele
-## correlation is within tol_cor of rho. Returns one row of the recovered size, the correlation and their targets.
-paired_alleles_check <- function(mu, size, rho, n = 40000, expo_cv = 0.8, tol_size = 0.1, tol_cor = 0.03) {
-  stopifnot(is.numeric(rho), rho >= 0, rho <= 1, is.numeric(size), size > 0)
+## paired_alleles_check: checks the paired-allele generator for one (mu, size, rho, ratio) on n cells with lognormal exposures
+## of CV expo_cv. The reference allele has size `size` and its partner size / ratio (the cis-effect pair at that ratio; ratio 1 is
+## the pair of the trans cells and of the null). Latent factors: a Kolmogorov-Smirnov test of the partner's factor against
+## Gamma(size / ratio, rate size / ratio), and the factors' correlation against rho sqrt(min / max) of the sizes, with the SE of a
+## Pearson correlation from its influence function (no normality assumed). Counts: each allele's Cox-Reid phi (.fit_one()) against
+## its target 1 / size_r with the SE 1 / sqrt(sum I) of the expected information I (nb_cell_info()), the log2 effect of the pair
+## log2(phi_partner / phi_ref) against log2(ratio) (the true cis effect, with an SE that ignores the positive covariance of the
+## paired estimates and so overstates it), and the count covariance sum((y_c - M)(y_e - M)) / sum(M^2), M = mu x exposure, against
+## the latent covariance. Stops when any z-score exceeds z_tol in size or the KS p-value falls below the matching two-sided level
+## 2 pnorm(-z_tol); at z_tol = 4.5 one check fails by chance with probability about 7e-6. Returns one row of targets, estimates
+## and z-scores.
+paired_alleles_check <- function(mu, size, rho, ratio = 1, n = 40000, expo_cv = 0.8, z_tol = 4.5) {
+  stopifnot(is.numeric(mu), length(mu) == 1, mu > 0, is.numeric(size), length(size) == 1, size > 0, length(ratio) == 1, ratio > 0, z_tol > 0)
   sdlog <- sqrt(log(1 + expo_cv^2))
   expo  <- rlnorm(n, -0.5 * sdlog^2, sdlog)
-  cv2_ext <- rho / size
-  u <- gamma_unit(n, cv2_ext)
-  cv2_int <- (1 + 1 / size) / (1 + cv2_ext) - 1
-  v1 <- gamma_unit(n, cv2_int)
-  v2 <- gamma_unit(n, cv2_int)
-  y1 <- rpois(n, mu * expo * u * v1)
-  y2 <- rpois(n, mu * expo * u * v2)
-  rec <- c(.fit_one(y1, expo)[["theta"]], .fit_one(y2, expo)[["theta"]])
-  cor_lat <- cor(u * v1, u * v2)
-  stopifnot("recovered NB size is outside the tolerance" = all(abs(rec / size - 1) <= tol_size),
-            "allele correlation is outside the tolerance of rho" = abs(cor_lat - rho) <= tol_cor)
-  data.frame(mu = mu, size = size, rho = rho, size_rec = mean(rec), cor_latent = cor_lat,
-             cor_count = cor(y1 / expo, y2 / expo))
+  a_c <- size; a_e <- size / ratio
+  x   <- rgamma(n, shape = a_c)
+  g_c <- x / a_c
+  g_e <- pair_gamma(x, a_c, a_e, rho)
+  M   <- mu * expo
+  y_c <- rpois(n, M * g_c)
+  y_e <- rpois(n, M * g_e)
+  ks_p <- suppressWarnings(ks.test(g_e, "pgamma", shape = a_e, rate = a_e)$p.value)
+  cor_target <- rho * min(a_c, a_e) / sqrt(a_c * a_e)
+  cor_lat <- cor(g_c, g_e)
+  zc <- (g_c - mean(g_c)) / sd(g_c); ze <- (g_e - mean(g_e)) / sd(g_e)
+  se_cor <- sd(zc * ze - cor_lat / 2 * (zc^2 + ze^2)) / sqrt(n)
+  phi_t <- c(1 / a_c, 1 / a_e)
+  phi_r <- c(.fit_one(y_c, expo)[["disp"]], .fit_one(y_e, expo)[["disp"]])
+  se_phi <- vapply(phi_t, function(ph) 1 / sqrt(sum(nb_cell_info(M, ph))), numeric(1))
+  eff_r  <- log2(phi_r[2] / phi_r[1])
+  se_eff <- sqrt(sum((se_phi / phi_t)^2)) / log(2)
+  cov_target <- rho * min(a_c, a_e) / (a_c * a_e)
+  pr <- (y_c - M) * (y_e - M)
+  cov_count <- sum(pr) / sum(M^2)
+  se_cov <- sd(pr) * sqrt(n) / sum(M^2)
+  out <- data.frame(mu = mu, size = size, rho = rho, ratio = ratio, ks_p = ks_p,
+                    cor_target = cor_target, cor_latent = cor_lat, z_cor = (cor_lat - cor_target) / se_cor,
+                    size_ref = a_c, size_ref_rec = 1 / phi_r[1], z_ref = (phi_r[1] - phi_t[1]) / se_phi[1],
+                    size_partner = a_e, size_partner_rec = 1 / phi_r[2], z_partner = (phi_r[2] - phi_t[2]) / se_phi[2],
+                    effect = log2(ratio), effect_rec = eff_r, z_effect = (eff_r - log2(ratio)) / se_eff,
+                    cov_target = cov_target, cov_count = cov_count, z_cov = (cov_count - cov_target) / se_cov)
+  z <- unlist(out[c("z_cor", "z_ref", "z_partner", "z_effect", "z_cov")])
+  if (!all(is.finite(z)) || any(abs(z) > z_tol) || ks_p < 2 * pnorm(-z_tol))
+    stop(sprintf("paired-allele generator check failed at mu %g, size %g, rho %g, ratio %g: KS p %.2g, z = %s", mu, size, rho, ratio, ks_p,
+                 paste(sprintf("%s %.2f", names(z), z), collapse = ", ")), call. = FALSE)
+  out
 }
 
 ## bh_power: power at a Benjamini-Hochberg FDR. p_null: p-values of datasets simulated under the null
@@ -283,13 +315,19 @@ mde_interp <- function(power, ratios, target = 0.8) {
 ##   null          ratio 1 everywhere;
 ##   cis effect    hybrid allele ratio = ratio, parental ratio = ratio, so trans = 0;
 ##   trans effect  hybrid allele ratio = 1, parental ratio = ratio, so cis = 0.
-## Sc-side groups have NB size SIZE and Se-side groups SIZE / ratio. Hybrid cells come with both alleles
-## (sim_allele_counts()): the allele correlation rho sets the extrinsic CV^2 to rho / SIZE and the alleles' own CV^2
-## makes the total latent CV^2 1 / size. rho = 0 gives unpaired alleles. The N.H hybrid cells of a design are split
-## as in the pipeline: round(f * N.H) cells (HYC) test cis and the rest (HYT) test trans. Hybrid allele mean reads
-## are MEAN.READS * DEPTH.RATIO, the hybrid-to-parent per-allele depth ratio. Exposures are lognormal with CV
-## EXPOSURE.CV. Parental exposures are keyed by the design (as in power_grid_row()), hybrid exposures and the bootstrap
-## draws by design and f, so rows that share them draw the same values; the counts use their own seed (SEED.BASE + i).
+## The cis cells carry the cis-effect scenario and the parents with the trans cells the trans-effect scenario, so each
+## mode is tested at its own effect in one dataset. Sc-side groups have NB size SIZE and Se-side groups SIZE / ratio.
+## Hybrid cells come with both alleles from the shared-gamma pair (pair_gamma()): every allele is exactly NB with its
+## size, as the parents are (rnbinom()), so the cis and the trans contrasts carry the same true effect, log2(ratio), and
+## the alleles of a cell share the latent covariance rho / SIZE (correlation rho in the trans cells, rho / sqrt(ratio) in
+## the cis cells at ratio). rho = 0 gives unpaired alleles. DESIGN holds the parent cell counts N.PSC and N.PSE and the
+## hybrid cell count N.H; the N.H hybrid cells are split as in the pipeline: round(f * N.H) cells (HYC) test cis and the
+## rest (HYT) test trans. Hybrid allele mean reads are MEAN.READS * DEPTH.RATIO, the hybrid-to-parent per-allele depth
+## ratio. Exposures are lognormal with CV EXPOSURE.CV. Parental exposures are keyed by the design (as in power_grid_row()),
+## hybrid exposures and the bootstrap draws by design and f, so rows that share them draw the same values; the counts use
+## their own seed (SEED.BASE + i). Within a dataset the Sc parent, the trans cells and the cis cells' Sc allele are drawn
+## once and kept across the ratio sweep (the Se allele of the cis cells is cut from the same cell factors at each ratio),
+## so the sweep isolates the effect of SIZE.RATIO.
 ## Each dataset's contrasts are tested on the log2 mean and the log2 dispersion with the bootstrap sign test of the pipeline
 ## (sign_boot_p()): each of NI replicates resamples the parents and the undivided hybrid cells, each copy keeping its cis or
 ## trans membership (as make_draws() does), and refits every group, a failed refit counting as zero (boot_log2_axes()). A
@@ -298,27 +336,25 @@ mde_interp <- function(power, ratios, target = 0.8) {
 ## rate at p < ALPHA among the tested datasets (type I error); power_raw is the share of all datasets with p < ALPHA, and tested
 ## the share with a p-value. Returns list(power = data.frame of mode, ratio, axis, power_bh, power_raw, tested; sd_null = SD of the
 ## observed contrast at ratio 1, by mode and axis).
-power_modes_row <- function(i, ALPHA, CELL.RATIO, DEPTH.RATIO, DESIGN, EXPOSURE.CV, FRAC, GRID, MEAN.READS, N.MIX, NI, NJ,
+power_modes_row <- function(i, ALPHA, DEPTH.RATIO, DESIGN, EXPOSURE.CV, FRAC, GRID, MEAN.READS, N.MIX, NI, NJ,
                             PI1, RHO, SEED.BASE, SIZE, SIZE.RATIO) {
   row <- GRID[i, ]
   mu_p <- MEAN.READS[row$m]; size <- SIZE[row$p]; rho <- RHO[row$h]; frac <- FRAC[row$f]
-  n_p <- DESIGN$N.P[row$n]; n_h <- DESIGN$N.H[row$n]; mu_h <- mu_p * DEPTH.RATIO[row$d]
-  n_se <- round(n_p * CELL.RATIO)
+  n_psc <- DESIGN$N.PSC[row$n]; n_pse <- DESIGN$N.PSE[row$n]; n_h <- DESIGN$N.H[row$n]; mu_h <- mu_p * DEPTH.RATIO[row$d]
   n_cis <- max(2, round(frac * n_h)); n_trans <- n_h - n_cis
-  stopifnot(n_trans >= 2, any(SIZE.RATIO == 1), rho >= 0, rho <= 1, rho <= min(SIZE.RATIO))
+  stopifnot(n_psc >= 2, n_pse >= 2, n_trans >= 2, any(SIZE.RATIO == 1), all(SIZE.RATIO > 0), rho >= 0, rho <= 1)
   modes <- c("cis", "trans"); axes <- c("mu", "disp")
   sdlog <- sqrt(log(1 + EXPOSURE.CV^2))
   expo_draw <- function(n) rlnorm(n, meanlog = -0.5 * sdlog^2, sdlog = sdlog)
-  cv2_ext <- rho / size
 
   set.seed(SEED.BASE + 1e6 + row$n)                      # parental exposures, keyed by design
-  EXPO.PSC <- replicate(NJ, expo_draw(n_p), simplify = FALSE)
-  EXPO.PSE <- replicate(NJ, expo_draw(n_se), simplify = FALSE)
+  EXPO.PSC <- replicate(NJ, expo_draw(n_psc), simplify = FALSE)
+  EXPO.PSE <- replicate(NJ, expo_draw(n_pse), simplify = FALSE)
   set.seed(SEED.BASE + 2e6 + 1000 * row$n + row$f)       # hybrid exposures, keyed by design and f
   EXPO.C <- replicate(NJ, expo_draw(n_cis), simplify = FALSE)
   EXPO.T <- replicate(NJ, expo_draw(n_trans), simplify = FALSE)
   set.seed(SEED.BASE + 4e6 + 1000 * row$n + row$f)       # bootstrap draws, keyed by design and f
-  BOOT <- replicate(NI, list(psc = sample.int(n_p, n_p, replace = TRUE), pse = sample.int(n_se, n_se, replace = TRUE),
+  BOOT <- replicate(NI, list(psc = sample.int(n_psc, n_psc, replace = TRUE), pse = sample.int(n_pse, n_pse, replace = TRUE),
                              h = sample.int(n_h, n_h, replace = TRUE)), simplify = FALSE)
   BC <- lapply(BOOT, function(b) b$h[b$h <= n_cis])                  # copies of cis cells (hybrid cells 1..n_cis are the cis cells)
   BT <- lapply(BOOT, function(b) b$h[b$h > n_cis] - n_cis)           # copies of trans cells, as positions among the trans cells
@@ -330,17 +366,17 @@ power_modes_row <- function(i, ALPHA, CELL.RATIO, DEPTH.RATIO, DESIGN, EXPOSURE.
   P   <- array(NA_real_, c(length(modes), NJ, nq, length(axes)), dimnames = list(modes, NULL, NULL, axes))
   OBS <- array(NA_real_, c(length(modes), NJ, nq, length(axes)), dimnames = list(modes, NULL, NULL, axes))
   for (j in seq_len(NJ)) {
-    ## Draws shared across the ratio sweep: the Sc parent, the trans-effect hybrid (allele ratio 1), and the
-    ## Sc allele and extrinsic factor of the cis-effect hybrid, with their bootstrap replicates
-    par_sc <- rnbinom(n_p, size = size, mu = mu_p * EXPO.PSC[[j]])
+    ## Draws shared across the ratio sweep: the Sc parent, the trans-effect hybrid (both alleles of size SIZE), and the
+    ## cis cells' Sc allele with its gamma draws x_c, from which each ratio's Se allele is paired, with their bootstrap replicates
+    par_sc <- rnbinom(n_psc, size = size, mu = mu_p * EXPO.PSC[[j]])
     fit_psc <- .fit_one(par_sc, EXPO.PSC[[j]])
-    u_t <- gamma_unit(n_trans, cv2_ext)
-    t_sc <- sim_allele_counts(mu_h, EXPO.T[[j]], u_t, size, cv2_ext)
-    t_se <- sim_allele_counts(mu_h, EXPO.T[[j]], u_t, size, cv2_ext)
+    x_t <- rgamma(n_trans, shape = size)
+    t_sc <- rpois(n_trans, mu_h * EXPO.T[[j]] * x_t / size)
+    t_se <- rpois(n_trans, mu_h * EXPO.T[[j]] * pair_gamma(x_t, size, size, rho))
     fit_tsc <- .fit_one(t_sc, EXPO.T[[j]])
     fit_tse <- .fit_one(t_se, EXPO.T[[j]])
-    u_c <- gamma_unit(n_cis, cv2_ext)
-    c_sc <- sim_allele_counts(mu_h, EXPO.C[[j]], u_c, size, cv2_ext)
+    x_c <- rgamma(n_cis, shape = size)
+    c_sc <- rpois(n_cis, mu_h * EXPO.C[[j]] * x_c / size)
     fit_csc <- .fit_one(c_sc, EXPO.C[[j]])
     B.PSC <- boot_log2_axes(par_sc, EXPO.PSC[[j]], BPSC)
     B.TSC <- boot_log2_axes(t_sc, EXPO.T[[j]], BT)
@@ -348,9 +384,9 @@ power_modes_row <- function(i, ALPHA, CELL.RATIO, DEPTH.RATIO, DESIGN, EXPOSURE.
     B.CSC <- boot_log2_axes(c_sc, EXPO.C[[j]], BC)
     for (qi in seq_len(nq)) {
       ratio <- SIZE.RATIO[qi]
-      par_se <- rnbinom(n_se, size = size / ratio, mu = mu_p * EXPO.PSE[[j]])
+      par_se <- rnbinom(n_pse, size = size / ratio, mu = mu_p * EXPO.PSE[[j]])
       fit_pse <- .fit_one(par_se, EXPO.PSE[[j]])
-      c_se <- sim_allele_counts(mu_h, EXPO.C[[j]], u_c, size / ratio, cv2_ext)
+      c_se <- rpois(n_cis, mu_h * EXPO.C[[j]] * pair_gamma(x_c, size, size / ratio, rho))
       fit_cse <- .fit_one(c_se, EXPO.C[[j]])
       obs <- rbind(cis = log2_axes(fit_csc, fit_cse), trans = log2_axes(fit_psc, fit_pse) - log2_axes(fit_tsc, fit_tse))
       OBS[, j, qi, ] <- obs[, axes]

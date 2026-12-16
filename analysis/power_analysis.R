@@ -11,7 +11,10 @@
 ### dispersion) by the same sign test, and measure the trans versus
 ### cis power asymmetry: the minimum detectable effect ratio, the
 ### split fraction of equal power, and the excess null variance of
-### trans against 4 / N_P.
+### trans against 4 / N_P. Both simulations report power at the size
+### ratio 1.15, the equivalence margin of the dispersion classes. The
+### paired alleles are exactly negative binomial (pair_gamma()), so
+### cis and trans carry the same true effect, at the real design.
 ###
 ### Run after analysis.R has written the Section 2 checkpoint
 ### (section2_checkpoint.rda, which supplies PR, N.BOOT and the real
@@ -33,33 +36,38 @@ source(here("R", "setup.R"))
 source(here("R", "functions_power.R"))
 
 # Section 2 checkpoint. PR (per-gene sign-test p-values with BH q-values) sets PI1 and N.BOOT the bootstrap
-# replicates of the total grid; the hybrid and parent cell counts, exposures, fits and split fractions give the
-# real design of the cis and trans simulations (MODES.REAL, 10.9).
+# replicates of the total grid; CLASS.DELTA.PHI, the log2 equivalence margin of the dispersion, is the smallest
+# difference the power analysis is designed to detect, so both size grids hold its ratio; the hybrid and parent cell counts, exposures,
+# fits and split fractions give the real design of the cis and trans simulations (MODES.REAL, 10.9).
 SEC2 <- new.env()
 load(ckpt_path(2), envir = SEC2)
-SEC2.NEEDED <- c("PR", "N.BOOT", "HYB.SC", "HYB.SE", "GENES", "CONTRAST.FITS", "SPLIT.FRAC",
+SEC2.NEEDED <- c("PR", "N.BOOT", "CLASS.DELTA.PHI", "HYB.SC", "HYB.SE", "GENES", "CONTRAST.FITS", "SPLIT.FRAC",
                  "EXPO.HYB.SC", "EXPO.HYB.SE", "EXPO.MIX.SC", "EXPO.MIX.SE")
 if (!all(SEC2.NEEDED %in% ls(SEC2)))
   stop("The Section 2 checkpoint lacks ", paste(setdiff(SEC2.NEEDED, ls(SEC2)), collapse = ", "), "; rerun Section 2.")
 PR     <- SEC2$PR
 N.BOOT <- SEC2$N.BOOT
+MARGIN.RATIO <- 2^SEC2$CLASS.DELTA.PHI   # the size ratio at the equivalence margin, 1.15
 
 # Real design of the hybrid simulations: hybrid and parent cell counts, the split fractions f the pipeline chose,
 # the hybrid-to-parent per-allele depth ratio, and the allele correlation across genes that sets the rho grid.
+# N.P is the harmonic mean of the two parent counts, the N_p of var_trans - var_cis = 4 / N_p (2 / N.PSC + 2 / N.PSE).
 MODES.REAL <- local({
   genes <- SEC2$GENES
   fits <- SEC2$CONTRAST.FITS
   ## Per-allele depth ratio: each hybrid allele's offset (its own genome's library over the reference) over its parent's offset,
   ## averaged over the two species
   depth <- mean(c(mean(SEC2$EXPO.HYB.SC) / mean(SEC2$EXPO.MIX.SC), mean(SEC2$EXPO.HYB.SE) / mean(SEC2$EXPO.MIX.SE)))
-  ## Allele-pair residual correlation per gene, disattenuated by the alleles' reliabilities as in Section 5.1;
+  ## Allele-pair residual correlation per gene, disattenuated by the alleles' reliabilities (gene_reliability(), the biological share of each allele's
+  ## variance);
   ## it estimates rho, the latent allele correlation of the generator
   r_sc <- nb_residuals(SEC2$HYB.SC[genes, ], SEC2$EXPO.HYB.SC, fits$HYB.SC[genes, ])
   r_se <- nb_residuals(SEC2$HYB.SE[genes, ], SEC2$EXPO.HYB.SE, fits$HYB.SE[genes, ])
   attn <- sqrt(gene_reliability(fits["HYB.SC"], genes) * gene_reliability(fits["HYB.SE"], genes))
   rho_true <- row_cor(r_sc, r_se) / attn
   rho_true <- rho_true[is.finite(rho_true) & attn > 0.2]
-  list(N.H = ncol(SEC2$HYB.SC), N.P = round(mean(c(length(SEC2$EXPO.MIX.SC), length(SEC2$EXPO.MIX.SE)))),
+  n_psc <- length(SEC2$EXPO.MIX.SC); n_pse <- length(SEC2$EXPO.MIX.SE)
+  list(N.H = ncol(SEC2$HYB.SC), N.PSC = n_psc, N.PSE = n_pse, N.P = 2 / (1 / n_psc + 1 / n_pse),
        depth = depth, rho_true = rho_true, f_star = unlist(SEC2$SPLIT.FRAC[c("f_mean", "f_disp")]))
 })
 rm(SEC2)
@@ -81,8 +89,11 @@ MEAN.READS <- c(0.25,0.5,1,2,4,8,16,32,64,128)
 # Burst frequency: the NB size theta = 1 / phi of the reference group.
 SIZE <- c(0.5,1,2,4,8,16,32,64,128,256)
 # Ratio of SIZE between the two groups. 1 confirms the false positive
-# rate is controlled.
-SIZE.RATIO <- c(1,1.1,1.25,1.5,1.75,2,3,4,6,8,12)
+# rate is controlled; 1.15 is the equivalence margin of the dispersion classes (MARGIN.RATIO, a 15%
+# change of phi), the difference the power analysis is designed to detect, so its power is reported (10.7).
+SIZE.RATIO <- c(1,1.1,1.15,1.25,1.5,1.75,2,3,4,6,8,12)
+MARGIN.Q <- which(abs(SIZE.RATIO - MARGIN.RATIO) < 1e-6)
+stopifnot("SIZE.RATIO must hold the margin ratio 2^CLASS.DELTA.PHI" = length(MARGIN.Q) == 1)
 
 # Reference-group (Sc) cell count, evenly spaced.
 N.CELLS <- c(400, 800, 1600, 2400)
@@ -204,6 +215,21 @@ power_heatmap_pdf("Power.Analysis.heatmap_mean_by_ncells.pdf", POWER[, , , HM.Q]
 colorbar_pdf("Power.Analysis.heatmap_colorbar.pdf", c(0, 1), COLOR.SEQ, xlab = paste0("Power to detect SIZE.RATIO = ", round(SIZE.RATIO[HM.Q], 2)),
              at = c(0, 0.2, 0.4, 0.6, 0.8, 1.0), labels = c("0%", "20%", "40%", "60%", "80%", "100%"))
 
+## Power at the equivalence margin (SIZE.RATIO = MARGIN.RATIO, a 15% change of phi): the heatmap over mean expression x
+## cell count, and POWER.MARGIN, the power at every (mean reads, cell count, size), with the share of grid points at 80% power
+## or more by cell count. The console shows the cell count nearest the real Sc parent count.
+power_heatmap_pdf("Power.Analysis.heatmap_mean_by_ncells_margin.pdf", POWER[, , , MARGIN.Q], MEAN.READS, N.CELLS,
+                  zlim = c(0, 1), cols = COLOR.SEQ, mains = paste0("SIZE = ", SIZE, ", ratio ", MARGIN.RATIO), cex_main = 0.85, contour_at = 0.8)
+POWER.MARGIN <- data.frame(expand.grid(mean_reads = MEAN.READS, n_cells = N.CELLS, size = SIZE), ratio = MARGIN.RATIO,
+                           power = as.vector(POWER[, , , MARGIN.Q]))
+write.csv(POWER.MARGIN, file.path(TABLE.DIR, "power_at_margin.csv"), row.names = FALSE)
+cat(sprintf("power at the equivalence margin (SIZE.RATIO = %s): share of (mean reads, size) points with power >= 0.8, by Sc cell count:\n", MARGIN.RATIO))
+print(round(tapply(POWER.MARGIN$power >= 0.8, POWER.MARGIN$n_cells, mean), 3))
+HM.N <- which.min(abs(N.CELLS - MODES.REAL$N.PSC))
+cat(sprintf("power at SIZE.RATIO = %s with %d Sc cells (nearest the real %d), SIZE (rows) by mean reads (columns):\n",
+            MARGIN.RATIO, N.CELLS[HM.N], MODES.REAL$N.PSC))
+print(round(t(matrix(POWER[, HM.N, , MARGIN.Q], length(MEAN.READS), dimnames = list(mean_reads = MEAN.READS, size = SIZE))), 2))
+
 ## 10.8 Heatmap B: minimum detectable SIZE.RATIO, one panel per burst frequency
 ## Minimum detectable SIZE.RATIO: the smallest SIZE.RATIO (ratios in ascending order) at which power
 ## reaches 80%, one number per (MEAN.READS, N.CELLS, SIZE) in place of the full power-vs-ratio curve.
@@ -219,7 +245,7 @@ colorbar_pdf("Power.Analysis.min_detectable_ratio_colorbar.pdf", MDR.ZLIM, MDR.C
 
 # Checkpoint
 save(GRID, MEAN.READS, N.CELLS, SIZE, SIZE.RATIO, EXPOSURE.CV, CELL.RATIO, ALPHA, NJ, NI, PI1, N.MIX, SEED.BASE,
-     POWER, MDR, file = ckpt_path(10))
+     MARGIN.RATIO, POWER, POWER.MARGIN, MDR, file = ckpt_path(10))
 
 ##############################################################################
 ## 10.9 CIS AND TRANS POWER ON PAIRED-ALLELE DATA                           ##
@@ -233,34 +259,38 @@ save(GRID, MEAN.READS, N.CELLS, SIZE, SIZE.RATIO, EXPOSURE.CV, CELL.RATIO, ALPHA
 #   null          ratio 1 everywhere
 #   cis effect    hybrid allele ratio = ratio, parental ratio = ratio (trans = 0)
 #   trans effect  hybrid allele ratio = 1, parental ratio = ratio (cis = 0)
-# Hybrid cells carry two alleles that share an extrinsic gamma factor u (CV^2 = rho / SIZE) and each have
-# an intrinsic gamma factor v, so each allele has latent CV^2 1 / its size and two alleles of equal size have
-# latent correlation rho (rho / sqrt(ratio) for sizes SIZE and SIZE / ratio). rho = 0 gives unpaired alleles and,
-# as a control, cis and trans should then follow the total result. The counts are Poisson, so the marginal law
-# is close to negative binomial; the check below confirms the recovered size.
-cat(sprintf("real design: N.H = %d hybrid cells, N.P = %d parent cells per species, hybrid-to-parent per-allele depth ratio %.2f\n",
-            MODES.REAL$N.H, MODES.REAL$N.P, MODES.REAL$depth))
+# Hybrid cells carry two alleles built from a shared gamma (pair_gamma()): with allele shapes a_c = SIZE and
+# a_e = SIZE / ratio (a_r = 1 / phi_r) and a shared shape a_0 = rho min(a_c, a_e), each allele's latent factor
+# (G_0 + G_r) / a_r, G_0 ~ Gamma(a_0) and G_r ~ Gamma(a_r - a_0), is exactly Gamma(a_r, rate a_r), so every allele is
+# exactly negative binomial with its size, as the parents are, and the cis and trans contrasts carry the same true
+# effect, log2 ratio. The two factors correlate at a_0 / sqrt(a_c a_e): rho for alleles of equal size (the trans cells
+# and the null), rho / sqrt(ratio) in the cis cells at ratio, where the shared covariance stays rho / SIZE. rho is
+# feasible over [0, 1] at every ratio. rho = 0 gives unpaired alleles and, as a control, cis and trans should then follow
+# the total result. The check below confirms the gamma law, the NB dispersion, the cis effect and the correlation.
+cat(sprintf("real design: N.H = %d hybrid cells, N.PSC = %d Sc and N.PSE = %d Se parent cells (harmonic mean %.0f), hybrid-to-parent per-allele depth ratio %.2f\n",
+            MODES.REAL$N.H, MODES.REAL$N.PSC, MODES.REAL$N.PSE, MODES.REAL$N.P, MODES.REAL$depth))
 cat("disattenuated allele-pair correlation across genes (quantiles):\n")
 print(round(quantile(MODES.REAL$rho_true, c(0.1, 0.25, 0.5, 0.75, 0.9)), 3))
 cat("pipeline split fractions (f_mean, f_disp):", round(MODES.REAL$f_star, 3), "\n")
 
-# Grid. The reduced grid below is a first pass: a subset of mean reads, cell count and size with
-# the full rho and f sweeps; extend MEAN.READS.M, SIZE.M, MODES.N.IDX, NJ.M and NI.M for the full grid.
+# Grid. The reduced grid below is a first pass: a subset of mean reads and size with the full rho and f
+# sweeps, at the real design; extend MEAN.READS.M, SIZE.M, NJ.M and NI.M for the full grid.
+# The design is the real one: the Sc and Se parent cell counts and the hybrid cell count of the Section 2 checkpoint.
 # The rho grid is the control (0) and the 10th, 50th and 90th percentiles of the disattenuated allele
-# correlation across genes. The map from that correlation to rho is approximate: the Pearson-residual
-# correlation is attenuated by the alleles' reliabilities and the product-of-gammas model is only
-# approximately negative binomial, so rho is a latent-correlation scale, not a fitted parameter.
+# correlation across genes, the latent correlation of two alleles of equal size in the generator. The map from the
+# data to rho is approximate: the Pearson-residual correlation is disattenuated by estimated reliabilities, so rho is
+# a latent-correlation scale, not a fitted parameter.
 # The f grid spans the split fractions and adds the pipeline's own f_mean and f_disp. The depth grid is
-# the observed hybrid-to-parent per-allele depth ratio.
+# the observed hybrid-to-parent per-allele depth ratio. The size ratios hold the margin ratio 1.15.
 MEAN.READS.M <- MEAN.READS[c(5, 7)]                 # 4 and 16 reads per cell
 SIZE.M       <- SIZE[c(3, 5)]                       # 2 and 8
-MODES.N.IDX  <- 1                                   # first N.CELLS value (400 parent cells)
-DESIGN.M     <- data.frame(N.P = N.CELLS[MODES.N.IDX],
-                           N.H = round(N.CELLS[MODES.N.IDX] * MODES.REAL$N.H / MODES.REAL$N.P))
+DESIGN.M     <- data.frame(N.PSC = MODES.REAL$N.PSC, N.PSE = MODES.REAL$N.PSE, N.H = MODES.REAL$N.H)
 RHO.M        <- unique(round(c(0, pmin(0.95, pmax(0, quantile(MODES.REAL$rho_true, c(0.1, 0.5, 0.9))))), 3))   # a percentile at 0 joins the control
 FRAC.M       <- sort(unique(round(c(0.1, 0.2, 0.3, 0.4, 0.5, MODES.REAL$f_star[is.finite(MODES.REAL$f_star)]), 3)))
 DEPTH.RATIO.M <- round(MODES.REAL$depth, 3)
-SIZE.RATIO.M <- c(1, 1.25, 1.5, 2, 3, 4, 6, 8)
+SIZE.RATIO.M <- c(1, 1.15, 1.25, 1.5, 2, 3, 4, 6, 8)
+MARGIN.QM <- which(abs(SIZE.RATIO.M - MARGIN.RATIO) < 1e-6)
+stopifnot("SIZE.RATIO.M must hold the margin ratio 2^CLASS.DELTA.PHI" = length(MARGIN.QM) == 1)
 NJ.M <- 200    # simulated datasets per row
 NI.M <- 2000   # bootstrap replicates per dataset; the pipeline starts at N.BOOT (1,000) and stages unsettled genes to 10^4 and 10^5
 # BH power needs the null p-values to resolve small values: the smallest p-value is 2 / (NI.M + 1), and BH
@@ -275,19 +305,25 @@ cat(sprintf("BH needs %d alternatives at the p-value floor (of %d); tables and c
 GRID.M <- expand.grid(m = seq_along(MEAN.READS.M), p = seq_along(SIZE.M), h = seq_along(RHO.M),
                       f = seq_along(FRAC.M), n = seq_len(nrow(DESIGN.M)), d = seq_along(DEPTH.RATIO.M))
 
-# Generator check on the grid's (size, rho) values at a high mean: stops unless the recovered NB size is
-# within 10% of the target and the latent allele correlation within 0.03 of rho
+# Generator check (paired_alleles_check(), 100,000 cells per point) at every (mean reads, size, rho) of the grid, for the
+# pair of equal sizes (ratio 1) and the most unequal cis pair (the largest ratio): the latent factor's gamma law (KS test)
+# and the allele correlation, and from the counts each allele's Cox-Reid dispersion, the cis effect log2 phi_e / phi_c
+# against log2 ratio and the count covariance, each as a z-score on its sampling SE. It stops when any |z| exceeds 4.5
+# (a chance failure about 7e-6 per check). The relative SE of phi is at most about 1.4% on this grid (mean 4, size 8), so a
+# 10% bias in the NB size gives |z| of 6.5 or more.
 set.seed(SEED.BASE)
-GEN.GRID  <- expand.grid(size = SIZE.M, rho = RHO.M)
-GEN.CHECK <- do.call(rbind, Map(paired_alleles_check, size = GEN.GRID$size, rho = GEN.GRID$rho, MoreArgs = list(mu = max(MEAN.READS.M))))
-print(round(GEN.CHECK, 3))
+GEN.GRID  <- expand.grid(mu = MEAN.READS.M, size = SIZE.M, rho = RHO.M, ratio = c(1, max(SIZE.RATIO.M)))
+GEN.CHECK <- do.call(rbind, Map(paired_alleles_check, mu = GEN.GRID$mu, size = GEN.GRID$size, rho = GEN.GRID$rho, ratio = GEN.GRID$ratio,
+                                MoreArgs = list(n = 1e5)))
+print(GEN.CHECK[, c("mu", "size", "rho", "ratio", "size_partner_rec", "effect_rec", "cor_target", "cor_latent", "ks_p",
+                    "z_cor", "z_ref", "z_partner", "z_effect", "z_cov")], digits = 3, row.names = FALSE)
 
 ## ---- Cluster round trip: SLURM job array power_modes.sub (Rscript power_modes_grid.R, one task per array index) ----
 ## Reads power_modes_inputs.rda (saved below), writes one power_modes_output_<k>of<K>.rda per array task
 ## (ROWS.PART, RESULTS.PART, KEY.PART = the MODES.INPUTS it read), reassembled and checked in 10.10
 MODES.INPUTS <- list(GRID = GRID.M, MEAN.READS = MEAN.READS.M, SIZE = SIZE.M, RHO = RHO.M, FRAC = FRAC.M,
                      DESIGN = DESIGN.M, DEPTH.RATIO = DEPTH.RATIO.M, SIZE.RATIO = SIZE.RATIO.M,
-                     EXPOSURE.CV = EXPOSURE.CV, CELL.RATIO = CELL.RATIO, ALPHA = ALPHA, NJ = NJ.M, NI = NI.M,
+                     EXPOSURE.CV = EXPOSURE.CV, ALPHA = ALPHA, NJ = NJ.M, NI = NI.M,
                      PI1 = PI1, N.MIX = N.MIX, SEED.BASE = SEED.BASE)
 save(MODES.INPUTS, file = file.path(INPUT.DIR, "power_modes_inputs.rda"))
 cat(sprintf("power modes inputs written: %d rows x %d SIZE.RATIO values, cis and trans\n", nrow(GRID.M), length(SIZE.RATIO.M)))
@@ -308,8 +344,12 @@ for (fl in MODES.FILES) {
   MODES.RES[e$ROWS.PART] <- e$RESULTS.PART
 }
 stopifnot(!any(vapply(MODES.RES, is.null, logical(1))))   # every array task must have finished
+# MODES.KEYS name the grid columns of every table; N.P is the harmonic mean of the parent counts (the N_p of 10.14).
 MODES.VALS <- data.frame(i = seq_len(nrow(GRID.M)), mean_reads = MEAN.READS.M[GRID.M$m], size = SIZE.M[GRID.M$p], rho = RHO.M[GRID.M$h],
-                         f = FRAC.M[GRID.M$f], N.P = DESIGN.M$N.P[GRID.M$n], N.H = DESIGN.M$N.H[GRID.M$n], depth = DEPTH.RATIO.M[GRID.M$d])
+                         f = FRAC.M[GRID.M$f], N.PSC = DESIGN.M$N.PSC[GRID.M$n], N.PSE = DESIGN.M$N.PSE[GRID.M$n],
+                         N.P = 2 / (1 / DESIGN.M$N.PSC[GRID.M$n] + 1 / DESIGN.M$N.PSE[GRID.M$n]), N.H = DESIGN.M$N.H[GRID.M$n],
+                         depth = DEPTH.RATIO.M[GRID.M$d])
+MODES.KEYS <- names(MODES.VALS)
 MODES.POWER <- do.call(rbind, lapply(seq_along(MODES.RES), function(i) cbind(MODES.VALS[i, ], MODES.RES[[i]]$power, row.names = NULL)))
 MODES.SD    <- do.call(rbind, lapply(seq_along(MODES.RES), function(i) cbind(MODES.VALS[i, ], MODES.RES[[i]]$sd_null, row.names = NULL)))
 MODES.COL   <- c(cis = COLOR.LIST.1[["Cis: only"]], trans = COLOR.LIST.1[["Trans: only"]])
@@ -344,10 +384,9 @@ MODES.MDE <- local({
   do.call(rbind, lapply(curves, function(d) data.frame(d[1, setdiff(names(d), c("ratio", "power_bh", "power_raw", "tested"))],
                                                        mde_log2 = mde_interp(d[[MODES.PW.COL]], d$ratio, target = 0.8))))
 })
-MODES.MDE.WIDE <- reshape(MODES.MDE[, c("i", "mean_reads", "size", "rho", "f", "N.P", "N.H", "depth", "mode", "mde_log2")],
-                          idvar = c("i", "mean_reads", "size", "rho", "f", "N.P", "N.H", "depth"), timevar = "mode", direction = "wide")
+MODES.MDE.WIDE <- reshape(MODES.MDE[, c(MODES.KEYS, "mode", "mde_log2")], idvar = MODES.KEYS, timevar = "mode", direction = "wide")
 write.csv(MODES.MDE, file.path(TABLE.DIR, "power_modes_mde.csv"), row.names = FALSE)
-MDE.RATIO <- with(MODES.MDE.WIDE, data.frame(mean_reads, size, rho, f, N.P, N.H, depth, mde_cis = mde_log2.cis, mde_trans = mde_log2.trans,
+MDE.RATIO <- with(MODES.MDE.WIDE, data.frame(mean_reads, size, rho, f, N.PSC, N.PSE, N.P, N.H, depth, mde_cis = mde_log2.cis, mde_trans = mde_log2.trans,
                                              mde_ratio = mde_log2.trans / mde_log2.cis))
 write.csv(MDE.RATIO, file.path(TABLE.DIR, "power_modes_mde_ratio.csv"), row.names = FALSE)
 cat("MDE_trans / MDE_cis (dispersion axis), median over the grid by rho and f:\n")
@@ -367,6 +406,18 @@ plot.new()
 legend("center", legend = paste("rho (allele correlation) =", RHO.M), col = RHO.COLS, pch = 19, lty = 1, bty = "n")
 dev.off()
 
+# MODES.MARGIN: the power of cis and trans on the dispersion axis (column MODES.PW.COL) at the margin ratio 1.15, the
+# equivalence margin of the dispersion classes, at every grid point; the gap between cis and trans there is the power
+# asymmetry at the effect size on which the "Cis: only" and "Trans: only" calls turn.
+MODES.MARGIN <- local({
+  d <- MODES.POWER[MODES.POWER$ratio == SIZE.RATIO.M[MARGIN.QM] & MODES.POWER$axis == "disp", c(MODES.KEYS, "mode", "ratio", MODES.PW.COL, "tested")]
+  names(d)[names(d) == MODES.PW.COL] <- "power"
+  d
+})
+write.csv(MODES.MARGIN, file.path(TABLE.DIR, "power_modes_at_margin.csv"), row.names = FALSE)
+cat(sprintf("power at the margin ratio %s (dispersion axis, %s), median over mean reads and size, by mode, rho and f:\n", MARGIN.RATIO, MODES.PW.COL))
+print(round(tapply(MODES.MARGIN$power, list(mode = MODES.MARGIN$mode, rho = MODES.MARGIN$rho, f = MODES.MARGIN$f), median), 3))
+
 ## 10.13 Type I error at ratio 1, by mode, and the split fraction at which cis and trans cross
 # The SIZE.RATIO == 1 entry of power_bh is the raw false-positive rate at p < ALPHA among the tested datasets. The
 # binomial SE with NJ.M datasets is sqrt(ALPHA * (1 - ALPHA) / NJ.M). The size axis carries the effect; the mean axis has
@@ -384,10 +435,9 @@ print(MODES.TYPE1, digits = 3, row.names = FALSE)
 # other than f, and the split fraction f where it crosses zero (f_cross_group()).
 CROSS.RATIO <- SIZE.RATIO.M[which.min(abs(SIZE.RATIO.M - 2))]
 F.CROSS <- local({
-  keys <- c("mean_reads", "size", "rho", "N.P", "N.H", "depth")
+  keys <- setdiff(MODES.KEYS, c("i", "f"))
   d <- MODES.POWER[MODES.POWER$ratio == CROSS.RATIO & MODES.POWER$axis == "disp", ]
-  wide <- reshape(d[, c("mean_reads", "size", "rho", "f", "N.P", "N.H", "depth", "mode", MODES.PW.COL)],
-                  idvar = c("mean_reads", "size", "rho", "f", "N.P", "N.H", "depth"), timevar = "mode", direction = "wide")
+  wide <- reshape(d[, c(keys, "f", "mode", MODES.PW.COL)], idvar = c(keys, "f"), timevar = "mode", direction = "wide")
   wide$diff <- wide[[paste0(MODES.PW.COL, ".cis")]] - wide[[paste0(MODES.PW.COL, ".trans")]]
   out <- do.call(rbind, lapply(split(wide, interaction(wide[keys], drop = TRUE)), f_cross_group, keys = keys))
   cbind(out, ratio = CROSS.RATIO, axis = "disp")
@@ -397,13 +447,13 @@ cat(sprintf("split fraction at which cis and trans power are equal (SIZE.RATIO =
 print(F.CROSS[, c("mean_reads", "size", "rho", "f_cross")], digits = 3, row.names = FALSE)
 
 ## 10.14 Observed null contrast: simulated SD against the variance statement in the project notes
-# project_context.md states var_trans = var_cis + 4 / N_p. At ratio 1 the SD of the observed size contrast is
+# project_context.md states var_trans = var_cis + 4 / N_p; with unequal parents the excess is 2 / N.PSC + 2 / N.PSE, so
+# N_p is their harmonic mean N.P. At ratio 1 the SD of the observed size contrast is
 # simulated for cis (paired alleles) and trans (parental ratio minus hybrid ratio). The statement compares the two
 # on the same hybrid cells, which holds at f = 0.5 only (cis and trans then use N.H / 2 cells each), so the
 # excess variance times N.P, the constant the statement puts at 4, is summarized at f = 0.5. It is reported
 # in log2 and natural-log units because the notes do not name the scale, and it varies with mean, size and rho.
-SD.WIDE <- reshape(MODES.SD[MODES.SD$axis == "disp", c("i", "mean_reads", "size", "rho", "f", "N.P", "N.H", "depth", "mode", "sd")],
-                   idvar = c("i", "mean_reads", "size", "rho", "f", "N.P", "N.H", "depth"), timevar = "mode", direction = "wide")
+SD.WIDE <- reshape(MODES.SD[MODES.SD$axis == "disp", c(MODES.KEYS, "mode", "sd")], idvar = MODES.KEYS, timevar = "mode", direction = "wide")
 SD.WIDE$excess_log2   <- SD.WIDE$sd.trans^2 - SD.WIDE$sd.cis^2
 SD.WIDE$const_log2    <- SD.WIDE$excess_log2 * SD.WIDE$N.P
 SD.WIDE$const_ln      <- SD.WIDE$const_log2 * log(2)^2
@@ -418,7 +468,7 @@ if (nrow(SD.HALF) > 0) {
   print(round(tapply(SD.HALF$const_ln, SD.HALF$rho, median, na.rm = TRUE), 2))
 }
 
-save(MODES.INPUTS, MODES.REAL, GEN.CHECK, MODES.POWER, MODES.SD, MODES.MDE, MDE.RATIO, MODES.TYPE1, MODES.TESTED, F.CROSS, SD.WIDE,
+save(MODES.INPUTS, MODES.REAL, GEN.CHECK, MODES.POWER, MODES.SD, MODES.MDE, MDE.RATIO, MODES.MARGIN, MODES.TYPE1, MODES.TESTED, F.CROSS, SD.WIDE,
      file = file.path(CHECKPOINT.DIR, "section10_modes_checkpoint.rda"))
 
 console_stop()
