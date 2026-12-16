@@ -42,34 +42,36 @@ for (d in c(INPUT.DIR, OUTPUT.DIR, CHECKPOINT.DIR, CONSOLE.DIR, TABLE.DIR,
   dir.create(d, recursive = TRUE, showWarnings = FALSE)
 }
 
-# Classes (Methods: Classification; classify_two_test() in R/functions.R), in the order of every figure and table. Each class is "<group>: <sub-label>",
-# and the figures label bars by sub-label under a group heading (class_count_barplot()). An open split is "inconclusive", as when neither primary test
-# differs. In regulation the groups follow the primary tests, and an inconclusive class sits beside its resolved class and next to its mirror (Cis: only,
-# Cis: trans inconclusive, Trans: cis inconclusive, Trans: only). Inheritance runs from Sc to Se: dominant, partial, additive, partial, dominant, then
-# Overdominant and Underdominant. An inconclusive or partial class takes a lighter or greyer tint of the colour of its group. Trans inheritance uses the
-# classes of inheritance (TDOM.CLASS).
-REG.CLASS <- c("No difference: conserved", "No difference: inconclusive", "Cis: only", "Cis: trans inconclusive", "Trans: cis inconclusive", "Trans: only",
-               "Cis + trans: cis", "Cis + trans: equal", "Cis + trans: trans", "Cis + trans: inconclusive",
-               "Opposing: compensatory", "Opposing: cis x trans", "Opposing: inconclusive")
-DOM.CLASS <- c("No difference: conserved", "No difference: inconclusive", "Sc: dominant", "Sc: partial", "Additive", "Se: partial", "Se: dominant",
-               "Overdominant", "Underdominant")
+# Classes (Methods: Classification; classify_two_test() in R/functions.R), in the order of every figure and table. The group is what the two primary tests
+# establish; a resolved split adds a sub-label ("<group>: <sub-label>") and an unresolved split leaves the bare group name. The figures label bars by
+# sub-label under a group heading (class_count_barplot()). Each branch with both primaries different has four classes: the equivalent sub-label in the
+# middle, the two "larger" or "partial" sub-labels on either side of it, and the bare group. Inheritance runs from Sc to Se, then Overdominant and
+# Underdominant. A bare group takes a light tint of its group's colour. Trans inheritance uses the classes of inheritance (TDOM.CLASS).
+REG.CLASS <- c("No difference: conserved", "No difference", "Cis: only", "Cis", "Trans", "Trans: only",
+               "Cis + trans: cis larger", "Cis + trans: equal", "Cis + trans: trans larger", "Cis + trans",
+               "Opposing: cis larger", "Opposing: compensatory", "Opposing: trans larger", "Opposing")
+DOM.CLASS <- c("No difference: conserved", "No difference", "Sc-like: dominant", "Sc-like", "Between parents: partial Sc", "Between parents: additive",
+               "Between parents: partial Se", "Between parents", "Se-like", "Se-like: dominant", "Overdominant", "Underdominant")
 TDOM.CLASS <- DOM.CLASS
 # The groups of the classes (CLASS.TABLE$group). Co-expression pairs, which carry no equivalence tests, are classed into the regulatory groups without the
-# inconclusive split, and by the k-interval inheritance scheme (classify_dom()) with its own classes.
+# equivalence splits, and by the k-interval inheritance scheme (classify_dom()) with its own classes.
 REG.GROUP <- c("No difference", "Cis", "Trans", "Cis + trans", "Opposing")
-DOM.GROUP <- c("No difference", "Sc", "Additive", "Se", "Overdominant", "Underdominant")
+DOM.GROUP <- c("No difference", "Sc-like", "Between parents", "Se-like", "Overdominant", "Underdominant")
 COEXPR.REG.CLASS <- c("Conserved", "Cis", "Trans", "Cis + Trans", "Opposing")
 COEXPR.DOM.CLASS <- c("Conserved", "Additive", "Sc.Dominant", "Sc.Partial", "Se.Dominant", "Se.Partial", "Overdominant", "Underdominant")
 
 ## Color palettes
 # Species anchors
 SPECIES.COLOR <- c(Sc = "#B5533C", Se = "#3E6B7A")
-# Regulatory classes: one hue per group (Cis red, Trans blue, Cis + trans purple, Opposing gold). An inconclusive class is a tint of its resolved class;
-# "Cis + trans: cis" and "Cis + trans: trans" lean the purple toward the Cis red and the Trans blue; cis x trans is a darker gold than compensatory.
-COLOR.LIST.1 <- setNames(c("#D4D4CF", "#ECECE7", "#A3201E", "#D59A99", "#9AAFCB", "#1F4E8C", "#832F62", "#6A3D9A", "#484493", "#BBA7D1", "#E0A526", "#9C731A", "#F1D69D"), REG.CLASS)
-# Inheritance classes: each parent's colour for its dominance and a greyer shade for partial dominance, grey for additive, plum for overdominance and pink
-# for underdominance. Trans inheritance uses the same colours in the same order.
-COLOR.LIST.2 <- setNames(c("#D4D4CF", "#ECECE7", SPECIES.COLOR[["Sc"]], "#A06F61", "#8C8C86", "#657B80", SPECIES.COLOR[["Se"]], "#7A2E4E", "#D9A7BF"), DOM.CLASS)
+# Regulatory classes: one hue per group (Cis red, Trans blue, Cis + trans purple, Opposing gold). A bare group is a tint of its group's colour; the
+# "cis larger" and "trans larger" classes lean the purple or the gold toward the Cis red and the Trans blue.
+COLOR.LIST.1 <- setNames(c("#D4D4CF", "#ECECE7", "#A3201E", "#D59A99", "#9AAFCB", "#1F4E8C", "#832F62", "#6A3D9A", "#484493", "#BBA7D1",
+                           "#C46922", "#E0A526", "#897D53", "#F1D69D"), REG.CLASS)
+# Inheritance classes: each parent's colour for its dominance and a light tint for the bare Sc-like or Se-like group, a greyer shade of the parent for
+# partial dominance, grey for additive and a light grey for the bare Between parents group, plum for overdominance and pink for underdominance. Trans
+# inheritance uses the same colours in the same order.
+COLOR.LIST.2 <- setNames(c("#D4D4CF", "#ECECE7", SPECIES.COLOR[["Sc"]], "#DDB1A7", "#A06F61", "#8C8C86", "#657B80", "#B8B8B2", "#A8BCC3", SPECIES.COLOR[["Se"]],
+                           "#7A2E4E", "#D9A7BF"), DOM.CLASS)
 COLOR.LIST.2T <- setNames(unname(COLOR.LIST.2), TDOM.CLASS)
 # Co-expression pairs: the group colours of the regulatory classes; partially dominant pairs take the colour of the dominant class toward the same parent.
 COLOR.LIST.COEXPR.REG <- setNames(unname(COLOR.LIST.1[c("No difference: conserved", "Cis: only", "Trans: only", "Cis + trans: equal", "Opposing: compensatory")]), COEXPR.REG.CLASS)

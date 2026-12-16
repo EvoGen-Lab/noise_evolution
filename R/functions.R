@@ -880,18 +880,19 @@ fig_pdf <- function(path, width, height, useDingbats = FALSE) {
 
 ## class_count_barplot: number of genes (or pairs, via ylab) in each class of cls, bars colored by class.
 ## With levels written "<group>: <sub-label>" (the two-test classes), each bar is labelled by its sub-label and each run of bars of one group by the group
-## name beneath them, over a rule that spans the run (broken onto one word per line when it is wider than its bars); a level with no sub-label (a group of
-## one class, such as Overdominant) carries its own name on the bar and no heading. Levels with no "<group>: " at all (co-expression pairs) are labelled as
-## they are.
+## name beneath them, over a rule that spans the run (broken onto one word per line when it is wider than its bars); a bare group name (an unresolved
+## split, or a group of one class such as Overdominant) carries its own name on the bar, and a group of one bar takes no heading. Levels with no
+## "<group>: " at all (co-expression pairs) are labelled as they are.
 class_count_barplot <- function(cls, levels, cols, main, ylab = "# of genes") {
   tab <- table(factor(cls, levels = levels))
   if (!any(grepl(": ", levels, fixed = TRUE))) return(invisible(barplot(tab, col = cols, las = 2, ylab = ylab, border = NA, main = main)))
   sub_ok <- grepl(": ", levels, fixed = TRUE); grp <- sub(": .*$", "", levels); lab <- ifelse(sub_ok, sub("^[^:]*: ", "", levels), levels)
+  if (!any(sub_ok)) return(invisible(barplot(tab, col = cols, las = 2, ylab = ylab, border = NA, main = main)))
   bp <- barplot(tab, col = cols, las = 2, ylab = ylab, border = NA, main = main, names.arg = lab)
   line <- max(strwidth(lab, units = "inches", cex = par("cex.axis"))) / par("csi") + 1.3
   r <- rle(grp); end <- cumsum(r$lengths); start <- end - r$lengths + 1
   for (k in seq_along(r$values)) {
-    if (!any(sub_ok[start[k]:end[k]])) next
+    if (start[k] == end[k]) next
     axis(1, at = c(bp[start[k]] - 0.4, bp[end[k]] + 0.4), labels = FALSE, line = line, tck = 0)
     g <- r$values[k]; if (strwidth(g, units = "user", cex = 0.75) > bp[end[k]] - bp[start[k]] + 0.8) g <- gsub(" ", "\n", g, fixed = TRUE)
     mtext(g, side = 1, line = line + 0.3, at = mean(bp[start[k]:end[k]]), cex = 0.75, padj = 1)
@@ -1445,22 +1446,24 @@ dom_col <- function(q, md) if (md %in% .SHIFT.QUANTITIES[[q]]) paste0("a", q, "_
 ## over the genes of its branch (the branch is fixed by the primary tests), so the false discovery rate of the splits holds within every branch. A gene whose
 ## X or Y has no q-value is not classified (NA); one whose X and Y both differ but whose signs are undefined is Ambiguous.
 
-## .TWO.TEST.LABELS: the class of every outcome (<branch>_<split>: eq equivalent, u unresolved, x and y toward X and Y), by scheme. A class is
-## "<group>: <sub-label>" or a bare group, and its group is the text before the colon. In regulation the groups follow the primary tests and an open split
-## is "inconclusive", as when neither primary differs. Inheritance follows the classic two-test classes of dominance, with the equivalence tests used only
-## where they separate conserved from inconclusive: a hybrid that differs from one parent only takes the other parent's dominance (Sc: dominant), one between
-## the parents takes partial dominance toward a parent when Delta_dom differs from zero (Sc: partial) and is additive otherwise, and one beyond both parents
-## is Overdominant (X > 0, "%OU") or Underdominant; whether the parents differ is the total (or trans) test of the regulation scheme. Inheritance and trans
+## .TWO.TEST.LABELS: the class of every outcome (<branch>_<split>: eq equivalent, u unresolved, x and y toward X and Y), by scheme. The group is what the
+## primary tests establish and the text before any colon; a resolved split adds a sub-label, and an unresolved split leaves the bare group name. Every split
+## has an equivalence outcome, a "differs" outcome for each direction the primary tests leave open, and the open outcome: two outcomes when one primary
+## differs (the other cannot differ), four when both differ (equivalent, toward X, toward Y, open). Each branch is split by the contrast that answers its
+## question: in regulation X - Y for one sign (which of cis and trans is larger) and X + Y for opposite signs (compensatory, or the larger part); in
+## inheritance X + Y for opposite signs (additive, or partial toward a parent), while one sign is over- or underdominance by that sign ("%OU": Overdominant
+## when X > 0, the hybrid above both parents), with no split, since the size of X - Y only says whether the parents differ. Inheritance and trans
 ## inheritance share their labels. Sc is the Pc parent and Se the Pe parent; in trans inheritance the classes describe the hybrid trans environment
-## (Sc: dominant means it acts as that of Pc).
+## (Sc-like: it acts as that of Pc).
 .TWO.TEST.LABELS <- local({
-  inh <- c(neither_eq = "No difference: conserved", neither_u = "No difference: inconclusive", x_eq = "Sc: dominant", x_u = "Sc: dominant",
-           y_eq = "Se: dominant", y_u = "Se: dominant", same_eq = "%OU", same_x = "%OU", same_y = "%OU", same_u = "%OU",
-           opposite_eq = "Additive", opposite_x = "Sc: partial", opposite_y = "Se: partial", opposite_u = "Additive")
-  list(regulation = c(neither_eq = "No difference: conserved", neither_u = "No difference: inconclusive", x_eq = "Cis: only", x_u = "Cis: trans inconclusive",
-                      y_eq = "Trans: only", y_u = "Trans: cis inconclusive", same_eq = "Cis + trans: equal", same_x = "Cis + trans: cis",
-                      same_y = "Cis + trans: trans", same_u = "Cis + trans: inconclusive", opposite_eq = "Opposing: compensatory",
-                      opposite_x = "Opposing: cis x trans", opposite_y = "Opposing: cis x trans", opposite_u = "Opposing: inconclusive"),
+  inh <- c(neither_eq = "No difference: conserved", neither_u = "No difference", x_eq = "Sc-like: dominant", x_u = "Sc-like",
+           y_eq = "Se-like: dominant", y_u = "Se-like", same_eq = "%OU", same_x = "%OU", same_y = "%OU", same_u = "%OU",
+           opposite_eq = "Between parents: additive", opposite_x = "Between parents: partial Sc", opposite_y = "Between parents: partial Se",
+           opposite_u = "Between parents")
+  list(regulation = c(neither_eq = "No difference: conserved", neither_u = "No difference", x_eq = "Cis: only", x_u = "Cis",
+                      y_eq = "Trans: only", y_u = "Trans", same_eq = "Cis + trans: equal", same_x = "Cis + trans: cis larger",
+                      same_y = "Cis + trans: trans larger", same_u = "Cis + trans", opposite_eq = "Opposing: compensatory",
+                      opposite_x = "Opposing: cis larger", opposite_y = "Opposing: trans larger", opposite_u = "Opposing"),
        inheritance = inh, trans_inh = inh)
 })
 
@@ -2728,9 +2731,9 @@ score_promoters_nupop <- function(seqs, occ_list, window = TATA.WINDOW) {
 
 ## Regulatory classes with a cis component: every class whose cis contrast is significant (the Cis, Cis + trans and Opposing groups, classify_two_test()).
 ## .TRANS_CLASSES: the classes whose trans contrast is significant and acts with cis or alone (the Trans and Cis + trans groups).
-.CIS_CLASSES <- c("Cis: only", "Cis: trans inconclusive", "Cis + trans: cis", "Cis + trans: equal", "Cis + trans: trans", "Cis + trans: inconclusive",
-                  "Opposing: compensatory", "Opposing: cis x trans", "Opposing: inconclusive")
-.TRANS_CLASSES <- c("Trans: only", "Trans: cis inconclusive", "Cis + trans: cis", "Cis + trans: equal", "Cis + trans: trans", "Cis + trans: inconclusive")
+.CIS_CLASSES <- c("Cis: only", "Cis", "Cis + trans: cis larger", "Cis + trans: equal", "Cis + trans: trans larger", "Cis + trans",
+                  "Opposing: compensatory", "Opposing: cis larger", "Opposing: trans larger", "Opposing")
+.TRANS_CLASSES <- c("Trans: only", "Trans", "Cis + trans: cis larger", "Cis + trans: equal", "Cis + trans: trans larger", "Cis + trans")
 
 ## Predicted sign of each tested quantity's cis contrast relative to the promoter shift delta (Se - Sc), the one
 ## prespecified direction the concordance tests use. disp is the primary test: a higher TATA score or a longer
