@@ -2,8 +2,8 @@
 # FILENAME:  gene_boot_stage.sbatch
 #
 # Later stages of the staged bootstrap (Methods: Bootstrap tests of significance), one job array over gene blocks per stage:
-#   stage 3: 10,000 fresh replicates for the genes whose 1,000-replicate sign or equivalence tests left n0 < 40 in a family
-#   stage 4: 100,000 fresh replicates for the genes whose stage-3 sign or equivalence tests left n0 < 50 in a family
+#   stage 3: 10,000 fresh replicates for the genes with a call-deciding test still unsettled after 1,000 (its Monte Carlo bound meets its BH cutoff band)
+#   stage 4: 100,000 fresh replicates for the genes with such a test still unsettled after stage 3
 # Submit each after analysis.R Section 2.3 has written gene_stage<s>_inputs.rda, with the stage and the number of gene blocks (N.STAGE.ARRAY) set:
 #   sbatch --export=ALL,GENE_BOOT_STAGE=3 --array=1-20 gene_boot_stage.sub
 # Task k writes gene_boot_stage<s>_output_<k>of<K>.rda; resubmitting the array recomputes only the missing blocks. gene_boot.R checks that --array

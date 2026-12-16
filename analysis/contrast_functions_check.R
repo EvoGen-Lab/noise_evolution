@@ -6,7 +6,7 @@
 ### boot_contrasts_one() on 21 datasets with few draws (gate, p-values, the equality of the log2 and raw dispersion tests for total and cis, the moment flag,
 ### the resampling of make_draws()), the shared shift (boot_contrasts_one(shift = ): the log2 dominance contrasts move by -Xi, -2 Xi of kappa reversed, cis and
 ### trans log2 unchanged, raw hybrid values divided by 2^Xi), the degree of dominance k and its distribution (.ratio_cdf()), the equivalence test
-### (equiv_boot_p()), the cis minus trans contrast and the equivalence columns of boot_contrasts_one(margin = ), the staging on them (stage_genes()), the
+### (equiv_boot_p()), the cis minus trans contrast and the equivalence columns of boot_contrasts_one(margin = ), the staging rule (stage_unsettled()), the
 ### two-test classes with their equivalence splits (classify_two_test(), two_test_class()) and the k-interval classes of co-expression pairs (classify_dom()).
 ### Needs   : R/functions.R. Writes nothing; stops with an error when a check fails.
 ###############################################################
@@ -142,9 +142,6 @@ bma <- boot_contrasts_one("g1", E, FITS, M, draws, ET, gates = GATES, shift = SH
 stopifnot(all(paste0("a", rep(c("disp", "bsize", "kbal"), each = 5), "_", .DOM.MODES, "_pe") %in% names(bma)),
           !any(paste0(rep(c("disp", "bsize", "kbal"), each = 5), "_", .DOM.MODES, "_pe") %in% names(bma)),
           abs(bma$disp_cmt_est - bm$disp_cmt_est[1]) < 1e-12)
-## staging reads n0 back from the equivalence p-values as (1 + n0) / (1 + B), and from the sign-test p-values as 2 (1 + n0) / (1 + B)
-st <- data.frame(gene = c("a", "b", "c"), n_boot_mean = 1000, mean_total_p = c(1, 1, 2 * 41 / 1001), mean_total_pe = c(30 / 1001, 1, 1))
-stopifnot(identical(stage_genes(st, "mean", 29), character(0)), identical(stage_genes(st, "mean", 40), c("a")), identical(stage_genes(st, "mean", 41), c("a", "c")))
 
 ## ---- two-test classes with equivalence splits ----
 ## the class levels of R/setup.R (only those assignments are evaluated, so the check needs no project setup)
@@ -194,6 +191,14 @@ pr2 <- data.frame(gene = bc2$gene, bc2[grep("_p$", names(bc2))], check.names = F
 tc <- two_test_class(bc2, pr2, "disp", "inheritance")
 stopifnot(nrow(tc) == 2, all(tc$group %in% c(DOM.GROUP, NA)), isTRUE(all.equal(tc$k, 2 * bc2$adisp_mid_est / bc2$disp_total_est)),
           inherits(try(two_test_class(bc2[!grepl("_pe$", names(bc2))], pr2, "disp", "inheritance"), silent = TRUE), "try-error"))
+## the staging rule on a family of 60 genes at 1,000 replicates: with every p-value at 1 nothing continues; a gene whose cis and trans tests do not differ
+## (the neither branch) and whose cis equivalence test sits at n0 = 1 is near its BH cutoff and continues in the dispersion family alone
+st <- bc2[rep(1, 60), ]; st$gene <- paste0("s", 1:60); st$n_boot_mean <- st$n_boot_disp <- 1000
+for (k in grep("_pe?$", names(st), value = TRUE)) st[[k]] <- 1
+stopifnot(identical(stage_unsettled(st, "disp", 0.001), character(0)), identical(stage_unsettled(st, "mean", 0.001), character(0)))
+st$disp_cis_pe[5] <- 2 / 1001
+stopifnot(identical(stage_unsettled(st, "disp", 0.001), "s5"), identical(stage_unsettled(st, "mean", 0.001), character(0)),
+          identical(stage_unsettled(st, "disp", 0.001, B_only = 10000), character(0)))
 tr2 <- two_test_class(bc2, pr2, "disp", "regulation")
 stopifnot(isTRUE(all.equal(tr2$k_R, bc2$disp_cmt_est / bc2$disp_total_est)), all(tr2$pct_cis >= 0 & tr2$pct_cis <= 100, na.rm = TRUE))
 

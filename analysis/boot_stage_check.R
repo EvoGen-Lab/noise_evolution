@@ -14,7 +14,7 @@
 ###                   Delta_dom when the two parental values are equal and the two hybrid allele values are equal
 ###   fit status      the fitted, boundary and failed refits of every dataset add up to the number of replicates
 ###   staging         draw plans are reproducible and fresh across seeds and equal make_draws(); the mean family refits means alone and matches the full run;
-###                   stage_genes() reads n0 back from p; merge_boot_stage() replaces one family's columns; the k interval at a coverage level
+###                   .mc_unsettled() bounds each p-value against its BH cutoff band; merge_boot_stage() replaces one family's columns; the k interval at a coverage level
 ### Needs   : R/functions.R. Writes nothing; stops with an error when a check fails.
 ###############################################################
 suppressWarnings(suppressMessages(source("R/functions.R")))
@@ -133,11 +133,20 @@ stopifnot(all(grepl("^mean_|^gene$|^n_boot$", names(bm))), isTRUE(all.equal(unli
 rc <- .ratio_cdf(1, 2, c(1:38, NaN, NaN), rep(2, 40))
 stopifnot(rc[["lo"]] == -Inf, rc[["hi"]] == Inf, rc[["n_undef"]] == 2)
 
-## ---- stage_genes() and merge_boot_stage() ----
+## ---- the staging rule (.mc_unsettled()) and merge_boot_stage() ----
+## A family of 100 sign tests at B = 1,000. With 50 genes at n0 = 0 the BH cutoff lies near 0.025, far above their Monte Carlo bound (about 0.015): settled.
+## With one such gene the cutoff lies near 0.0005, inside its bound: unsettled, and settled at 100,000 replicates (bound about 0.00015). p = 1 is settled.
+pz <- 2 / 1001; one <- rep(TRUE, 100)
+u50 <- .mc_unsettled(c(rep(pz, 50), rep(1, 50)), rep(1000, 100), 2, one, 0.001, 0.05)
+u1 <- .mc_unsettled(c(pz, rep(1, 99)), rep(1000, 100), 2, one, 0.001, 0.05)
+u1b <- .mc_unsettled(c(2 / 100001, rep(1, 99)), rep(c(100000, 1000), c(1, 99)), 2, one, 0.001, 0.05)
+stopifnot(!any(u50), u1[1], !any(u1[-1]), !any(u1b),
+          ## an equivalence test (scale 1) reads n0 = p (1 + B) - 1; genes outside sel are never unsettled
+          .mc_unsettled(c(1 / 1001, rep(1, 99)), rep(1000, 100), 1, one, 0.001, 0.05)[1],
+          !.mc_unsettled(c(1 / 1001, rep(1, 99)), rep(1000, 100), 1, c(FALSE, rep(TRUE, 99)), 0.001, 0.05)[1])
 bc <- data.frame(gene = c("a", "b", "c"), n_boot_mean = 1000, n_boot_disp = c(1000, 1000, 10000), mean_total_est = 1, mean_total_se = 0.1, mean_total_lo = 0, mean_total_hi = 2,
                  mean_total_p = c(2 * 40 / 1001, 2 * 41 / 1001, 1), disp_total_est = 1, disp_total_se = 1, disp_total_lo = 0, disp_total_hi = 1,
                  disp_total_p = c(1, 2 * 10 / 1001, 2 * 30 / 10001), stringsAsFactors = FALSE)
-stopifnot(identical(stage_genes(bc, "mean", 40), "a"), identical(stage_genes(bc, "disp", 40, 1000), "b"), identical(stage_genes(bc, "disp", 50, 10000), "c"))
 lt <- data.frame(gene = "a", n_boot = 10000, mean_total_est = 1, mean_total_se = 0.05, mean_total_lo = 0.5, mean_total_hi = 1.5, mean_total_p = 0.001)
 mg <- merge_boot_stage(bc, lt, "mean")
 stopifnot(mg$mean_total_p[1] == 0.001, mg$n_boot_mean[1] == 10000, mg$n_boot_mean[2] == 1000, mg$disp_total_p[1] == 1, identical(mg[2:3, ], bc[2:3, ]))

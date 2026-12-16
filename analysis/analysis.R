@@ -778,17 +778,19 @@ GATES <- as.matrix(GENE.TABLE[match(GENES.INFER, GENE.TABLE$gene), grep("^(mean|
 colnames(GATES) <- sub("_valid$", "", colnames(GATES)); rownames(GATES) <- GENES.INFER
 
 ## ---- The staged bootstrap (Methods: Bootstrap tests of significance) ----
-## Replicates are drawn in stages. Every gene gets N.BOOT.STAGE[1] replicates; a family (the mean contrasts, or those that need a dispersion fit) whose sign
-## tests and equivalence tests all have n0 >= STAGE.N0[1] stops, and the rest get N.BOOT.STAGE[2] fresh replicates; after them a family with n0 >= STAGE.N0[2]
-## in every test stops and the rest get N.BOOT.STAGE[3] fresh replicates (stage_genes()); a small n0 in an equivalence test marks a gene near equivalence,
-## whose split may still change, so it continues as a near-significant gene does. The p-value and interval of each contrast come from its gene's final stage, the mean and the
+## Replicates are drawn in stages, and a gene gets more replicates only where they could change a call. Every gene gets N.BOOT.STAGE[1] replicates. A family
+## (the mean contrasts, or those that need a dispersion fit) continues to N.BOOT.STAGE[2] fresh replicates, and then to N.BOOT.STAGE[3], while some test that
+## decides a call is unsettled: the Monte Carlo bound on its p-value (level 1 - STAGE.EPS, from its null-side count) reaches the band where its BH cutoff lies,
+## so more replicates could move it across the cutoff (stage_unsettled()). The tests that decide calls are every sign test in its genome-wide BH family and the
+## equivalence and split tests of the gene's current branch in each classification scheme, within that branch. A clearly significant, clearly equivalent or
+## clearly null gene stops after the first stage. The p-value and interval of each contrast come from its gene's final stage, the mean and the
 ## dispersion family staged separately, so a mean contrast that needs more replicates forces no dispersion refits. Each stage's draws come from its own draw
 ## plan (make_draw_plan(): parents and undivided hybrid cells resampled, each copy keeping its partition memberships, draw b seeded from the plan's seed and b),
 ## so the jobs draw their own indices and later stages are fresh. Stage 1 runs N.BOOT.REP seed replicates; replicate 1 is the first stage and the others
 ## check seed adequacy.
 N.BOOT.STAGE <- c(N.BOOT, 10000, 100000)    # replicates of the three stages
-STAGE.N0     <- c(40, 50)                   # a family continues while some sign or equivalence test has n0 below this (sign test p about 0.08 at 1,000, 0.01 at 10,000)
-N.STAGE.ARRAY <- 20                         # gene blocks of stages 3 to 5, one array task each (gene_boot_stage.sub --array=1-20)
+STAGE.EPS    <- 0.001                      # Monte Carlo error level of the bound on each p-value: a family continues while a call-deciding test's bound meets its BH cutoff band
+N.STAGE.ARRAY <- 20                         # gene blocks of stages 3 and 4, one array task each (gene_boot_stage.sub --array=1-20)
 DRAW.SPLITS <- list(HYC = SPLIT.IDX.MEAN$c, HYC.N = SPLIT.IDX.DISP$c, HYC.K = SPLIT.IDX.KBAL$c, HYC.Z = SPLIT.IDX.BSIZE$c)
 BOOT.PLANS <- list(rep = lapply(SEED.BOOT + seq_len(N.BOOT.REP) - 1, function(seed) make_draw_plan(NCELLS, N.BOOT.STAGE[1], seed, splits = DRAW.SPLITS)),
                    stage3 = make_draw_plan(NCELLS, N.BOOT.STAGE[2], SEED.BOOT + 1000, splits = DRAW.SPLITS),
@@ -862,11 +864,11 @@ BOOT.SHIFT.INFER$n_boot_mean <- BOOT.SHIFT.INFER$n_boot_disp <- BOOT.SHIFT.INFER
 ## Each stage reads gene_stage<s>_inputs.rda (STAGE.JOBS: the genes of each family that continue, STAGE.PLAN, STAGE.KEY, N.STAGE.ARRAY) and writes one
 ## gene_boot_stage<s>_output_<k>of<K>.rda per block (BOOT.MEAN, BOOT.DISP). The later stage's SE, interval and p-value replace those of the earlier one for the
 ## genes that reached it (merge_boot_stage()); the estimates are the observed contrasts and stay as they are. A stage continues only the genes of the stage
-## before it (stage_genes(B_only = )).
+## before it (stage_unsettled(B_only = )). The cutoffs are recomputed after each stage from the p-values then in hand.
 BOOT.STAGED.INFER <- BOOT.SHIFT.INFER
 STAGE.GENES <- list()
 for (st in 3:4) {
-  STAGE.JOBS <- lapply(setNames(names(.BOOT.FAMILIES), names(.BOOT.FAMILIES)), function(fam) stage_genes(BOOT.STAGED.INFER, fam, STAGE.N0[st - 2], N.BOOT.STAGE[st - 2]))
+  STAGE.JOBS <- lapply(setNames(names(.BOOT.FAMILIES), names(.BOOT.FAMILIES)), function(fam) stage_unsettled(BOOT.STAGED.INFER, fam, STAGE.EPS, B_only = N.BOOT.STAGE[st - 2]))
   STAGE.PLAN <- paste0("stage", st)
   STAGE.KEY  <- list(stage = st, jobs = STAGE.JOBS, plan = BOOT.PLANS[[STAGE.PLAN]][c("seed", "B")], shift = DOM.SHIFT)
   STAGE.GENES[[STAGE.PLAN]] <- STAGE.JOBS
@@ -881,7 +883,10 @@ rm(STAGE.OUT, STAGE.JOBS, STAGE.PLAN, STAGE.KEY)
 BOOT.STAGE.COUNTS <- data.frame(family = names(.BOOT.FAMILIES),
                                 t(vapply(names(.BOOT.FAMILIES), function(fam) table(factor(BOOT.STAGED.INFER[[paste0("n_boot_", fam)]], levels = N.BOOT.STAGE)), integer(3))),
                                 row.names = NULL, check.names = FALSE)
-cat("Genes by the final stage of each family (columns: replicates):\n"); print(BOOT.STAGE.COUNTS, row.names = FALSE)
+# Genes whose calls are still unsettled after the last stage: their Monte Carlo bound still meets the BH cutoff band at N.BOOT.STAGE[3] replicates, so a call
+# rests on Monte Carlo error at about the level of STAGE.EPS. They are counted, not run further.
+BOOT.STAGE.COUNTS$unsettled_after_last <- vapply(names(.BOOT.FAMILIES), function(fam) length(stage_unsettled(BOOT.STAGED.INFER, fam, STAGE.EPS, B_only = N.BOOT.STAGE[3])), integer(1))
+cat("Genes by the final stage of each family (columns: replicates), and genes still unsettled after the last stage:\n"); print(BOOT.STAGE.COUNTS, row.names = FALSE)
 write.csv(BOOT.STAGE.COUNTS, file.path(TABLE.DIR, "bootstrap_stage_counts.csv"), row.names = FALSE)
 BOOT.CONTRASTS.INFER <- BOOT.STAGED.INFER
 
@@ -1257,7 +1262,7 @@ save(GENES, GENES.INFER, GENE.TABLE, SPLIT.FITS.W, CONTRAST.FITS.INFER, PLOIDY.S
      SPLIT.IDX.MEAN, SPLIT.IDX.DISP, SPLIT.IDX.KBAL, SPLIT.IDX.BSIZE, SPLIT.FRAC, PILOT.RESOLVED, PARTITION.REPORT, PILOT.LOGPHI.SE, APPENDIX.D, ROUTE.CHECK, PHI.MU.COR,
      STATE.PROGRAM, STATE.MEMBERS, STATE.COND, STATE.SCORE.SUMMARY, COND.CONTRASTS, STATE.FLAG.SUMMARY, STATE.FLAGGED, STATE.FLAG.SIG,
      PILOT.PRECISION, DROPOUT.AIC, DOM.ADJ.SUMMARY, DOM.ADJ.SIG, DOM.ADJ.CAL, DOM.SHIFT, DOM.SHIFT.COEF, DOM.SHIFT.DECILES, BOOT.STAGE1,
-     N.BOOT.STAGE, STAGE.N0, STAGE.GENES, BOOT.STAGE.COUNTS, FIT.STATUS.COUNTS, CLASS.DELTA.PHI, CLASS.MARGIN,
+     N.BOOT.STAGE, STAGE.EPS, STAGE.GENES, BOOT.STAGE.COUNTS, FIT.STATUS.COUNTS, CLASS.DELTA.PHI, CLASS.MARGIN,
      file = ckpt_path(2))
 
 console_start(3)

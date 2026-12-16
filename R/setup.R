@@ -60,9 +60,9 @@ COEXPR.DOM.CLASS <- c("Conserved", "Additive", "Sc.Dominant", "Sc.Partial", "Se.
 ## Color palettes
 # Species anchors
 SPECIES.COLOR <- c(Sc = "#B5533C", Se = "#3E6B7A")
-# Regulatory classes: one hue per group (Cis navy, Trans dark red, Cis + trans gold, opposing signs green). An unresolved class is a tint of its resolved class;
-# "mostly cis" and "mostly trans" lean the gold toward the Cis and Trans hues; Cis x trans is a darker green than Compensatory.
-COLOR.LIST.1 <- setNames(c("#D4D4CF", "#ECECE7", "#2B2F42", "#9FA1A9", "#B99195", "#640B14", "#856A34", "#E0A526", "#A2581D", "#F1D69D", "#5F8F5A", "#3D5C3A", "#B7CCB4"), REG.CLASS)
+# Regulatory classes: one hue per group (Cis red, Trans blue, Cis + trans purple, opposing signs gold). An unresolved class is a tint of its resolved class;
+# "mostly cis" and "mostly trans" lean the purple toward the Cis red and the Trans blue; Cis x trans is a darker gold than Compensatory.
+COLOR.LIST.1 <- setNames(c("#D4D4CF", "#ECECE7", "#A3201E", "#D59A99", "#9AAFCB", "#1F4E8C", "#832F62", "#6A3D9A", "#484493", "#BBA7D1", "#E0A526", "#9C731A", "#F1D69D"), REG.CLASS)
 # Inheritance classes: the parents' colours for dominance, grey for the intermediate classes (partial dominance leaning toward its parent), plum for
 # overdominance and pink for underdominance; unresolved classes are tints. Trans inheritance uses the same colours in the same order.
 COLOR.LIST.2 <- setNames(c("#D4D4CF", "#ECECE7", SPECIES.COLOR[["Sc"]], "#DDB1A7", "#A8BCC3", SPECIES.COLOR[["Se"]], "#A06F61", "#8C8C86", "#657B80", "#B8B8B2",

@@ -35,7 +35,7 @@
 ###   3. PAIRED PER-GENE BOOTSTRAP OF CONTRASTS
 ###     make_draw_plan() / plan_draw() / make_draws() - The bootstrap draws: parents resampled whole, the undivided hybrid cells resampled once, each copy keeping its memberships in the mean, dispersion, kinetic balance and burst size partitions; draw b of a plan seeded from the plan's seed and b.
 ###     .prod_sign() / .all_signs() - The side of zero of each replicate's contrasts from products of the fitted values, defined at a zero fit.
-###     stage_genes() / merge_boot_stage() / load_stage_blocks() - The staged bootstrap: the genes a family continues, the merge of a later stage's columns, the block outputs.
+###     stage_unsettled() / merge_boot_stage() / load_stage_blocks() - The staged bootstrap: the genes whose calls could still change (continued), the merge of a later stage's columns, the block outputs.
 ###     sign_boot_p() / equiv_boot_p() / .ratio_cdf() - The bootstrap sign test, p = min(1, 2 (1 + n0) / (1 + B)); the equivalence test against a margin, p = min(1, (1 + n0) / (1 + B)); the degree of dominance k with its bootstrap distribution at -1, 0 and 1.
 ###     .mode_contrasts() - Every contrast (mean, log2 disp with zero mapped to -Inf, raw disp) of every mode from per-group fits: the one definition for the observed fits and each bootstrap draw.
 ###     .boot_summary() / apply_gate() - Percentile interval and interquantile-range SE of bootstrap draws (infinite draws kept); sets the contrasts the observed fits do not define to NA (.QUANTITY.GATE).
@@ -1447,6 +1447,25 @@ dom_col <- function(q, md) if (md %in% .SHIFT.QUANTITIES[[q]]) paste0("a", q, "_
        trans_inh = inh(c("trans alike", "trans differs", "trans unresolved")))
 })
 
+## .two_test_branch: the branch of every gene from the q-values (qx, qy) and estimates (ex, ey) of the two primary contrasts: neither, x (X only), y (Y only),
+## same (both, one sign), opposite (both, opposite signs), ambiguous (both, a sign undefined) or NA (a q-value missing). classify_two_test() splits the
+## branches; stage_unsettled() reads which split tests decide a gene's class.
+.two_test_branch <- function(qx, qy, ex, ey, sig = 0.05) {
+  tested <- !is.na(qx) & !is.na(qy)
+  sx <- tested & qx < sig; sy <- tested & qy < sig; sg <- sign(ex * ey)
+  br <- rep(NA_character_, length(qx))
+  br[tested & !sx & !sy] <- "neither"; br[sx & !sy] <- "x"; br[!sx & sy] <- "y"
+  br[sx & sy] <- ifelse(sg[sx & sy] %in% 1, "same", ifelse(sg[sx & sy] %in% -1, "opposite", "ambiguous"))
+  br
+}
+
+## .two_test_cols: the BURST.CONTRASTS column stems of the primary contrasts (x, y) and the split contrasts (s = X - Y, o = X + Y) of quantity q in one scheme,
+## the contrasts of the hybrid with the parents after the shared shift (dom_col()).
+.two_test_cols <- function(q, scheme) switch(scheme,
+  regulation  = c(x = paste0(q, "_cis"), y = paste0(q, "_trans"), s = paste0(q, "_cmt"), o = paste0(q, "_total")),
+  inheritance = c(x = dom_col(q, "par_se"), y = dom_col(q, "par_sc"), s = paste0(q, "_total"), o = dom_col(q, "mid")),
+  trans_inh   = c(x = dom_col(q, "inh_e"), y = dom_col(q, "inh_c"), s = paste0(q, "_trans"), o = dom_col(q, "mid")))
+
 ## classify_two_test: the classes of one scheme for every gene from the genome-wide q-values of X and Y (qx, qy), the estimates of X, Y and the two split
 ## contrasts (ex, ey, es for X - Y, eo for X + Y), the equivalence p-values of X, Y and the split contrasts (pex, pey, pes, peo) and the sign-test p-values of
 ## the split contrasts (ps, po), with labels from .TWO.TEST.LABELS. Returns a data frame with the coarse group (the primary tests, with no difference split into
@@ -1458,11 +1477,7 @@ classify_two_test <- function(qx, qy, ex, ey, pex, pey, ps, pes, es, po, peo, eo
             all(c(outer(c("neither", "x", "y"), c("eq", "u"), paste, sep = "_"), outer(c("same", "opposite"), c("eq", "x", "y", "u"), paste, sep = "_"),
                   "g_neither_eq", "g_neither_u", "g_x", "g_y", "g_same", "g_opposite") %in% names(labels)))
   bh_in <- function(p, sel) { q <- rep(NA_real_, n); k <- sel & !is.na(p); q[k] <- p.adjust(p[k], "BH"); !is.na(q) & q < sig }
-  tested <- !is.na(qx) & !is.na(qy)
-  sx <- tested & qx < sig; sy <- tested & qy < sig; sg <- sign(ex * ey)
-  br <- rep(NA_character_, n)
-  br[tested & !sx & !sy] <- "neither"; br[sx & !sy] <- "x"; br[!sx & sy] <- "y"
-  br[sx & sy] <- ifelse(sg[sx & sy] %in% 1, "same", ifelse(sg[sx & sy] %in% -1, "opposite", "ambiguous"))
+  br <- .two_test_branch(qx, qy, ex, ey, sig)
   split <- rep(NA_character_, n)
   b <- br %in% "neither"; split[b] <- ifelse((bh_in(pex, b) & bh_in(pey, b))[b], "equivalent", "unresolved")
   b <- br %in% "x"; split[b] <- ifelse(bh_in(pey, b)[b], "equivalent", "unresolved")
@@ -1486,10 +1501,7 @@ classify_two_test <- function(qx, qy, ex, ey, pex, pey, ps, pes, es, po, peo, eo
 ## A missing column stops with a message naming it.
 two_test_class <- function(BURST.CONTRASTS, PR, quantity = .CLASS.QUANTITIES, scheme = names(.TWO.TEST.LABELS), sig = 0.05) {
   quantity <- match.arg(quantity); scheme <- match.arg(scheme)
-  cols <- switch(scheme,
-    regulation  = c(x = paste0(quantity, "_cis"), y = paste0(quantity, "_trans"), s = paste0(quantity, "_cmt"), o = paste0(quantity, "_total")),
-    inheritance = c(x = dom_col(quantity, "par_se"), y = dom_col(quantity, "par_sc"), s = paste0(quantity, "_total"), o = dom_col(quantity, "mid")),
-    trans_inh   = c(x = dom_col(quantity, "inh_e"), y = dom_col(quantity, "inh_c"), s = paste0(quantity, "_trans"), o = dom_col(quantity, "mid")))
+  cols <- .two_test_cols(quantity, scheme)
   miss <- c(setdiff(paste0(cols[c("x", "y")], "_q"), names(PR)),
             setdiff(c(paste0(cols, "_est"), paste0(cols, "_pe"), paste0(cols[c("s", "o")], "_p")), names(BURST.CONTRASTS)))
   if (length(miss)) stop(sprintf("two_test_class(): missing %s. Run gene_boot.R with CLASS.MARGIN (and stage 2 for the shifted contrasts).", paste(miss, collapse = ", ")))
@@ -4083,18 +4095,49 @@ boot_family_cols <- function(nm, family = names(.BOOT.FAMILIES)) {
   nm[keep]
 }
 
-## stage_genes: the genes of table bc (boot_contrasts_one() rows) whose family continues to the next stage of the bootstrap: some sign test or equivalence test
-## of the family has n0 < n0_min, so its outcome may still change with more replicates. n0 is read back from the p-value: p = 2 (1 + n0) / (1 + B) for the sign
-## test (_p) and p = (1 + n0) / (1 + B) for the equivalence test (_pe), with B the family's replicates (n_boot_<family>); p = 1 lies above every threshold of the
-## stages. B_only (optional) restricts the result to the genes whose family ran B_only replicates, so a stage continues only the genes that reached the stage
-## before it.
-stage_genes <- function(bc, family, n0_min, B_only = NULL) {
+## .mc_unsettled: which tests of one BH family may still change their decision with more replicates (Methods: Bootstrap tests of significance). p holds the
+## bootstrap p-values of the family's genes, B each gene's replicates and scale the factor between the null-side share and p (2 for the sign test,
+## p = 2 (1 + n0) / (1 + B); 1 for the equivalence test, p = (1 + n0) / (1 + B)); sel picks the genes of the family (a branch, for a split test). n0 is read
+## back from p, and its Clopper-Pearson interval at level 1 - eps bounds the p-value that unlimited replicates would give, scale times the null-side share.
+## The family has R discoveries at BH level sig, so its cutoff lies between sig R / m and sig (R + 1) / m (m the genes with a p-value): a test whose bound
+## reaches into that band could fall on either side of the cutoff, and is unsettled. A test whose whole bound lies below the band or above it is settled.
+## Returns a logical vector over all genes, FALSE outside sel.
+.mc_unsettled <- function(p, B, scale, sel, eps, sig) {
+  out <- rep(FALSE, length(p)); ok <- sel & !is.na(p) & !is.na(B)
+  m <- sum(ok); if (!m) return(out)
+  R <- sum(p.adjust(p[ok], "BH") < sig)
+  b <- B[ok]; n0 <- pmin(pmax(round(p[ok] * (1 + b) / scale - 1), 0), b)
+  lo <- scale * ifelse(n0 == 0, 0, qbeta(eps / 2, n0, b - n0 + 1))
+  hi <- scale * ifelse(n0 >= b, 1, qbeta(1 - eps / 2, n0 + 1, b - n0))
+  out[ok] <- lo <= sig * (R + 1) / m & hi >= sig * R / m
+  out
+}
+
+## stage_unsettled: the genes of table bc (boot_contrasts_one() rows) whose family continues to the next stage of the bootstrap, because some test of the
+## family that decides a call could still change its decision with more replicates (.mc_unsettled(); the sequential Monte Carlo test of Besag and Clifford
+## 1991, https://doi.org/10.1093/biomet/78.2.301, judged against the BH cutoff as in Gandy and Hahn 2014, https://doi.org/10.1111/sjos.12085). The tests
+## that decide calls are every sign test of the family in its genome-wide BH family (_p, as PR adjusts them; cis minus trans enters only as a split test), and
+## for each classified quantity of the family and each scheme the split tests of the gene's current branch (.two_test_branch() from the current q-values),
+## each within its branch as classify_two_test() adjusts it: the equivalence tests of X and Y in the neither branch, that of Y (X only) or X (Y only), and
+## the sign and equivalence tests of X - Y (one sign) or X + Y (opposite signs). A clearly significant, clearly equivalent or clearly null test stops at the
+## stage it reached. eps is the Monte Carlo error level of the bound (STAGE.EPS). B_only (optional) restricts the result to the genes whose family ran B_only
+## replicates, so a stage continues only the genes that reached the stage before it.
+stage_unsettled <- function(bc, family, eps, sig = 0.05, B_only = NULL) {
   nb <- bc[[paste0("n_boot_", family)]]
-  stopifnot(!is.null(nb), is.numeric(n0_min), length(n0_min) == 1)
-  cols <- boot_family_cols(names(bc), family)
-  pc <- grep("_p$", cols, value = TRUE); pe <- grep("_pe$", cols, value = TRUE)
-  n0 <- cbind(round(as.matrix(bc[pc]) * (1 + nb) / 2 - 1), round(as.matrix(bc[pe]) * (1 + nb) - 1))
-  hit <- rowSums(n0 < n0_min, na.rm = TRUE) > 0
+  stopifnot(!is.null(nb), is.numeric(eps), length(eps) == 1, eps > 0, eps < 1)
+  all_g <- rep(TRUE, nrow(bc)); hit <- rep(FALSE, nrow(bc))
+  pc <- grep("_p$", boot_family_cols(names(bc), family), value = TRUE)
+  for (k in pc[!grepl("_cmt_p$", pc)]) hit <- hit | .mc_unsettled(bc[[k]], nb, 2, all_g, eps, sig)
+  for (q in intersect(.CLASS.QUANTITIES, .BOOT.FAMILIES[[family]])) for (sc in names(.TWO.TEST.LABELS)) {
+    cl <- .two_test_cols(q, sc)
+    need <- c(paste0(cl, "_est"), paste0(cl[c("x", "y")], "_p"), paste0(cl[c("s", "o")], "_p"), paste0(cl, "_pe"))
+    stopifnot("the split tests need the equivalence columns and the shifted contrasts (gene_boot.R stage 2 with CLASS.MARGIN)" = all(need %in% names(bc)))
+    br <- .two_test_branch(p.adjust(bc[[paste0(cl[["x"]], "_p")]], "BH"), p.adjust(bc[[paste0(cl[["y"]], "_p")]], "BH"), bc[[paste0(cl[["x"]], "_est")]],
+                           bc[[paste0(cl[["y"]], "_est")]], sig)
+    split <- list(c("neither", "x", "pe"), c("neither", "y", "pe"), c("x", "y", "pe"), c("y", "x", "pe"),
+                  c("same", "s", "p"), c("same", "s", "pe"), c("opposite", "o", "p"), c("opposite", "o", "pe"))
+    for (t in split) hit <- hit | .mc_unsettled(bc[[paste0(cl[[t[2]]], "_", t[3])]], nb, if (t[3] == "p") 2 else 1, br %in% t[1], eps, sig)
+  }
   if (!is.null(B_only)) hit <- hit & nb == B_only
   bc$gene[hit]
 }
