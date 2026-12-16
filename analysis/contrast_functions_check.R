@@ -5,8 +5,9 @@
 ### dominance and inheritance contrasts on the trans cells, the bootstrap sign test (sign_boot_p(): null side, ties, undefined replicates, p floor), a run of
 ### boot_contrasts_one() on 21 datasets with few draws (gate, p-values, the equality of the log2 and raw dispersion tests for total and cis, the moment flag,
 ### the resampling of make_draws()), the shared shift (boot_contrasts_one(shift = ): the log2 dominance contrasts move by -Xi, -2 Xi of kappa reversed, cis and
-### trans log2 unchanged, raw hybrid values divided by 2^Xi), the degree of dominance k and its distribution (.ratio_cdf()), and the inheritance classes
-### (classify_dom()).
+### trans log2 unchanged, raw hybrid values divided by 2^Xi), the degree of dominance k and its distribution (.ratio_cdf()), the equivalence test
+### (equiv_boot_p()), the cis minus trans contrast and the equivalence columns of boot_contrasts_one(margin = ), the staging on them (stage_genes()), the
+### two-test classes with their equivalence splits (classify_two_test(), two_test_class()) and the k-interval classes of co-expression pairs (classify_dom()).
 ### Needs   : R/functions.R. Writes nothing; stops with an error when a check fails.
 ###############################################################
 suppressWarnings(suppressMessages(source("R/functions.R")))
@@ -114,6 +115,85 @@ bt <- vapply(draws, function(d) { a <- .fit_one(M$MIX.SC["g1", d$MIX.SC], E$MIX.
   f0 <- function(v) if (is.finite(v)) v else 0
   .disp_contrasts("total", list(MIX.SC = f0(a[["disp"]]), MIX.SE = f0(b[["disp"]])), zero_inf = TRUE)[["log"]] }, numeric(1))
 stopifnot(abs(bo$disp_total_p[1] - sign_boot_p(bt, sign(bo$disp_total_est[1]))) < 1e-12)
+## ---- equivalence tests and the cis minus trans contrast ----
+## equiv_boot_p: n0 is the larger count beyond either bound, an infinite replicate beyond the bound of its side and an undefined one beyond both
+stopifnot(equiv_boot_p(c(-0.1, 0, 0.1, 0.05), 0.2) == 1 / 5, equiv_boot_p(c(-0.1, 0.3, 0.25, Inf, 0), 0.2) == 4 / 6,
+          equiv_boot_p(c(NA, 0, 0, -Inf), 0.2) == 3 / 5, equiv_boot_p(c(0.2, -0.2), 0.2) == 2 / 3, equiv_boot_p(rep(0, 999), 0.2) == 1 / 1000)
+## boot_contrasts_one(margin = ): cmt = cis - trans in the estimate and every replicate, a sign-test p-value from the product form, and equivalence p-values for
+## total, cis, trans and cmt (and, without the shift, the hybrid contrasts of the mean only)
+SHM <- setNames(rep(0.8, G), gn)
+MG <- c(mean = 0.15, disp = log2(1.15), bsize = log2(1.15), kbal = 2 * log2(1.15))
+bm <- do.call(rbind, lapply(gn, boot_contrasts_one, expos = E, fits = FITS, mats = M, draws = draws, etas = ET, gates = GATES, margin = MG))
+for (q in .CLASS.QUANTITIES) {
+  stopifnot(isTRUE(all.equal(bm[[paste0(q, "_cmt_est")]], bm[[paste0(q, "_cis_est")]] - bm[[paste0(q, "_trans_est")]])),
+            all(paste0(q, "_", c("total", "cis", "trans", "cmt"), "_pe") %in% names(bm)),
+            all(is.na(bm[[paste0(q, "_cmt_pe")]]) | (bm[[paste0(q, "_cmt_pe")]] >= 1 / (length(draws) + 1) & bm[[paste0(q, "_cmt_pe")]] <= 1)))
+}
+stopifnot(all(paste0("mean_", .DOM.MODES, "_pe") %in% names(bm)), !any(paste0(rep(c("disp", "bsize", "kbal"), each = 5), "_", .DOM.MODES, "_pe") %in% names(bm)),
+          !any(grepl("^(rdisp|rtheta|rbsize|rkbal)_.*_pe$", names(bm))), isTRUE(all.equal(bm[names(bo)[names(bo) %in% names(bm) & !grepl("^w", names(bo))]],
+                                                                                              bo[names(bo)[names(bo) %in% names(bm) & !grepl("^w", names(bo))]], check.attributes = FALSE)))
+## the cmt replicates and their signs: the product form agrees with the sign of every finite replicate value
+gv_t <- fit_group_values(FITS[.CONTRAST.GROUPS], "g1"); ac <- .all_contrasts(gv_t$mu, gv_t$disp); cs <- .cmt_signs(gv_t$mu, gv_t$disp)
+stopifnot(all(cs == sign(ac[paste0(.CLASS.QUANTITIES, "_cis")] - ac[paste0(.CLASS.QUANTITIES, "_trans")])))
+## the equivalence p-value of a contrast is the one equiv_boot_p() gives on its replicates (disp_total of g1, refitted as above)
+stopifnot(abs(bm$disp_total_pe[1] - equiv_boot_p(bt, MG[["disp"]])) < 1e-12)
+## with the shift, the hybrid contrasts of the shifted quantities get equivalence p-values after the shift, and not before it
+bma <- boot_contrasts_one("g1", E, FITS, M, draws, ET, gates = GATES, shift = SHM, margin = MG)
+stopifnot(all(paste0("a", rep(c("disp", "bsize", "kbal"), each = 5), "_", .DOM.MODES, "_pe") %in% names(bma)),
+          !any(paste0(rep(c("disp", "bsize", "kbal"), each = 5), "_", .DOM.MODES, "_pe") %in% names(bma)),
+          abs(bma$disp_cmt_est - bm$disp_cmt_est[1]) < 1e-12)
+## staging reads n0 back from the equivalence p-values as (1 + n0) / (1 + B), and from the sign-test p-values as 2 (1 + n0) / (1 + B)
+st <- data.frame(gene = c("a", "b", "c"), n_boot_mean = 1000, mean_total_p = c(1, 1, 2 * 41 / 1001), mean_total_pe = c(30 / 1001, 1, 1))
+stopifnot(identical(stage_genes(st, "mean", 29), character(0)), identical(stage_genes(st, "mean", 40), c("a")), identical(stage_genes(st, "mean", 41), c("a", "c")))
+
+## ---- two-test classes with equivalence splits ----
+## the class levels of R/setup.R (only those assignments are evaluated, so the check needs no project setup)
+for (e in parse("R/setup.R")) if (is.call(e) && identical(e[[1]], as.name("<-")) && is.name(e[[2]]) && grepl("^(REG|DOM|TDOM)(\\.FINE)?\\.CLASS$", as.character(e[[2]]))) eval(e)
+## one gene per outcome. Primary q-values (qx, qy) set the branch; each split test is adjusted by BH within its branch (two genes per branch here, so a
+## p-value of 0.001 stays below 0.05 after adjustment and 0.5 stays above it).
+lo <- 0.001; hi <- 0.5
+tt <- data.frame(
+  qx  = c(hi, hi, lo, lo, hi, hi, lo, lo, lo, lo, lo, lo, lo, lo, NA),
+  qy  = c(hi, hi, hi, hi, lo, lo, lo, lo, lo, lo, lo, lo, lo, lo, hi),
+  ex  = c(0, 0, 1, 1, 0, 0, 1, 1, 1, -1, 1, 1, 1, 1, 1),
+  ey  = c(0, 0, 0, 0, 1, 1, 0.5, 0.5, 2, -0.5, -0.5, -2, -1, 1, 0),
+  pex = c(lo, lo, hi, hi, lo, hi, hi, hi, hi, hi, hi, hi, hi, hi, hi),
+  pey = c(lo, hi, lo, hi, hi, hi, hi, hi, hi, hi, hi, hi, hi, hi, hi),
+  ps  = c(hi, hi, hi, hi, hi, hi, hi, lo, lo, lo, hi, hi, hi, hi, hi),
+  pes = c(hi, hi, hi, hi, hi, hi, lo, hi, hi, hi, hi, hi, hi, lo, hi),
+  es  = c(0, 0, 0, 0, 0, 0, 0, 0.5, -1, -0.5, 0, 0, 0, 0, 0),
+  po  = c(hi, hi, hi, hi, hi, hi, hi, hi, hi, hi, hi, lo, hi, hi, hi),
+  peo = c(hi, hi, hi, hi, hi, hi, hi, hi, hi, hi, lo, hi, hi, hi, hi),
+  eo  = c(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.5, -1, 0, 0, 0))
+## rows 1-2 neither (equivalent / not), 3-4 X only, 5-6 Y only, 7-10 same sign (equal, toward X, toward Y, toward X with negative signs), 11-13 opposite (equal,
+## toward Y, unresolved), 14 same sign equivalent and different at once (equivalent), 15 untested
+r <- with(tt, classify_two_test(qx, qy, ex, ey, pex, pey, ps, pes, es, po, peo, eo, .TWO.TEST.LABELS$regulation))
+stopifnot(identical(r$class, c("Conserved", "Inconclusive", "Cis", "Cis, trans unresolved", "Trans", "Trans, cis unresolved", "Cis + trans, equal",
+                               "Cis + trans, mostly cis", "Cis + trans, mostly trans", "Cis + trans, mostly cis", "Compensatory", "Cis x trans",
+                               "Opposing, unresolved", "Cis + trans, equal", NA)),
+          identical(r$group, c("Conserved", "Inconclusive", "Cis", "Cis", "Trans", "Trans", rep("Cis + Trans", 4), rep("Opposing", 3), "Cis + Trans", NA)),
+          all(r$group %in% c(REG.CLASS, NA)), all(r$class %in% c(REG.FINE.CLASS, NA)))
+ri <- with(tt, classify_two_test(qx, qy, ex, ey, pex, pey, ps, pes, es, po, peo, eo, .TWO.TEST.LABELS$inheritance))
+stopifnot(identical(ri$class, c("Conserved", "Inconclusive", "Sc dominant", "Toward Sc, unresolved", "Se dominant", "Toward Se, unresolved",
+                                "Overdominant, parents alike", "Overdominant, parents differ", "Overdominant, parents differ", "Underdominant, parents differ",
+                                "Additive", "Partial toward Se", "Intermediate, unresolved", "Overdominant, parents alike", NA)),
+          identical(ri$group, c("Conserved", "Inconclusive", "Sc.Dominant", "Sc.Dominant", "Se.Dominant", "Se.Dominant", rep("Overdominant", 3), "Underdominant",
+                                rep("Intermediate", 3), "Overdominant", NA)),
+          all(ri$group %in% c(DOM.CLASS, NA)), all(ri$class %in% c(DOM.FINE.CLASS, NA)))
+rt <- with(tt, classify_two_test(qx, qy, ex, ey, pex, pey, ps, pes, es, po, peo, eo, .TWO.TEST.LABELS$trans_inh))
+stopifnot(all(rt$class %in% c(TDOM.FINE.CLASS, NA)), rt$class[8] == "Overdominant, trans differs")
+## BH within a branch: three neither-branch genes with equivalence p 0.02, 0.03, 0.04 for X and 0.001 for Y are all equivalent after adjustment (q = 0.04);
+## with 0.02, 0.03, 0.06 the third is not
+nb <- function(p3) classify_two_test(rep(0.5, 3), rep(0.5, 3), rep(0, 3), rep(0, 3), c(0.02, 0.03, p3), rep(0.001, 3), rep(1, 3), rep(1, 3), rep(0, 3),
+                                     rep(1, 3), rep(1, 3), rep(0, 3), .TWO.TEST.LABELS$regulation)$class
+stopifnot(identical(nb(0.04), rep("Conserved", 3)), identical(nb(0.06), c("Conserved", "Conserved", "Inconclusive")))
+## two_test_class() reads the columns of a scheme: inheritance on the shifted hybrid contrasts, with k = 2 Delta_dom / total
+bc2 <- boot_contrasts_one("g1", E, FITS, M, draws, ET, gates = GATES, shift = SHM, margin = MG); bc2 <- rbind(bc2, transform(bc2, gene = "g2"))
+pr2 <- data.frame(gene = bc2$gene, bc2[grep("_p$", names(bc2))], check.names = FALSE); names(pr2) <- sub("_p$", "_q", names(pr2))
+tc <- two_test_class(bc2, pr2, "disp", "inheritance")
+stopifnot(nrow(tc) == 2, all(tc$group %in% c(DOM.CLASS, NA)), isTRUE(all.equal(tc$k, 2 * bc2$adisp_mid_est / bc2$disp_total_est)),
+          inherits(try(two_test_class(bc2[!grepl("_pe$", names(bc2))], pr2, "disp", "inheritance"), silent = TRUE), "try-error"))
+
 ## percentile intervals: an undefined replicate counts as -Inf for the lower percentile and +Inf for the upper
 bs <- .boot_summary(c(NaN, NaN, 1:38)); bs2 <- .boot_summary(c(rep(NaN, 2), 1:118))
 stopifnot(bs[["lo"]] == -Inf, bs[["hi"]] == Inf, bs[["se"]] == Inf, bs2[["lo"]] == 1, bs2[["hi"]] == 117)
@@ -151,7 +231,7 @@ rc <- .ratio_cdf(1, 2, c(1, 2, -1, 0, 3, NaN), c(2, 1, 1, 1, 0, 1))      # k = 1
 stopifnot(rc[["est"]] == 1, rc[["n"]] == 6, rc[["n_undef"]] == 2, rc[["F1"]] == 5 / 6, rc[["G1"]] == 2 / 6, rc[["F0"]] == 4 / 6, rc[["G0"]] == 1 / 6,
           rc[["Fm1"]] == 3 / 6, rc[["Gm1"]] == 1 / 6, is.na(.ratio_cdf(1, 0, 1:5, 1:5)[["est"]]))
 
-## ---- inheritance classes ----
+## ---- inheritance classes of co-expression pairs (k interval) ----
 ## a family of 100 genes with 20 selected by both tests sets the interval level 1 - 0.05 * 20 / 100, so a = 0.01, a / 2 = 0.005
 cdf <- function(Fm1, F0, F1) data.frame(Fm1 = Fm1, F0 = F0, F1 = F1, Gm1 = Fm1, G0 = F0, G1 = F1)
 n <- 100; qr <- rep(0.5, n); qd <- rep(0.5, n); ed <- rep(1, n); kc <- cdf(rep(0.5, n), rep(0.5, n), rep(0.5, n))

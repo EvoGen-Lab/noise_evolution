@@ -129,13 +129,9 @@ for (g in grp) stopifnot(ba[[paste0("fs_", g, "_fit")]] + ba[[paste0("fs_", g, "
 bm <- boot_contrasts_one("g1", E, FITS, M, pl, ET, shift = SH, family = "mean"); bd <- boot_contrasts_one("g1", E, FITS, M, pl, ET, shift = SH, family = "disp")
 stopifnot(all(grepl("^mean_|^gene$|^n_boot$", names(bm))), isTRUE(all.equal(unlist(bm[-1]), unlist(ba[names(bm)][-1]))),
           isTRUE(all.equal(unlist(bd[-1]), unlist(ba[names(bd)][-1]))), !any(grepl("^mean_|^w|^cor_", names(bd))), all(boot_family_cols(names(ba), "disp") %in% names(bd)))
-## the k interval at a coverage level: with a = 0.05 it is the 95% interval
-bk <- boot_contrasts_one("g1", E, FITS, M, pl, ET, shift = SH, family = "disp", k_level = c(k_disp = 0.05, kt_disp = 0.2))
-stopifnot(all(grepl("^kt?_|^gene$|^n_boot$", names(bk))), identical(bk$k_disp_flo, bk$k_disp_lo), identical(bk$k_disp_fhi, bk$k_disp_hi),
-          is.na(bk$kt_disp_flo) || bk$kt_disp_flo >= bk$kt_disp_lo, !("k_mean_flo" %in% names(bk)))
-## the dominance degree's interval rule at a level: an undefined replicate is -Inf below and +Inf above
-rc <- .ratio_cdf(1, 2, c(1:38, NaN, NaN), rep(2, 40), a = 0.2); rc2 <- .ratio_cdf(1, 2, c(1:38, NaN, NaN), rep(2, 40), a = 0.05)
-stopifnot(rc[["flo"]] == 2, rc[["fhi"]] == 36, rc2[["flo"]] == -Inf, rc2[["fhi"]] == Inf)
+## the dominance degree's interval: an undefined replicate is -Inf below and +Inf above
+rc <- .ratio_cdf(1, 2, c(1:38, NaN, NaN), rep(2, 40))
+stopifnot(rc[["lo"]] == -Inf, rc[["hi"]] == Inf, rc[["n_undef"]] == 2)
 
 ## ---- stage_genes() and merge_boot_stage() ----
 bc <- data.frame(gene = c("a", "b", "c"), n_boot_mean = 1000, n_boot_disp = c(1000, 1000, 10000), mean_total_est = 1, mean_total_se = 0.1, mean_total_lo = 0, mean_total_hi = 2,

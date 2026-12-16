@@ -42,18 +42,27 @@ for (d in c(INPUT.DIR, OUTPUT.DIR, CHECKPOINT.DIR, CONSOLE.DIR, TABLE.DIR,
   dir.create(d, recursive = TRUE, showWarnings = FALSE)
 }
 
-# Classes
-REG.CLASS <- c("Conserved", "Cis", "Trans", "Cis + Trans", "Compensatory")
-DOM.CLASS <- c("Conserved", "Additive", "Sc.Dominant", "Sc.Partial", "Se.Dominant", "Se.Partial", "Overdominant", "Underdominant")   # Methods: Dominance
+# Classes (Methods: Classification; classify_two_test() in R/functions.R). The groups come from the two primary tests, with genes that differ in neither split
+# into Conserved (both equivalent to zero) and Inconclusive; the classes add every equivalence split. DOM.CLASS serves inheritance and trans inheritance.
+REG.CLASS <- c("Conserved", "Inconclusive", "Cis", "Trans", "Cis + Trans", "Opposing")
+DOM.CLASS <- c("Conserved", "Inconclusive", "Sc.Dominant", "Se.Dominant", "Intermediate", "Overdominant", "Underdominant")
+REG.FINE.CLASS <- c("Conserved", "Inconclusive", "Cis", "Cis, trans unresolved", "Trans", "Trans, cis unresolved", "Cis + trans, equal", "Cis + trans, mostly cis",
+                    "Cis + trans, mostly trans", "Cis + trans, unresolved", "Compensatory", "Cis x trans", "Opposing, unresolved")
+DOM.FINE.CLASS <- c("Conserved", "Inconclusive", "Sc dominant", "Toward Sc, unresolved", "Se dominant", "Toward Se, unresolved", "Additive", "Partial toward Sc",
+                    "Partial toward Se", "Intermediate, unresolved", paste0(rep(c("Overdominant", "Underdominant"), each = 3), ", ", c("parents alike", "parents differ", "parents unresolved")))
+TDOM.FINE.CLASS <- sub("parents (alike|unresolved)", "trans \\1", sub("parents differ", "trans differs", DOM.FINE.CLASS))
+# Co-expression pairs keep the k-interval inheritance scheme (classify_dom()), with its own classes.
+COEXPR.DOM.CLASS <- c("Conserved", "Additive", "Sc.Dominant", "Sc.Partial", "Se.Dominant", "Se.Partial", "Overdominant", "Underdominant")
 
 ## Color palettes
 # Species anchors
 SPECIES.COLOR <- c(Sc = "#B5533C", Se = "#3E6B7A")
 # Regulatory classes
-COLOR.LIST.1 <- c("#D4D4CF","#2B2F42","#640B14","#E0A526","#5F8F5A"); names(COLOR.LIST.1) <- REG.CLASS
-# Dominance classes
-# Partially dominant genes take the colour of the dominant class toward the same parent.
-COLOR.LIST.2 <- c("#D4D4CF", "#8C8C86", SPECIES.COLOR[["Sc"]], SPECIES.COLOR[["Sc"]], SPECIES.COLOR[["Se"]], SPECIES.COLOR[["Se"]], "#7A2E4E", "#D9A7BF"); names(COLOR.LIST.2) <- DOM.CLASS
+COLOR.LIST.1 <- c("#D4D4CF","#ECECE7","#2B2F42","#640B14","#E0A526","#5F8F5A"); names(COLOR.LIST.1) <- REG.CLASS
+# Inheritance groups
+COLOR.LIST.2 <- c("#D4D4CF", "#ECECE7", SPECIES.COLOR[["Sc"]], SPECIES.COLOR[["Se"]], "#8C8C86", "#7A2E4E", "#D9A7BF"); names(COLOR.LIST.2) <- DOM.CLASS
+# Co-expression inheritance classes: partially dominant pairs take the colour of the dominant class toward the same parent.
+COLOR.LIST.COEXPR.DOM <- c("#D4D4CF", "#8C8C86", SPECIES.COLOR[["Sc"]], SPECIES.COLOR[["Sc"]], SPECIES.COLOR[["Se"]], SPECIES.COLOR[["Se"]], "#7A2E4E", "#D9A7BF"); names(COLOR.LIST.COEXPR.DOM) <- COEXPR.DOM.CLASS
 # Diverging heatmap ramp (warm = enriched, cool = depleted
 COLOR.LIST.3 <- colorRampPalette(c("#70453F","#A2623A","#C8893A","#DDB264","#F7F7F7","#D6ABD6","#BB82C3","#9D57AA","#6F3C79"))(11)
 # Warm ramp with monotone lightness

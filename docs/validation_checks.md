@@ -267,6 +267,23 @@ each allele dispersion carries the per-cell split bias (Methods: Library split c
 per-genome mean from summed rescaled counts) are retired. B3 is now the closed loop of the split correction and F2 the large-N limits of ploidy_components() under
 binomial splits. Every other check uses the allele offsets and the per-cell eta, subset with its cells. No numbers below were recomputed with the new correction.
 
+## Two-test classification with equivalence splits (Dec 16)
+
+Replaces the classification by direction (Section 2.4, `gene_dir.R`, `gene_dir.sub`, the quick look and `dir_class_check.R` are removed) and the k-interval classes of genes (gene_boot stage 5, `K.LEVEL`, `K.SELECT`, `DOM.UNCLASSED`). Decisions taken with the user: the two-test scheme with equivalence tests that split its classes; a fixed margin per quantity (phi, alpha and beta log2(1.15), kappa twice that); the mean margin scaled by the ratio of median SEs so mean and noise are tested alike; BH within each branch; k and the share of cis as descriptors; the shift centres the hybrid contrasts and is reported.
+
+- **Schemes.** Regulation (cis, trans), inheritance (H - Pe, H - Pc, after the shift) and trans inheritance (He - Pe, Hc - Pc, after the shift). Neither differs: Conserved when both are equivalent, Inconclusive otherwise. One differs: its class when the other is equivalent, unresolved otherwise. Both with one sign: split by X - Y (cis - trans, the total, the trans contrast). Both opposite: split by X + Y (the total, Delta_dom). An equivalent split wins over a different one.
+- **New bootstrap columns.** `<q>_cmt_*` (cis minus trans, sign from the product form over its six groups) and `_pe` (equivalence p-value, `equiv_boot_p()`) for total, cis, trans, cmt and the shifted hybrid contrasts of mean, disp, bsize and kbal. Staging continues a family while any sign or equivalence test has n0 below `STAGE.N0`.
+- **Margins.** `CLASS.MARGIN` comes from the pilot (Section 2.1) before any bootstrap job. The mean margin is delta_phi times median SE(parental log2 mu) / median SE(parental log2 phi), the dispersion median over `PILOT.RESOLVED`. This reading of "use the median so that mean and noise are tested analogously" is an interpretation to confirm.
+
+Checks (local, synthetic designs): `analysis/contrast_functions_check.R` passes, with new checks of `equiv_boot_p()` (bounds, infinite and undefined replicates), cmt = cis - trans in estimate and replicates, the product-form sign of cmt against finite values, which contrasts get `_pe` with and without the shift, the staging rule on `_pe`, every branch and split of all three schemes, BH within a branch, and `two_test_class()` columns and k. `analysis/boot_stage_check.R` and `analysis/state_cond_check.R` pass. No numbers on the data: every gene_boot stage must rerun.
+
+Open points:
+
+1. **Staging cost.** A gene clearly equivalent to zero has a small n0 in its equivalence test and continues to 10,000 and 100,000 replicates, as a clearly significant gene does. Most conserved genes with tight intervals will therefore reach stage 4. The number of genes per stage (`BOOT.STAGE.COUNTS`) should be read after stage 3 before stage 4 is submitted.
+2. **Co-expression pairs** keep `classify_reg()` (opposite signs now labelled Opposing) and the k-interval scheme `classify_dom()` with its own classes (`COEXPR.DOM.CLASS`), since pair contrasts carry no equivalence tests.
+3. **Figures** use the groups of the primary tests (`REG.VEC`, `DOM.VEC`); the full classes are in `gene_classes.csv`, `class_counts.csv` and `figures/extended/S_class_splits.pdf`.
+4. **Methods text** describes the k-interval classes and the loess shift; both need updating.
+
 ## The shared shift is a robust line on calibrators (MID6, Dec 15)
 
 MID6 (`analysis/checks/dom_shift_fit_ckpt1.R`) fitted candidate curves for the shift to the genes themselves, from the Section 1 checkpoint (3,958 genes with phi > 0 in every group), with decile residuals and split-half cross-validation (20 splits).
@@ -277,7 +294,10 @@ MID6 (`analysis/checks/dom_shift_fit_ckpt1.R`) fitted candidate curves for the s
 
 Decision: the shift Xi is a straight line fitted by bisquare robust regression on the calibrators (`dom_shift_curve()`; it was a robust loess, span 0.3). On the tau-0.5 calibrators the robust fit was 1.83 - 0.23 log2 mu_H. The pipeline chooses calibrators by non-significant stage-1 tests, so its line will differ somewhat. The Methods text ("loess with a span of 0.3") needs updating to the line.
 
-## Classification by direction (Nov 24)
+## Classification by direction (Nov 24; retired Dec 16)
+
+Removed on Dec 16 in favour of the two-test classification with equivalence splits (above). Kept as a record.
+
 
 Implements the spec "Classification by direction: specification and Claude Code handoff" (claude.ai artifact Y9Vn84qUaxXJVf8ZebEJEr, revision 15) in Section 2.4 (`gene_dir.R`, `gene_dir.sub`) and in the quick look (`analysis/quicklook_angles.R`), with one shared gate and class rule (`dir_classify_table()`). Decisions taken with the user on Nov 24: both in one pass; margins of mu, beta and kappa scaled by the SE ratio to delta_phi = log2(1.15); staging continues while any margin test is unsettled; theta intervals at 1 - 2 alpha_FCR.
 

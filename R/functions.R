@@ -36,7 +36,7 @@
 ###     make_draw_plan() / plan_draw() / make_draws() - The bootstrap draws: parents resampled whole, the undivided hybrid cells resampled once, each copy keeping its memberships in the mean, dispersion, kinetic balance and burst size partitions; draw b of a plan seeded from the plan's seed and b.
 ###     .prod_sign() / .all_signs() - The side of zero of each replicate's contrasts from products of the fitted values, defined at a zero fit.
 ###     stage_genes() / merge_boot_stage() / load_stage_blocks() - The staged bootstrap: the genes a family continues, the merge of a later stage's columns, the block outputs.
-###     sign_boot_p() / .ratio_cdf() - The bootstrap sign test: p = min(1, 2 (1 + n0) / (1 + B)); the degree of dominance k with its bootstrap distribution at -1, 0 and 1.
+###     sign_boot_p() / equiv_boot_p() / .ratio_cdf() - The bootstrap sign test, p = min(1, 2 (1 + n0) / (1 + B)); the equivalence test against a margin, p = min(1, (1 + n0) / (1 + B)); the degree of dominance k with its bootstrap distribution at -1, 0 and 1.
 ###     .mode_contrasts() - Every contrast (mean, log2 disp with zero mapped to -Inf, raw disp) of every mode from per-group fits: the one definition for the observed fits and each bootstrap draw.
 ###     .boot_summary() / apply_gate() - Percentile interval and interquantile-range SE of bootstrap draws (infinite draws kept); sets the contrasts the observed fits do not define to NA (.QUANTITY.GATE).
 ###     .contrast_raw() - The raw (difference) contrast of phi for one mode, defined when phi = 0.
@@ -69,11 +69,11 @@
 ###     gene_seed_compare() - Two-seed adequacy check for the per-gene bootstrap: compares SE between two independent seeds.
 ###     coexpr_rank_check() - Rank-k eigendecomposition of a divergence matrix, eigenpairs sorted once by |eigenvalue|, with reconstruction R^2 against the observed values.
 ###   8. REGULATORY AND DOMINANCE CLASSIFICATION  (offset level)
-###     classify_reg() - Five-way regulatory classification (Conserved/Cis/Trans/Cis+Trans/Compensatory) from cis and trans p-values.
-###     classify_dom() - Inheritance classification from the reference (total or trans) and Delta_dom q-values and the k interval at the false coverage-statement level.
-###     clean_reg() - Maps the "Cis x Trans" label to "Compensatory" and sets "Ambiguous" to NA in a class vector.
-###     reg_class_vec() - Vector form of classify_reg(), aligned to BURST.CONTRASTS's rows, for a given quantity.
-###     dom_col() / dom_class_vec() - The column of a quantity after the shared shift; vector form of classify_dom(), aligned to BURST.CONTRASTS's rows, for a quantity and reference.
+###     classify_reg() / classify_dom() - The classes of co-expression pairs: two-test regulatory classes from cis and trans q-values; inheritance from the reference and dom q-values and the k interval.
+###     clean_reg() - Sets "Ambiguous" to NA in a class vector.
+###     dom_col() - The column of a quantity after the shared shift.
+###     classify_two_test() / two_test_class() - Genes: the two-test classes with equivalence splits (regulation, inheritance, trans inheritance), BH within each branch.
+###     reg_class_vec() / dom_class_vec() - The coarse regulatory and inheritance groups of two_test_class(), aligned to BURST.CONTRASTS's rows, for a quantity.
 ###     class_stats() - Applies a per-class summary (class_mean_var, class_anova) to every regulatory and dominance class vector, named REG.MEAN ... DOM.KBAL.
 ###     split_eta() / nb_cell_info() - The split variances of the hybrid cells (eta_Hc, eta_He, eta_x); the per-cell information about phi that the split bias divides by.
 ###     ploidy_components() - Per gene: extrinsic and intrinsic variances (ratio-of-sums rates, split corrected), the intrinsic share and the log2 and raw ploidy shifts Lambda (Methods Appendix D).
@@ -716,7 +716,11 @@ make_draws <- function(ncells, B, seed = 1, splits) {
   par_sc = list(g = c("HYT.SC", "HYT.SE", "MIX.SC"), w = c(0.5, 0.5, -1)),
   par_se = list(g = c("HYT.SC", "HYT.SE", "MIX.SE"), w = c(0.5, 0.5, -1)),
   inh_c  = list(g = c("HYT.SC", "MIX.SC"), w = c(1, -1)),
-  inh_e  = list(g = c("HYT.SE", "MIX.SE"), w = c(1, -1)))
+  inh_e  = list(g = c("HYT.SE", "MIX.SE"), w = c(1, -1)),
+  cmt    = list(g = c("HYC.SC", "HYC.SE", "MIX.SC", "MIX.SE", "HYT.SC", "HYT.SE"), w = c(1, -1, -1, 1, 1, -1)))
+## cmt (cis minus trans) is the split contrast of the regulatory classification (classify_two_test()): genes with cis and trans of one sign are divided by
+## whether cis and trans are equal, which compares cis (cis cells) with trans (parents and trans cells). It is not a reported mode (.OUT_MODES); its sign in a
+## replicate comes from the product form over its six groups (.cmt_signs()).
 .MODES <- c(list(total = c("MIX.SC", "MIX.SE")), unlist(lapply(c("", ".N", ".K", ".Z"), function(sfx) {
   setNames(lapply(.MODE.TEMPLATE, function(m) ifelse(grepl("^HY", m$g), paste0(m$g, sfx), m$g)),
            paste0(names(.MODE.TEMPLATE), c("", "_n", "_k", "_z")[match(sfx, c("", ".N", ".K", ".Z"))]))
@@ -1240,7 +1244,7 @@ plot_coexpr_scatter <- function(CT, type = c("cis_trans", "dominance"), main = N
     cis_trans = list(x = "cis_est", y = "trans_est", levels = REG.CLASS, cols = COLOR.LIST.1,
                      xlab = "cis: hybrid Sc-Se change in correlation", ylab = "trans: parents - hybrid (change in correlation)",
                      main = "co-expression: cis vs trans"),
-    dominance = list(x = "total_est", y = "dom_est", levels = DOM.CLASS, cols = COLOR.LIST.2,
+    dominance = list(x = "total_est", y = "dom_est", levels = COEXPR.DOM.CLASS, cols = COLOR.LIST.COEXPR.DOM,
                      xlab = "total: Sc - Se parent (correlation change)", ylab = "dominance: hybrid - midparent, after the shared shift",
                      main = "co-expression: inheritance"))
   x <- CT[[spec$x]]; y <- CT[[spec$y]]; cls <- CT$class
@@ -1321,12 +1325,10 @@ coexpr_rank_check <- function(total_mat, k = 1) {
 ## return class as a plain character vector, so clean_reg() can relabel freely; the
 ## call site applies ordering with factor(x, levels = REG.CLASS / DOM.CLASS).
 
-## --- regulatory cis/trans, two-test scheme ----------------------------
-## Significance comes from the cis and trans permutation p-values only (the parental
-## total test is not used). Cis-only and trans-only genes get Cis and Trans; genes
-## significant in both get Cis + Trans when the effects share a sign and Compensatory
-## when they oppose, because the two-test scheme cannot separate compensatory from
-## cis-by-trans. REG.CLASS is defined in the main script.
+## --- regulatory cis/trans of co-expression pairs, two-test scheme ----------------------------
+## Significance comes from the cis and trans q-values only (the parental total test is not used). Cis-only and trans-only pairs get Cis and Trans; pairs
+## significant in both get Cis + Trans when the effects share a sign and Opposing when they oppose. Pairs significant in neither are Conserved: the pair
+## contrasts carry no equivalence tests, so they are not split into Conserved and Inconclusive as genes are (classify_two_test()). REG.CLASS is in R/setup.R.
 
 classify_reg <- function(p_cis, p_trans, est_cis, est_trans, sig = 0.05, colors = COLOR.LIST.1) {
   n   <- length(p_cis)
@@ -1338,7 +1340,7 @@ classify_reg <- function(p_cis, p_trans, est_cis, est_trans, sig = 0.05, colors 
   cls[ cs & !ts]            <- "Cis"
   cls[!cs &  ts]            <- "Trans"
   cls[ cs &  ts & sgn >= 0] <- "Cis + Trans"
-  cls[ cs &  ts & sgn <  0] <- "Compensatory"
+  cls[ cs &  ts & sgn <  0] <- "Opposing"
   ## A significant p-value with an NA point estimate leaves the sign undefined, so
   ## the gene matches none of the five rules and is labelled Ambiguous.
   cls[cls == ""] <- "Ambiguous"
@@ -1397,39 +1399,119 @@ classify_dom <- function(q_ref, q_dom, est_dom, kcdf, sig = 0.05) {
 }
 
 ## --- label cleaner for the relationship panels ------------------------
-## clean_reg: maps the label "Cis x Trans" to "Compensatory" and sets "Ambiguous" to NA,
-## so overlap statistics and tables see only the five REG.CLASS levels.
+## clean_reg: sets "Ambiguous" to NA, so overlap statistics and tables see only the REG.CLASS levels.
 clean_reg <- function(v) {
-  v[v == "Cis x Trans"] <- "Compensatory"
   v[v == "Ambiguous"]   <- NA
   v
-}
-
-## ---- per-gene class vectors aligned to BURST.CONTRASTS rows -------------------------
-## reg_class_vec: classify_reg() for one quantity; q-values come from PR (matched by gene),
-## estimates from BURST.CONTRASTS, and the returned class vector follows BURST.CONTRASTS row order.
-reg_class_vec <- function(BURST.CONTRASTS, PR, quantity = c("mean", "disp", "bsize", "kbal"), sig = 0.05) {
-  quantity <- match.arg(quantity)
-  i <- match(BURST.CONTRASTS$gene, PR$gene)
-  classify_reg(PR[[paste0(quantity, "_cis_q")]][i], PR[[paste0(quantity, "_trans_q")]][i], BURST.CONTRASTS[[paste0(quantity, "_cis_est")]], BURST.CONTRASTS[[paste0(quantity, "_trans_est")]], sig = sig)$class
 }
 
 ## dom_col: the BURST.CONTRASTS column stem of quantity q in mode md after the shared shift: a<q>_<md> where the shift moves the contrast
 ## (.SHIFT.QUANTITIES), <q>_<md> otherwise.
 dom_col <- function(q, md) if (md %in% .SHIFT.QUANTITIES[[q]]) paste0("a", q, "_", md) else paste0(q, "_", md)
 
-## dom_class_vec: classify_dom() for one quantity, aligned to BURST.CONTRASTS rows. ref "total" classifies inheritance (k, columns k_<q>_*), ref "trans" trans
-## dominance (k_trans, columns kt_<q>_*); the dominance contrast is the mid contrast after the shared shift (dom_col()), q-values from PR. The k columns come from
-## the second stage of gene_boot.R; a missing column stops with a message.
-dom_class_vec <- function(BURST.CONTRASTS, PR, quantity = names(.NB.QUANTITIES), ref = c("total", "trans"), sig = 0.05) {
-  quantity <- match.arg(quantity); ref <- match.arg(ref)
+### Two-test classification with equivalence splits (Methods: Classification)
+## Every scheme classifies a gene from two primary contrasts, X and Y, each tested for a difference from zero by the sign test with BH over the genome (PR), and
+## splits the outcome with equivalence tests against the margin of the quantity (CLASS.MARGIN, equiv_boot_p()) and, when both primaries differ, with a third
+## contrast. When X and Y share a sign the split contrast is X - Y; when they oppose it is X + Y:
+##   scheme        X                  Y                  X - Y                 X + Y
+##   regulation    cis                trans              cis - trans (cmt)     total (cis + trans)
+##   inheritance   H - Pe (par_se)    H - Pc (par_sc)    total (Pc - Pe)       2 Delta_dom (mid)
+##   trans_inh     He - Pe (inh_e)    Hc - Pc (inh_c)    trans                 2 Delta_dom (mid)
+## The contrasts of the hybrid with the parents are those after the shared shift (dom_col()), which cancels in X - Y. The margin applies to each contrast as it is
+## written: Delta_dom, not 2 Delta_dom. Outcomes:
+##   neither differs     Conserved when X and Y are both equivalent to zero, Inconclusive otherwise
+##   X only              the X class when Y is equivalent to zero, the X class unresolved otherwise (Y may still differ by more than the margin)
+##   Y only              the mirror
+##   both, one sign      split by X - Y: equivalent, different (toward X when X - Y has the sign of X), or unresolved
+##   both, opposite      split by X + Y: equivalent, different (toward X when X + Y has the sign of X), or unresolved
+## A split contrast that is both equivalent and different has a real difference inside the margin and is read as equivalent. Each split test is adjusted by BH
+## over the genes of its branch (the branch is fixed by the primary tests), so the false discovery rate of the splits holds within every branch. A gene whose
+## X or Y has no q-value is not classified (NA); one whose X and Y both differ but whose signs are undefined is Ambiguous.
+
+## .TWO.TEST.LABELS: the class of every outcome (<branch>_<split>: eq equivalent, u unresolved, x and y toward X and Y) and the coarse group of each branch
+## (g_*), by scheme. In inheritance, "%OU" stands for Overdominant (X > 0, the hybrid above both parents) or Underdominant. In inheritance Sc is the Pc
+## parent and Se the Pe parent; in trans inheritance the classes describe the hybrid trans environment (Sc dominant: both alleles behave as in Pc).
+.TWO.TEST.LABELS <- local({
+  inh <- function(same) c(neither_eq = "Conserved", neither_u = "Inconclusive", x_eq = "Sc dominant", x_u = "Toward Sc, unresolved",
+                          y_eq = "Se dominant", y_u = "Toward Se, unresolved", same_eq = paste0("%OU, ", same[1]), same_x = paste0("%OU, ", same[2]),
+                          same_y = paste0("%OU, ", same[2]), same_u = paste0("%OU, ", same[3]), opposite_eq = "Additive", opposite_x = "Partial toward Sc",
+                          opposite_y = "Partial toward Se", opposite_u = "Intermediate, unresolved", g_neither_eq = "Conserved", g_neither_u = "Inconclusive",
+                          g_x = "Sc.Dominant", g_y = "Se.Dominant", g_same = "%OU", g_opposite = "Intermediate")
+  list(regulation = c(neither_eq = "Conserved", neither_u = "Inconclusive", x_eq = "Cis", x_u = "Cis, trans unresolved", y_eq = "Trans",
+                      y_u = "Trans, cis unresolved", same_eq = "Cis + trans, equal", same_x = "Cis + trans, mostly cis", same_y = "Cis + trans, mostly trans",
+                      same_u = "Cis + trans, unresolved", opposite_eq = "Compensatory", opposite_x = "Cis x trans", opposite_y = "Cis x trans",
+                      opposite_u = "Opposing, unresolved", g_neither_eq = "Conserved", g_neither_u = "Inconclusive", g_x = "Cis", g_y = "Trans",
+                      g_same = "Cis + Trans", g_opposite = "Opposing"),
+       inheritance = inh(c("parents alike", "parents differ", "parents unresolved")),
+       trans_inh = inh(c("trans alike", "trans differs", "trans unresolved")))
+})
+
+## classify_two_test: the classes of one scheme for every gene from the genome-wide q-values of X and Y (qx, qy), the estimates of X, Y and the two split
+## contrasts (ex, ey, es for X - Y, eo for X + Y), the equivalence p-values of X, Y and the split contrasts (pex, pey, pes, peo) and the sign-test p-values of
+## the split contrasts (ps, po), with labels from .TWO.TEST.LABELS. Returns a data frame with the coarse group (the primary tests, with no difference split into
+## Conserved and Inconclusive), the class (every split), the branch (neither, x, y, same, opposite, ambiguous) and the split (equivalent, unresolved,
+## toward_x, toward_y).
+classify_two_test <- function(qx, qy, ex, ey, pex, pey, ps, pes, es, po, peo, eo, labels, sig = 0.05) {
+  n <- length(qx)
+  stopifnot(all(lengths(list(qy, ex, ey, pex, pey, ps, pes, es, po, peo, eo)) == n), is.character(labels),
+            all(c(outer(c("neither", "x", "y"), c("eq", "u"), paste, sep = "_"), outer(c("same", "opposite"), c("eq", "x", "y", "u"), paste, sep = "_"),
+                  "g_neither_eq", "g_neither_u", "g_x", "g_y", "g_same", "g_opposite") %in% names(labels)))
+  bh_in <- function(p, sel) { q <- rep(NA_real_, n); k <- sel & !is.na(p); q[k] <- p.adjust(p[k], "BH"); !is.na(q) & q < sig }
+  tested <- !is.na(qx) & !is.na(qy)
+  sx <- tested & qx < sig; sy <- tested & qy < sig; sg <- sign(ex * ey)
+  br <- rep(NA_character_, n)
+  br[tested & !sx & !sy] <- "neither"; br[sx & !sy] <- "x"; br[!sx & sy] <- "y"
+  br[sx & sy] <- ifelse(sg[sx & sy] %in% 1, "same", ifelse(sg[sx & sy] %in% -1, "opposite", "ambiguous"))
+  split <- rep(NA_character_, n)
+  b <- br %in% "neither"; split[b] <- ifelse((bh_in(pex, b) & bh_in(pey, b))[b], "equivalent", "unresolved")
+  b <- br %in% "x"; split[b] <- ifelse(bh_in(pey, b)[b], "equivalent", "unresolved")
+  b <- br %in% "y"; split[b] <- ifelse(bh_in(pex, b)[b], "equivalent", "unresolved")
+  for (s in list(list(b = "same", p = ps, pe = pes, e = es), list(b = "opposite", p = po, pe = peo, e = eo))) {
+    b <- br %in% s$b; eq <- bh_in(s$pe, b); df <- bh_in(s$p, b); tw <- sign(s$e) * sign(ex)
+    split[b] <- ifelse(eq[b], "equivalent", ifelse(df[b] & tw[b] %in% 1, "toward_x", ifelse(df[b] & tw[b] %in% -1, "toward_y", "unresolved")))
+  }
+  key <- ifelse(br %in% c("neither", "x", "y", "same", "opposite"), paste0(br, "_", c(equivalent = "eq", unresolved = "u", toward_x = "x", toward_y = "y")[split]), NA)
+  ou <- ifelse(ex > 0, "Overdominant", "Underdominant")
+  cls <- unname(labels[key]); grp <- unname(labels[ifelse(br %in% "neither", paste0("g_", key), ifelse(is.na(key), NA, paste0("g_", br)))])
+  cls <- ifelse(grepl("%OU", cls, fixed = TRUE), paste0(ou, substring(cls, 4)), cls); grp <- ifelse(grp %in% "%OU", ou, grp)
+  cls[br %in% "ambiguous"] <- "Ambiguous"; grp[br %in% "ambiguous"] <- "Ambiguous"
+  data.frame(group = grp, class = cls, branch = br, split = split, stringsAsFactors = FALSE)
+}
+
+## two_test_class: classify_two_test() for one quantity and scheme, aligned to BURST.CONTRASTS rows: the q-values of X and Y from PR (matched by gene), every
+## other input from BURST.CONTRASTS. Adds the descriptor of the scheme from the estimates, never tested: the share of cis, pct_cis = 100 |cis| / (|cis| + |trans|),
+## for regulation; the degree of dominance k = 2 Delta_dom / total (1 at Pc, -1 at Pe, 0 at the midparent) for inheritance; k_trans = 2 Delta_dom / trans for
+## trans inheritance. A missing column stops with a message naming it.
+two_test_class <- function(BURST.CONTRASTS, PR, quantity = .CLASS.QUANTITIES, scheme = names(.TWO.TEST.LABELS), sig = 0.05) {
+  quantity <- match.arg(quantity); scheme <- match.arg(scheme)
+  cols <- switch(scheme,
+    regulation  = c(x = paste0(quantity, "_cis"), y = paste0(quantity, "_trans"), s = paste0(quantity, "_cmt"), o = paste0(quantity, "_total")),
+    inheritance = c(x = dom_col(quantity, "par_se"), y = dom_col(quantity, "par_sc"), s = paste0(quantity, "_total"), o = dom_col(quantity, "mid")),
+    trans_inh   = c(x = dom_col(quantity, "inh_e"), y = dom_col(quantity, "inh_c"), s = paste0(quantity, "_trans"), o = dom_col(quantity, "mid")))
+  miss <- c(setdiff(paste0(cols[c("x", "y")], "_q"), names(PR)),
+            setdiff(c(paste0(cols, "_est"), paste0(cols, "_pe"), paste0(cols[c("s", "o")], "_p")), names(BURST.CONTRASTS)))
+  if (length(miss)) stop(sprintf("two_test_class(): missing %s. Run gene_boot.R with CLASS.MARGIN (and stage 2 for the shifted contrasts).", paste(miss, collapse = ", ")))
   i <- match(BURST.CONTRASTS$gene, PR$gene)
-  cr <- paste0(dom_col(quantity, ref), "_q"); cd <- paste0(dom_col(quantity, "mid"), "_q")
-  kc <- paste0(if (ref == "total") "k_" else "kt_", quantity, "_", c("Fm1", "F0", "F1", "Gm1", "G0", "G1"))
-  miss <- setdiff(c(cr, cd), names(PR)); miss <- c(miss, setdiff(kc, names(BURST.CONTRASTS)))
-  if (length(miss)) stop(sprintf("dom_class_vec(): missing %s. Run the second stage of gene_boot.R.", paste(miss, collapse = ", ")))
-  kd <- setNames(BURST.CONTRASTS[kc], c("Fm1", "F0", "F1", "Gm1", "G0", "G1"))
-  classify_dom(PR[[cr]][i], PR[[cd]][i], BURST.CONTRASTS[[paste0(dom_col(quantity, "mid"), "_est")]], kd, sig = sig)
+  v <- function(k, s) BURST.CONTRASTS[[paste0(cols[[k]], "_", s)]]
+  r <- classify_two_test(PR[[paste0(cols[["x"]], "_q")]][i], PR[[paste0(cols[["y"]], "_q")]][i], v("x", "est"), v("y", "est"), v("x", "pe"), v("y", "pe"),
+                         v("s", "p"), v("s", "pe"), v("s", "est"), v("o", "p"), v("o", "pe"), v("o", "est"), .TWO.TEST.LABELS[[scheme]], sig)
+  d <- if (scheme == "regulation") 100 * abs(v("x", "est")) / (abs(v("x", "est")) + abs(v("y", "est"))) else 2 * v("o", "est") / v("s", "est")
+  data.frame(gene = BURST.CONTRASTS$gene, quantity = quantity, scheme = scheme, r,
+             setNames(list(d), c(regulation = "pct_cis", inheritance = "k", trans_inh = "k_trans")[[scheme]]), stringsAsFactors = FALSE, check.names = FALSE)
+}
+
+## ---- per-gene class vectors aligned to BURST.CONTRASTS rows -------------------------
+## reg_class_vec: the coarse regulatory group (REG.CLASS) of every gene for one quantity, from two_test_class(scheme = "regulation"): Conserved, Inconclusive,
+## Cis, Trans, Cis + Trans or Opposing, NA where cis or trans has no q-value.
+reg_class_vec <- function(BURST.CONTRASTS, PR, quantity = .CLASS.QUANTITIES, sig = 0.05) {
+  two_test_class(BURST.CONTRASTS, PR, match.arg(quantity), "regulation", sig)$group
+}
+
+## dom_class_vec: the coarse inheritance group (DOM.CLASS) of every gene for one quantity: ref "total" the inheritance scheme (the hybrid against each parent),
+## ref "trans" trans inheritance (each hybrid allele against its parent), from two_test_class().
+dom_class_vec <- function(BURST.CONTRASTS, PR, quantity = .CLASS.QUANTITIES, ref = c("total", "trans"), sig = 0.05) {
+  ref <- match.arg(ref)
+  two_test_class(BURST.CONTRASTS, PR, match.arg(quantity), if (ref == "total") "inheritance" else "trans_inh", sig)$group
 }
 
 ## class_stats: applies fun(values, class vector) to every class vector in classes (a list by kind, e.g.
@@ -2147,7 +2229,7 @@ shared_overlap_rng <- function(pairs, levels_common) {
 ## y = (Delta_H,Pc + Delta_H,Pe) / 2 = Delta_dom, an exact rotation of the two parental contrasts, since every midpoint is taken on the scale of its contrast). In the
 ## AD frame SE bars use cor_par_<quantity> when present (exact for the rotation) and independence otherwise. Points take the colour of their inheritance class
 ## (dom_class_vec(ref = "total")). Returns the class vector invisibly (finite genes only).
-plot_dom_class <- function(BURST.CONTRASTS, PR, quantity = names(.NB.QUANTITIES), frame = c("parent","AD"), sig = 0.05, main = NULL, lim = NULL, bar_col = adjustcolor(COLOR.GREY[["dark"]], 0.25)) {
+plot_dom_class <- function(BURST.CONTRASTS, PR, quantity = .CLASS.QUANTITIES, frame = c("parent","AD"), sig = 0.05, main = NULL, lim = NULL, bar_col = adjustcolor(COLOR.GREY[["dark"]], 0.25)) {
   quantity <- match.arg(quantity); frame <- match.arg(frame)
   dsc <- BURST.CONTRASTS[[paste0(dom_col(quantity, "par_sc"), "_est")]]; ssc <- BURST.CONTRASTS[[paste0(dom_col(quantity, "par_sc"), "_se")]]
   dse <- BURST.CONTRASTS[[paste0(dom_col(quantity, "par_se"), "_est")]]; sse <- BURST.CONTRASTS[[paste0(dom_col(quantity, "par_se"), "_se")]]
@@ -2612,9 +2694,8 @@ score_promoters_nupop <- function(seqs, occ_list, window = TATA.WINDOW) {
   scores
 }
 
-## Regulatory classes with a cis component. Cis, Cis + Trans and Compensatory all require a
-## significant cis permutation p-value by construction (classify_reg()).
-.CIS_CLASSES <- c("Cis", "Cis + Trans", "Compensatory")
+## Regulatory groups with a cis component. Cis, Cis + Trans and Opposing all require a significant cis contrast by construction (classify_two_test()).
+.CIS_CLASSES <- c("Cis", "Cis + Trans", "Opposing")
 
 ## Predicted sign of each tested quantity's cis contrast relative to the promoter shift delta (Se - Sc), the one
 ## prespecified direction the concordance tests use. disp is the primary test: a higher TATA score or a longer
@@ -3792,8 +3873,7 @@ fit_group_values <- function(fits, g) {
 ## either of its tails. The bounds are the 2.5% and 97.5% percentiles (type 1, which does not interpolate across an infinite value) and may be one-sided or
 ## unbounded; the SE is the interquantile range divided by 3.92 (twice the 97.5% normal quantile), infinite when a bound is. With inf = FALSE the draws are
 ## finite but for undefined ones, which take the same tail rule, and the SE is the SD of the finite draws. Returns c(se, lo, hi), NA with fewer than three draws.
-## tail sets the probability in each tail of the interval (0.025 by default, a 95% interval; the degrees of dominance use half the false coverage-statement
-## rate); the SE belongs to the 95% interval and is NA for any other tail.
+## tail sets the probability in each tail of the interval (0.025 by default, a 95% interval); the SE belongs to the 95% interval and is NA for any other tail.
 .boot_summary <- function(x, inf = TRUE, tail = 0.025) {
   stopifnot(is.numeric(tail), length(tail) == 1, tail > 0, tail < 0.5)
   out <- c(se = NA_real_, lo = NA_real_, hi = NA_real_)
@@ -3850,6 +3930,34 @@ sign_boot_p <- function(x, s, ties = c("null", "split")) {
   min(1, 2 * (1 + n0) / (1 + length(x)))
 }
 
+## equiv_boot_p: the p-value of the bootstrap equivalence test of one contrast against the margin delta from its B replicates x: two one-sided tests
+## (Schuirmann 1987, https://doi.org/10.1007/BF01068419), each the sign test moved from zero to a bound. n0 counts the replicates on the null side of the
+## binding bound, at or above delta or at or below -delta, whichever count is larger; an infinite replicate lies beyond the bound of its side and an undefined
+## replicate (NA) counts on the null side of both. p = min(1, (1 + n0) / (1 + B)): the contrast is equivalent to zero when both one-sided tests reject at the
+## level, so no factor 2 enters. Classes use it to split the outcomes of the sign test (classify_two_test()).
+equiv_boot_p <- function(x, delta) {
+  stopifnot(is.numeric(delta), length(delta) == 1, is.finite(delta), delta > 0)
+  if (!length(x)) return(NA_real_)
+  u <- is.na(x)
+  n0 <- max(sum(u | x >= delta), sum(u | x <= -delta))
+  min(1, (1 + n0) / (1 + length(x)))
+}
+
+## .CLASS.QUANTITIES: the log2 quantities that are classified (Section 3) and get equivalence p-values (_pe) against the margin of each (CLASS.MARGIN). .CMT.SOURCE:
+## the source mode of the cis minus trans contrast of each, from the partition of the quantity (cis and trans of disp, bsize and kbal come from their own
+## partitions, .DISP_SOURCE, .BSIZE_SOURCE, .KBAL_SOURCE).
+.CLASS.QUANTITIES <- c("mean", "disp", "bsize", "kbal")
+.CMT.SOURCE <- c(mean = "cmt", disp = "cmt_n", bsize = "cmt_z", kbal = "cmt_k")
+
+## .cmt_signs: the side of zero of the cis minus trans contrast of each classified quantity in one replicate, from the product form over its six groups
+## (.prod_sign(), as .all_signs() does for the reported modes): the mean on mu, the dispersion on phi, the burst size on mu phi and the kinetic balance on
+## mu phi^2 with the sign reversed.
+.cmt_signs <- function(gv_mu, gv_phi) {
+  gx <- function(mode, f) vapply(.MODES[[mode]], function(k) f(gv_mu[[k]], gv_phi[[k]]), numeric(1))
+  c(mean = .prod_sign("cmt", gx("cmt", function(m, p) m)), disp = .prod_sign("cmt_n", gx("cmt_n", function(m, p) p)),
+    bsize = .prod_sign("cmt_z", gx("cmt_z", function(m, p) m * p)), kbal = -.prod_sign("cmt_k", gx("cmt_k", function(m, p) m * p^2)))
+}
+
 ## .NB.QUANTITIES: the tested NB quantities and whether their bootstrap replicates can be infinite (log2 quantities and raw theta and kappa, at a zero mean or
 ## dispersion). .SHIFT.QUANTITIES: the quantities the shared shift moves (every dispersion-family quantity; the mean carries no shift), and the modes in which it
 ## moves each one: on the log2 scale the shift is the same in both alleles, so it cancels in cis and trans and moves only the contrasts of the hybrid with the
@@ -3901,11 +4009,9 @@ sign_boot_p <- function(x, s, ties = c("null", "split")) {
 ## +Inf for the upper, as in .boot_summary(). Returns the estimate, the 95% percentile interval, the number of replicates n, the number undefined n_undef, and
 ## at the three reference values c = -1 (Pe), 0 (midparent) and 1 (Pc) F(c) = Pr(k <= c) with undefined replicates counted (the lower tail) and
 ## G(c) = Pr(k < c) without them (the upper tail). The percentile interval at any level 1 - a then contains c when F(c) >= a / 2 and G(c) < 1 - a / 2, lies
-## above c when F(c) < a / 2 and below c when G(c) >= 1 - a / 2 (classify_dom()), which fixes the interval at the false coverage-statement level after every gene
-## has been bootstrapped. a (optional) adds the percentile interval at level 1 - a as flo and fhi, with the same tail rule.
-.ratio_cdf <- function(dom, ref, xd, xr, a = NULL) {
+## above c when F(c) < a / 2 and below c when G(c) >= 1 - a / 2. For genes k is a descriptor; co-expression pairs are classed by it (classify_dom()).
+.ratio_cdf <- function(dom, ref, xd, xr) {
   out <- c(est = NA_real_, lo = NA_real_, hi = NA_real_, n = 0, n_undef = 0, Fm1 = NA_real_, F0 = NA_real_, F1 = NA_real_, Gm1 = NA_real_, G0 = NA_real_, G1 = NA_real_)
-  if (!is.null(a)) out[c("flo", "fhi")] <- NA_real_
   k0 <- .ratio_k(dom, ref)
   if (is.na(k0) || !is.finite(k0)) return(out)
   k <- .ratio_k(xd, xr); u <- is.na(k)
@@ -3914,7 +4020,6 @@ sign_boot_p <- function(x, s, ties = c("null", "split")) {
   s <- .boot_summary(k, TRUE); out[c("lo", "hi")] <- s[c("lo", "hi")]
   out[c("Fm1", "F0", "F1")] <- vapply(c(-1, 0, 1), function(cc) mean(u | k <= cc), numeric(1))
   out[c("Gm1", "G0", "G1")] <- vapply(c(-1, 0, 1), function(cc) mean(!u & k < cc), numeric(1))
-  if (!is.null(a)) out[c("flo", "fhi")] <- .boot_summary(k, TRUE, a / 2)[c("lo", "hi")]
   out
 }
 
@@ -3958,27 +4063,30 @@ sign_boot_p <- function(x, s, ties = c("null", "split")) {
 
 ## .BOOT.FAMILIES: the column families of the staged bootstrap (Methods: Bootstrap tests of significance). The mean contrasts and the contrasts that need a
 ## dispersion fit (phi, theta, beta and kappa, before and after the shared shift, with the degrees of dominance) are staged separately, so a mean contrast that
-## needs more replicates forces no dispersion refits. boot_family_cols() picks a family's bootstrap columns (SE, interval, p-value, and for the dispersion family
-## the degrees of dominance and the fit-status counts) from a table of boot_contrasts_one() output; the estimates are the observed contrasts and stay as they are.
+## needs more replicates forces no dispersion refits. boot_family_cols() picks a family's bootstrap columns (SE, interval, sign-test and equivalence p-values,
+## and for the dispersion family the degrees of dominance and the fit-status counts) from a table of boot_contrasts_one() output, the cis minus trans contrast
+## (cmt) included; the estimates are the observed contrasts and stay as they are.
 .BOOT.FAMILIES <- list(mean = "mean", disp = setdiff(names(.NB.QUANTITIES), "mean"))
 boot_family_cols <- function(nm, family = names(.BOOT.FAMILIES)) {
   family <- match.arg(family)
   q <- .BOOT.FAMILIES[[family]]
-  pat <- sprintf("^a?(%s)_(%s)_(se|lo|hi|p)$", paste(q, collapse = "|"), paste(.OUT_MODES, collapse = "|"))
+  pat <- sprintf("^a?(%s)_(%s)_(se|lo|hi|p|pe)$", paste(q, collapse = "|"), paste(c(.OUT_MODES, "cmt"), collapse = "|"))
   keep <- grepl(pat, nm)
   if (family == "disp") keep <- keep | grepl("^kt?_", nm) | grepl("^fs_", nm)
   nm[keep]
 }
 
-## stage_genes: the genes of table bc (boot_contrasts_one() rows) whose family continues to the next stage of the bootstrap: some tested contrast of the family
-## has n0 < n0_min. n0 is read back from the p-value, p = 2 (1 + n0) / (1 + B) with B the family's replicates (n_boot_<family>), so n0 = p (1 + B) / 2 - 1;
-## p = 1 means n0 >= (B - 1) / 2, above every threshold of the stages. only (optional) restricts the result to the genes whose family ran B_only replicates,
-## so a stage continues only the genes that reached the stage before it.
+## stage_genes: the genes of table bc (boot_contrasts_one() rows) whose family continues to the next stage of the bootstrap: some sign test or equivalence test
+## of the family has n0 < n0_min, so its outcome may still change with more replicates. n0 is read back from the p-value: p = 2 (1 + n0) / (1 + B) for the sign
+## test (_p) and p = (1 + n0) / (1 + B) for the equivalence test (_pe), with B the family's replicates (n_boot_<family>); p = 1 lies above every threshold of the
+## stages. B_only (optional) restricts the result to the genes whose family ran B_only replicates, so a stage continues only the genes that reached the stage
+## before it.
 stage_genes <- function(bc, family, n0_min, B_only = NULL) {
   nb <- bc[[paste0("n_boot_", family)]]
   stopifnot(!is.null(nb), is.numeric(n0_min), length(n0_min) == 1)
-  pc <- grep("_p$", boot_family_cols(names(bc), family), value = TRUE)
-  n0 <- round(as.matrix(bc[pc]) * (1 + nb) / 2 - 1)
+  cols <- boot_family_cols(names(bc), family)
+  pc <- grep("_p$", cols, value = TRUE); pe <- grep("_pe$", cols, value = TRUE)
+  n0 <- cbind(round(as.matrix(bc[pc]) * (1 + nb) / 2 - 1), round(as.matrix(bc[pe]) * (1 + nb) - 1))
   hit <- rowSums(n0 < n0_min, na.rm = TRUE) > 0
   if (!is.null(B_only)) hit <- hit & nb == B_only
   bc$gene[hit]
@@ -4040,15 +4148,19 @@ load_stage_blocks <- function(stage, n_array, key, objects, dir = OUTPUT.DIR) {
 ## 2^-Xi for theta, 2^-2Xi for kappa), in every raw contrast that uses the hybrid. The shifted contrasts are a<quantity>_<mode>_est, _se, _lo, _hi, _p for the
 ## modes the shift moves (.SHIFT.QUANTITIES). With shift, the degrees of dominance k_P = 2 Delta_dom / Delta_total and k_T = 2 Delta_dom / Delta_trans of every
 ## quantity, from the shifted Delta_dom in each replicate (and the shifted raw trans contrast), are added as k_<quantity>_* and kt_<quantity>_* (.ratio_cdf());
-## Delta_total is the parental contrast. k_level (named by <k or kt>_<quantity>, each 1 - the level of the interval, from the false coverage-statement rate)
-## adds the percentile interval of k at that level as _flo and _fhi. A gene absent from shift (no finite log2 mu_H) has no shifted contrasts.
+## Delta_total is the parental contrast. They describe where the hybrid lies and enter no test. A gene absent from shift (no finite log2 mu_H) has no shifted
+## contrasts.
+## The classified quantities (.CLASS.QUANTITIES) add the cis minus trans contrast <quantity>_cmt_* (estimate, SE, interval, sign-test p-value), defined when cis
+## and trans both are, and margin (named by .CLASS.QUANTITIES, log2 units, CLASS.MARGIN of analysis.R) adds the equivalence p-value _pe (equiv_boot_p()) of every
+## contrast the classes use: total, cis, trans and cmt, and the contrasts of the hybrid with the parents (mid, par_sc, par_se, inh_c, inh_e) after the shared
+## shift (the unshifted mean, which carries no shift).
 ## family (the staged bootstrap) picks the columns returned: "all" every column, "mean" the mean contrasts alone (refitting the means only, with the ratio
 ## estimate), "disp" the dispersion family (boot_family_cols()); n_boot records the number of replicates.
-boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, methods = "NB", shift = NULL, family = c("all", "mean", "disp"), k_level = NULL) {
+boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, methods = "NB", shift = NULL, family = c("all", "mean", "disp"), margin = NULL) {
   family <- match.arg(family)
   stopifnot(all(methods %in% c("NB", "weighted")), "NB" %in% methods, is.list(etas), all(.CONTRAST.GROUPS %in% names(etas)),
             is.null(shift) || (is.numeric(shift) && !is.null(names(shift))),
-            is.null(k_level) || (is.numeric(k_level) && !is.null(names(k_level)) && all(k_level > 0 & k_level < 1) && !is.null(shift)),
+            is.null(margin) || (is.numeric(margin) && all(.CLASS.QUANTITIES %in% names(margin)) && all(is.finite(margin[.CLASS.QUANTITIES]) & margin[.CLASS.QUANTITIES] > 0)),
             inherits(draws, "draw_plan") || is.list(draws), !("weighted" %in% methods && family != "all"))
   do_w <- "weighted" %in% methods; fit_disp <- family != "mean"
   B <- if (inherits(draws, "draw_plan")) draws$B else length(draws)
@@ -4057,6 +4169,7 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
   eta_at <- function(grp, ix) { et <- etas[[grp]]; if (length(et) > 1 && !is.null(ix)) et[ix] else et }
   scale_hyb <- function(gv, x) { gv[hyb] <- lapply(gv[hyb], function(v) v * 2^(-x)); gv }
   D <- matrix(NA_real_, B, length(cn), dimnames = list(NULL, cn)); SG <- D; DW <- if (do_w) D; DA <- if (!is.null(xi)) D; SA <- DA
+  CS <- matrix(NA_real_, B, length(.CLASS.QUANTITIES), dimnames = list(NULL, .CLASS.QUANTITIES))
   fs <- matrix(0L, length(grp_all), 3, dimnames = list(grp_all, c("fit", "bnd", "fail")))
   nas <- setNames(as.list(rep(NA_real_, length(grp_all))), grp_all)
   for (b in seq_len(B)) {
@@ -4073,7 +4186,7 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
       gv.mu <- lapply(setNames(grp_all, grp_all), function(grp) { ix <- d[[.DRAW.KEY[[grp]]]]; .ratio_mean(mats[[grp]][g, ix], expos[[grp]][ix]) })
       gv.bf <- nas
     }
-    D[b, ] <- .all_contrasts(gv.mu, gv.bf); SG[b, ] <- .all_signs(gv.mu, gv.bf, D[b, ])
+    D[b, ] <- .all_contrasts(gv.mu, gv.bf); SG[b, ] <- .all_signs(gv.mu, gv.bf, D[b, ]); CS[b, ] <- .cmt_signs(gv.mu, gv.bf)
     if (!is.null(xi)) { sb <- scale_hyb(gv.bf, xi); DA[b, ] <- .all_contrasts(gv.mu, sb); SA[b, ] <- .all_signs(gv.mu, sb, DA[b, ]) }
     if (do_w) {
       gv.w <- lapply(setNames(grp_all, grp_all), function(grp) { ix <- d[[.DRAW.KEY[[grp]]]]
@@ -4091,21 +4204,26 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
     ow <- .all_contrasts(fv$mu, fw)
   }
   out <- list(gene = g, n_boot = B)
-  ## put: one estimate with its bootstrap SE and 95% percentile interval of the replicate values x, and with test = TRUE the sign-test p-value from the sign of
-  ## the estimate and the replicates' sides of zero sx
-  put <- function(nm, est, x, inf = FALSE, sx = NULL) {
+  ## put: one estimate with its bootstrap SE and 95% percentile interval of the replicate values x, with the sign-test p-value from the sign of the estimate
+  ## and the replicates' sides of zero sx (when given), and the equivalence p-value against the margin delta (when given)
+  put <- function(nm, est, x, inf = FALSE, sx = NULL, delta = NULL) {
     if (!is.finite(est)) est <- NA_real_
     s <- .boot_summary(x, inf)
     out[[paste0(nm, "_est")]] <<- est; out[[paste0(nm, "_se")]] <<- unname(s[["se"]])
     out[[paste0(nm, "_lo")]] <<- unname(s[["lo"]]); out[[paste0(nm, "_hi")]] <<- unname(s[["hi"]])
     if (!is.null(sx)) out[[paste0(nm, "_p")]] <<- if (is.na(est)) NA_real_ else sign_boot_p(sx, sign(est))
+    if (!is.null(delta)) out[[paste0(nm, "_pe")]] <<- if (is.na(est)) NA_real_ else equiv_boot_p(x, delta)
   }
+  ## The margin of a contrast that the classes test for equivalence: total, cis and trans, and the hybrid against the parents after the shared shift (the mean,
+  ## which carries no shift, unshifted).
+  dlt <- function(q, md, shifted) if (is.null(margin) || !q %in% .CLASS.QUANTITIES) NULL else
+    if (md %in% c("total", "cis", "trans") || (md %in% .DOM.MODES && (shifted || !md %in% .SHIFT.QUANTITIES[[q]]))) unname(margin[[q]]) else NULL
   cor_fin <- function(x, y) { ok <- is.finite(x) & is.finite(y); if (sum(ok) > 2) cor(x[ok], y[ok]) else NA_real_ }
   for (md in .OUT_MODES) {
     for (q in names(.NB.QUANTITIES)) {
       nm <- paste0(q, "_", md); inf <- .NB.QUANTITIES[[q]]
-      put(nm, o[[nm]], D[, nm], inf, SG[, nm])
-      if (!is.null(xi) && md %in% .SHIFT.QUANTITIES[[q]]) put(paste0("a", nm), oa[[nm]], DA[, nm], inf, SA[, nm])
+      put(nm, o[[nm]], D[, nm], inf, SG[, nm], dlt(q, md, FALSE))
+      if (!is.null(xi) && md %in% .SHIFT.QUANTITIES[[q]]) put(paste0("a", nm), oa[[nm]], DA[, nm], inf, SA[, nm], dlt(q, md, TRUE))
       if (do_w && q != "mean") {
         put(paste0("w", nm), ow[[nm]], DW[, nm], inf)
         lo <- out[[paste0(nm, "_lo")]]; hi <- out[[paste0(nm, "_hi")]]; we <- out[[paste0("w", nm, "_est")]]
@@ -4122,20 +4240,26 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
   out$cor_par_disp <- cor_fin(D[, "disp_par_sc"], D[, "disp_par_se"])
   if (fit_disp) for (grp in grp_all) for (s in colnames(fs)) out[[paste0("fs_", grp, "_", s)]] <- fs[grp, s]
   out <- apply_gate(out, if (is.null(gates)) NULL else gates[g, ])
+  ## cis minus trans of the classified quantities, from the gated cis and trans: defined when both are. Its replicate values are the differences of the cis and
+  ## trans replicates and its sides of zero come from the product form (.cmt_signs()); it carries no shift, which cancels between cis and trans.
+  for (q in .CLASS.QUANTITIES) {
+    nm <- paste0(q, "_cmt"); ok <- !is.na(out[[paste0(q, "_cis_est")]]) && !is.na(out[[paste0(q, "_trans_est")]])
+    put(nm, if (ok) o[[paste0(q, "_cis")]] - o[[paste0(q, "_trans")]] else NA_real_, D[, paste0(q, "_cis")] - D[, paste0(q, "_trans")], TRUE, CS[, q],
+        if (is.null(margin)) NULL else unname(margin[[q]]))
+    if (!ok) for (s in c("se", "lo", "hi")) out[[paste0(nm, "_", s)]] <- NA_real_
+  }
   ## The degrees of dominance from the gated estimates: a quantity whose dominance or reference contrast is undefined has no k.
   if (!is.null(xi) && fit_disp) for (q in names(.NB.QUANTITIES)) {
     pick <- function(md) { a <- md %in% .SHIFT.QUANTITIES[[q]]; nm <- paste0(q, "_", md)
       list(est = out[[paste0(if (a) "a" else "", nm, "_est")]], x = if (a) DA[, nm] else D[, nm]) }
     dm <- pick("mid")
     for (pre in c("k", "kt")) {
-      lv <- if (is.null(k_level)) NULL else k_level[paste0(pre, "_", q)]
-      r <- pick(if (pre == "k") "total" else "trans"); kc <- .ratio_cdf(dm$est, r$est, dm$x, r$x, if (is.null(lv) || is.na(lv)) NULL else unname(lv))
+      r <- pick(if (pre == "k") "total" else "trans"); kc <- .ratio_cdf(dm$est, r$est, dm$x, r$x)
       for (s in names(kc)) out[[paste0(pre, "_", q, "_", s)]] <- kc[[s]]
     }
   }
   keep <- switch(family, all = names(out), mean = c("gene", "n_boot", grep("^mean_", names(out), value = TRUE)),
-                 disp = c("gene", "n_boot", setdiff(grep("^(a?(disp|rdisp|rtheta|bsize|rbsize|kbal|rkbal)_|kt?_|fs_)", names(out), value = TRUE), character(0))))
-  if (!is.null(k_level)) keep <- c("gene", "n_boot", grep("^kt?_", names(out), value = TRUE))
+                 disp = c("gene", "n_boot", grep("^(a?(disp|rdisp|rtheta|bsize|rbsize|kbal|rkbal)_|kt?_|fs_)", names(out), value = TRUE)))
   data.frame(out[keep], row.names = NULL, check.names = FALSE)
 }
 
@@ -4166,329 +4290,6 @@ dom_shift_curve <- function(d, x, cal) {
   out <- unname(b[[1]] + b[[2]] * pmin(pmax(x, min(xo)), max(xo)))
   attr(out, "coef") <- c(intercept = unname(b[[1]]), slope = unname(b[[2]]), x_min = min(xo), x_max = max(xo), calibrators = sum(ok))
   out
-}
-
-## ============================================================
-## CLASSIFICATION BY DIRECTION (spec "Classification by direction", artifact Y9Vn84qUaxXJVf8ZebEJEr)
-## ============================================================
-## Each scheme writes a difference as the sum of two parts A and B, taken from Pe toward Pc, with the diagonals S (the size of the difference) and D (how
-## unevenly it divides). Margin tests decide only whether a gene has enough divergence to classify (the gate); the class comes from the direction
-## theta = atan2(B, A) mod 180 degrees and its interval, judged against bands around the class landmarks, so no class rests on a test that failed to reject.
-##   cis_trans    A = cis = Hc - He, B = trans = (Pc - Pe) - (Hc - He), S = Pc - Pe, D = A - B
-##   inheritance  A = H - Pe, B = Pc - H (H = (Hc + He) / 2), S = Pc - Pe, D = 2 Delta_dom = Hc + He - Pc - Pe
-##   trans_inh    A = He - Pe, B = Pc - Hc, S = trans, D = 2 Delta_dom
-## In expectation S = A + B and D = A - B. A and B come from split hybrid cells (cis cells, and the trans cells divided again into an A set and a B set), so
-## they are independent; S, D and the point estimates use all cells of their groups. Every replicate resamples each group and repartitions the resampled
-## hybrid cells at random at the fixed fractions (dir_draw()).
-
-## Settings: the bands of the class landmarks (w, degrees) with the values of the sensitivity check; the margin of the dispersion (delta_phi on log2 phi) and
-## the multipliers of every margin for the sensitivity check; the least fraction of the trans cells either part keeps.
-DIR.W          <- 9
-DIR.W.SENS     <- c(6, 9, 12)
-DIR.DELTA.PHI  <- log2(1.15)
-DIR.DELTA.MULT <- c(0.75, 1, 1.5)
-DIR.AB.MIN     <- 0.2
-
-## .DIR.Q: the classified quantities, the partition (and pilot SE stem) each takes its cells from, and the factor of the shared shift Xi on its hybrid log2
-## values (phi and beta move by -Xi, alpha by +Xi, kappa by +2 Xi, the mean not at all). alpha = 1 / phi uses the dispersion partition.
-.DIR.Q <- list(mean = list(part = "mean", sh = 0), disp = list(part = "disp", sh = 1), alpha = list(part = "disp", sh = -1),
-               bsize = list(part = "bsize", sh = 1), kbal = list(part = "kbal", sh = -2))
-.DIR.FAMILY <- list(mean = "mean", disp = c("disp", "alpha", "bsize", "kbal"))
-.DIR.SCHEMES <- c("cis_trans", "inheritance", "trans_inh")
-
-## .dir_log2: the log2 value of quantity q in one group from its mean rate and dispersion. A zero rate or dispersion gives +-Inf (alpha and kappa are infinite
-## at phi = 0), which replicates keep; NA stays NA.
-.dir_log2 <- function(mu, phi, q) switch(q, mean = log2(mu), disp = log2(phi), alpha = -log2(phi), bsize = log2(mu) + log2(phi), kbal = -log2(mu) - 2 * log2(phi))
-
-## dir_ab_fraction: the share f of the trans cells that carries part A, chosen so Var A = Var B. Var A = v_a + u_a / (f n_t) and Var B = v_b + u_b /
-## ((1 - f) n_t), with v_a and v_b the variances of the parental term of each part (Pe for A, Pc for B) and u_a, u_b the per-cell variances of the hybrid term.
-## Var A - Var B falls as f grows, so the balance point is one root. When the parents differ in precision by more than the hybrid cells can offset within
-## [f_min, 1 - f_min], f stays at the nearer end and the more precise parent is thinned to the fraction t of its cells that closes the gap (only for the A
-## and B tests). Returns c(f, t_pe, t_pc).
-dir_ab_fraction <- function(v_pe, v_pc, u_a, u_b, n_t, f_min = DIR.AB.MIN) {
-  stopifnot(all(is.finite(c(v_pe, v_pc, u_a, u_b, n_t))), v_pe > 0, v_pc > 0, u_a > 0, u_b > 0, n_t > 0, f_min > 0, f_min < 0.5)
-  g <- function(f) (v_pe + u_a / (f * n_t)) - (v_pc + u_b / ((1 - f) * n_t))
-  lo <- f_min; hi <- 1 - f_min
-  if (g(lo) >= 0 && g(hi) <= 0) return(c(f = uniroot(g, c(lo, hi), tol = 1e-10)$root, t_pe = 1, t_pc = 1))
-  if (g(hi) > 0) return(c(f = hi, t_pe = 1, t_pc = v_pc / (v_pe + u_a / (hi * n_t) - u_b / ((1 - hi) * n_t))))   # A noisier at most cells: thin Pc
-  c(f = lo, t_pe = v_pe / (v_pc + u_b / ((1 - lo) * n_t) - u_a / (lo * n_t)), t_pc = 1)                          # A more precise at fewest cells: thin Pe
-}
-
-## make_dir_plan / dir_draw: the draws of the direction bootstrap. Draw b resamples each parent's cells and the hybrid cells with replacement, then, for each
-## partition (mean, disp, kbal, bsize), permutes the resampled hybrid copies at random and gives the first round(chi n) to cis and the rest to trans; the trans
-## copies are permuted again for each inheritance scheme (inh, tinh) and divided at its fraction f into an A set and a B set, and each parent is thinned to its
-## fraction t for that scheme's A and B parts. Draw b is drawn from its own seed (seed * DRAW.SEED.STRIDE + b), so every gene and job sees the same draws and
-## a stage of 100,000 replicates ships no index file. chi is named by partition; ab is a list by partition of 2 x 3 matrices (rows inh, tinh; columns f,
-## t_pe, t_pc).
-make_dir_plan <- function(ncells, B, seed, chi, ab) {
-  stopifnot(all(c("Pc", "Pe", "H") %in% names(ncells)), B >= 1, B < DRAW.SEED.STRIDE, (seed + 1) * DRAW.SEED.STRIDE < 2^31 - 1,
-            setequal(names(chi), names(ab)), all(chi > 0 & chi < 1),
-            all(vapply(ab, function(m) all(c("inh", "tinh") %in% rownames(m)) && all(m[, "f"] > 0 & m[, "f"] < 1 & m[, c("t_pe", "t_pc")] > 0 & m[, c("t_pe", "t_pc")] <= 1), logical(1))))
-  structure(list(ncells = ncells[c("Pc", "Pe", "H")], B = as.integer(B), seed = seed, chi = chi, ab = ab), class = "dir_plan")
-}
-dir_draw <- function(plan, b) {
-  stopifnot(inherits(plan, "dir_plan"), b >= 1, b <= plan$B)
-  n <- plan$ncells
-  with_local_seed(plan$seed * DRAW.SEED.STRIDE + b, {
-    d <- list(Pc = sample.int(n[["Pc"]], n[["Pc"]], TRUE), Pe = sample.int(n[["Pe"]], n[["Pe"]], TRUE), H = sample.int(n[["H"]], n[["H"]], TRUE))
-    for (p in names(plan$chi)) {
-      h <- d$H[sample.int(length(d$H))]; nc <- round(plan$chi[[p]] * length(h))
-      s <- list(cis = h[seq_len(nc)], trans = h[-seq_len(nc)])
-      for (sc in c("inh", "tinh")) {
-        tt <- s$trans[sample.int(length(s$trans))]; na <- round(plan$ab[[p]][sc, "f"] * length(tt))
-        s[[paste0(sc, "_A")]] <- tt[seq_len(na)]; s[[paste0(sc, "_B")]] <- tt[-seq_len(na)]
-        s[[paste0(sc, "_Pe")]] <- d$Pe[seq_len(max(2, round(plan$ab[[p]][sc, "t_pe"] * length(d$Pe))))]
-        s[[paste0(sc, "_Pc")]] <- d$Pc[seq_len(max(2, round(plan$ab[[p]][sc, "t_pc"] * length(d$Pc))))]
-      }
-      d[[p]] <- s
-    }
-    d
-  })
-}
-
-## dir_parts: A, B, S and D of one scheme from named lists of group log2 values: x_all (Pc, Pe, Hc, He on all cells) and, for the split parts, x_split (the
-## groups of the split sets: Hc_cis, He_cis, Hc_trans, He_trans, Hc_inhA, He_inhA, Hc_inhB, He_inhB, He_tinhA, Hc_tinhB, and the parents of each inheritance
-## scheme's parts, Pc_inh, Pe_inh, Pc_tinh, Pe_tinh). Returns c(A, B, S, D, A_all, B_all): A and B from the split cells (NA without x_split), S and D and the
-## all-cell parts from all cells. Plain arithmetic keeps the zero rules: a part with one infinite group is +-Inf, one with both signs NaN (undefined).
-dir_parts <- function(scheme, x_all, x_split = NULL) {
-  a <- lapply(x_all, unname); s <- if (is.null(x_split)) NULL else lapply(x_split, unname)     # values alone, so names of the inputs never reach the result
-  r <- switch(scheme,
-    cis_trans   = c(A_all = a$Hc - a$He, B_all = (a$Pc - a$Pe) - (a$Hc - a$He), S = a$Pc - a$Pe, D = 2 * (a$Hc - a$He) - (a$Pc - a$Pe),
-                    A = if (is.null(s)) NA_real_ else s$Hc_cis - s$He_cis, B = if (is.null(s)) NA_real_ else (a$Pc - a$Pe) - (s$Hc_trans - s$He_trans)),
-    inheritance = c(A_all = 0.5 * (a$Hc + a$He) - a$Pe, B_all = a$Pc - 0.5 * (a$Hc + a$He), S = a$Pc - a$Pe, D = a$Hc + a$He - a$Pc - a$Pe,
-                    A = if (is.null(s)) NA_real_ else 0.5 * (s$Hc_inhA + s$He_inhA) - s$Pe_inh, B = if (is.null(s)) NA_real_ else s$Pc_inh - 0.5 * (s$Hc_inhB + s$He_inhB)),
-    trans_inh   = c(A_all = a$He - a$Pe, B_all = a$Pc - a$Hc, S = (a$Pc - a$Pe) - (a$Hc - a$He), D = a$Hc + a$He - a$Pc - a$Pe,
-                    A = if (is.null(s)) NA_real_ else s$He_tinhA - s$Pe_tinh, B = if (is.null(s)) NA_real_ else s$Pc_tinh - s$Hc_tinhB))
-  r[c("A", "B", "S", "D", "A_all", "B_all")]
-}
-
-## dir_margin_test: the relevance and equivalence tests of one contrast against the margin delta from its replicates x (the percentile sign test shifted from 0
-## to +-delta). Relevance (|x| > delta): p_R = min(1, 2 min(1 + #{x <= delta}, 1 + #{x >= -delta}) / (1 + B)). Equivalence (|x| < delta, two one-sided tests,
-## Schuirmann 1987, https://doi.org/10.1007/BF01068419): p_E = max(1 + #{x >= delta}, 1 + #{x <= -delta}) / (1 + B). An infinite replicate falls beyond the
-## margin on its side; an undefined replicate (NA) counts on the null side of each test, within the margin for relevance and outside it for equivalence.
-## Returns c(pR, pE, n0R, n0E), n0 the count in the binding term.
-dir_margin_test <- function(x, delta) {
-  stopifnot(is.numeric(delta), length(delta) == 1, delta >= 0)
-  B <- length(x); u <- is.na(x)
-  n0R <- min(sum(u | x <= delta), sum(u | x >= -delta)); n0E <- max(sum(u | x >= delta), sum(u | x <= -delta))
-  c(pR = min(1, 2 * (1 + n0R) / (1 + B)), pE = min(1, (1 + n0E) / (1 + B)), n0R = n0R, n0E = n0E)
-}
-
-## dir_theta: the direction of (A, B) in degrees, atan2(B, A) taken modulo 180, so flipping both signs (which leaves the class unchanged) gives the same value.
-## dir_recentre: replicate angles re-expressed within +-90 degrees of the estimate theta0, so a percentile interval never breaks at 0 = 180.
-dir_theta <- function(A, B) { th <- (atan2(B, A) * 180 / pi) %% 180; th[is.nan(A) | is.nan(B) | is.na(A) | is.na(B)] <- NA_real_; th }
-dir_recentre <- function(th, theta0) theta0 + ((th - theta0 + 90) %% 180) - 90
-
-## dir_share: p, the share of the divergence carried by part A, (2 / pi) atan2(sqrt(max(A^2 - Var A, 0)), sqrt(max(B^2 - Var B, 0))). Subtracting the variance
-## inside the square root removes most of the upward bias of |A| and |B| for weak effects; with vA = vB = 0 it is the uncorrected share, 1 - theta / 90 in
-## the same-sign region. For cis/trans it is the proportion cis of Hallgrimsdottir, Carilli and Pachter (2026, https://doi.org/10.1093/genetics/iyag228).
-## When neither corrected magnitude is above zero, no part exceeds its noise and the share is undefined (NA), rather than the 0 that atan2(0, 0) would give.
-dir_share <- function(A, B, vA = 0, vB = 0) {
-  a <- pmax(A^2 - vA, 0); b <- pmax(B^2 - vB, 0); p <- (2 / pi) * atan2(sqrt(a), sqrt(b))
-  p[a == 0 & b == 0] <- NA_real_
-  p
-}
-
-## dir_segments: the circle of directions for one scheme, cut into the bands of the class landmarks (+-w around 0, 90 and, for cis/trans, 135 degrees;
-## around 0, 45 and 90 for the inheritance schemes) and the regions between them, as consecutive segments on [-w, 180 - w). The boundary landmarks (45 for
-## cis/trans, 135 for inheritance) have no band and split no region. The region of opposite signs in the inheritance schemes is labelled "OU" and named over or
-## under by the sign of D.
-dir_segments <- function(scheme, w = DIR.W) {
-  stopifnot(scheme %in% .DIR.SCHEMES, w > 0, w < 22.5)
-  if (scheme == "cis_trans")
-    data.frame(from = c(-w, w, 90 - w, 90 + w, 135 - w, 135 + w), to = c(w, 90 - w, 90 + w, 135 - w, 135 + w, 180 - w),
-               label = c("Cis", "Cis + trans", "Trans", "Cis x trans", "Compensatory", "Cis x trans"), band = c(TRUE, FALSE, TRUE, FALSE, TRUE, FALSE))
-  else
-    data.frame(from = c(-w, w, 45 - w, 45 + w, 90 - w, 90 + w), to = c(w, 45 - w, 45 + w, 90 - w, 90 + w, 180 - w),
-               label = c("Pc dominant", "Partial toward Pc", "Additive", "Partial toward Pe", "Pe dominant", "OU"), band = c(TRUE, FALSE, TRUE, FALSE, TRUE, FALSE))
-}
-
-## dir_class: the class of every divergent gene from its direction interval [lo, hi] (re-expressed around theta, so possibly beyond 0 or 180) and, for the
-## inheritance schemes, the side of D (dsign: 1 when D's interval lies above 0, -1 below, 0 or NA when it holds 0). The interval is laid on the segments of
-## dir_segments() (repeated a turn either side), and the run of segments it touches sets the class:
-##   one segment        on a landmark (inside a band) or in a region (inside a region, clear of every band): that class
-##   two segments       the interval crosses a band edge: "Leaning", with the two neighbouring classes
-##   three or more      "Unresolved"; so is an interval of 180 degrees or more, or an undefined bound
-## The opposite-sign region of the inheritance schemes is Overdominant or Underdominant by dsign (for trans_inh, Beyond both, above or below), and
-## "Over- or underdominant" when D's interval holds 0. Returns a data frame with class, lean_1, lean_2.
-dir_class <- function(lo, hi, scheme, w = DIR.W, dsign = NULL) {
-  seg <- dir_segments(scheme, w); n <- nrow(seg)
-  if (is.null(dsign)) dsign <- rep(NA_real_, length(lo))
-  ou <- if (scheme == "trans_inh") c(up = "Beyond both, above", dn = "Beyond both, below", na = "Beyond both, direction unresolved") else
-    c(up = "Overdominant", dn = "Underdominant", na = "Over- or underdominant")
-  ext <- rbind(transform(seg, from = from - 180, to = to - 180), seg, transform(seg, from = from + 180, to = to + 180))
-  lab <- function(i, ds) { l <- ext$label[i]; if (l != "OU") l else if (is.na(ds) || ds == 0) ou[["na"]] else if (ds > 0) ou[["up"]] else ou[["dn"]] }
-  out <- data.frame(class = rep(NA_character_, length(lo)), lean_1 = NA_character_, lean_2 = NA_character_, stringsAsFactors = FALSE)
-  for (j in seq_along(lo)) {
-    if (is.na(lo[j]) || is.na(hi[j])) next
-    if (!is.finite(lo[j]) || !is.finite(hi[j]) || hi[j] - lo[j] >= 180) { out$class[j] <- "Unresolved"; next }
-    hit <- which(ext$from < hi[j] & ext$to > lo[j])                                   # segments the interval overlaps
-    if (!length(hit)) hit <- which(ext$from <= lo[j] & ext$to >= lo[j])[1]               # a zero-width interval sits in the segment holding it
-    if (length(hit) == 1) out$class[j] <- lab(hit, dsign[j])
-    else if (length(hit) == 2) { out$class[j] <- "Leaning"; out$lean_1[j] <- lab(hit[1], dsign[j]); out$lean_2[j] <- lab(hit[2], dsign[j]) }
-    else out$class[j] <- "Unresolved"
-  }
-  out
-}
-
-## dir_gate: the gate of one family of genes from the BH q-values of the relevance (qR) and equivalence (qE) tests of A, B, S and D (n x 4 matrices, columns
-## A, B, S, D): Divergent when any contrast is relevant, Conserved when S and D are both equivalent (max(|S|, |D|) = |A| + |B| then holds A and B within the
-## margin too), Inconclusive otherwise. A gene meeting both rules is contradictory evidence: Inconclusive, flagged. NA when a q-value the rule needs is NA.
-dir_gate <- function(qR, qE, sig = 0.05) {
-  stopifnot(identical(colnames(qR), c("A", "B", "S", "D")), identical(colnames(qE), c("A", "B", "S", "D")))
-  div <- rowSums(qR < sig, na.rm = TRUE) > 0
-  cons <- (qE[, "S"] < sig) %in% TRUE & (qE[, "D"] < sig) %in% TRUE
-  defined <- rowSums(is.finite(qR)) == 4 & is.finite(qE[, "S"]) & is.finite(qE[, "D"])
-  gate <- ifelse(div & cons, "Inconclusive", ifelse(div, "Divergent", ifelse(cons, "Conserved", "Inconclusive")))
-  gate[!defined & !div] <- NA
-  data.frame(gate = gate, contradictory = div & cons, stringsAsFactors = FALSE)
-}
-
-## dir_contrasts_one: one gene's direction bootstrap (the unit of work of gene_dir.R), one row per quantity and scheme. Every replicate refits the four groups on
-## their resampled cells (the all-cell parts, S and D) and, for each partition, the hybrid alleles on the cis, trans, A and B sets of the replicate's random
-## split and the thinned parents of the A and B parts (dir_draw()), with the observed estimators and the split variances of the resampled cells; a failed refit
-## counts as a zero dispersion. The point estimates of A, B, S and D come from the observed all-cell fits (fits: MIX.SC, MIX.SE, HYB.SC, HYB.SE). For each
-## margin multiplier the relevance and equivalence tests of A and B use their split replicates and those of S and D their all-cell replicates (dir_margin_test());
-## the classic two-sided tests of A and B against zero (sign_boot_p()) are reported only. theta comes from the all-cell estimates and its interval from the split
-## replicates, re-expressed around it, at tail probability theta_tail (one value, or a vector named "<quantity>|<scheme>"; 0.025 by default). p comes from the
-## all-cell estimates with the variances of the all-cell replicates; its interval from the all-cell replicates. With shift (Xi by gene) the inheritance schemes
-## are also given centred on Xi (schemes inheritance_xi, trans_inh_xi: each hybrid log2 value moved by -sh Xi, .DIR.Q). family "mean" refits means alone (the
-## ratio estimate); "disp" the dispersion quantities. delta is the margin of each quantity (named), multiplied by DIR.DELTA.MULT.
-## flags: zero_fit (an observed zero rate or dispersion: infinite estimates, no theta), failed_fit (an observed failed fit: no estimates, tests or intervals),
-## out_A, out_B (the all-cell estimate outside the 95% interval of the split replicates).
-dir_contrasts_one <- function(g, expos, fits, mats, etas, plan, delta, family = c("mean", "disp"), shift = NULL, theta_tail = NULL) {
-  family <- match.arg(family)
-  stopifnot(inherits(plan, "dir_plan"), all(.DIR.FAMILY[[family]] %in% names(delta)), all(c("MIX.SC", "MIX.SE", "HYB.SC", "HYB.SE") %in% names(mats)))
-  qs <- .DIR.FAMILY[[family]]; parts <- unique(vapply(.DIR.Q[qs], `[[`, "", "part")); B <- plan$B
-  xi <- if (is.null(shift) || !(g %in% names(shift))) NA_real_ else unname(shift[[g]])
-  schemes <- c(.DIR.SCHEMES, if (is.finite(xi) && family == "disp") c("inheritance_xi", "trans_inh_xi"))
-  grp <- c(Pc = "MIX.SC", Pe = "MIX.SE", Hc = "HYB.SC", He = "HYB.SE")
-  eta_at <- function(k, ix) { et <- etas[[grp[[k]]]]; if (length(et) > 1) et[ix] else et }
-  fit_at <- function(k, ix) {
-    y <- mats[[grp[[k]]]][g, ix]; e <- expos[[grp[[k]]]][ix]
-    if (family == "mean") return(c(mu = .ratio_mean(y, e), disp = NA_real_))
-    f <- .fit_one(y, e, eta_at(k, ix)); c(mu = unname(f[["mu"]]), disp = if (is.finite(f[["disp"]])) unname(f[["disp"]]) else 0)
-  }
-  ## The observed all-cell values; a failed observed fit leaves the quantity undefined
-  fo <- lapply(grp, function(k) c(mu = fits[[k]][g, "MU"], disp = fits[[k]][g, "DISP"]))
-  rows <- expand.grid(quantity = qs, scheme = schemes, stringsAsFactors = FALSE)
-  rows <- rows[!(rows$quantity == "mean" & grepl("_xi$", rows$scheme)), ]
-  key <- paste(rows$quantity, rows$scheme, sep = "|"); nk <- length(key)
-  rep_arr <- array(NA_real_, c(B, nk, 6), dimnames = list(NULL, key, c("A", "B", "S", "D", "A_all", "B_all")))
-  xval <- function(fl, q, hyb, xs) { v <- .dir_log2(fl[["mu"]], fl[["disp"]], q); if (hyb && is.finite(xs)) v - .DIR.Q[[q]]$sh * xs else v }
-  for (b in seq_len(B)) {
-    d <- dir_draw(plan, b)
-    fa <- list(Pc = fit_at("Pc", d$Pc), Pe = fit_at("Pe", d$Pe), Hc = fit_at("Hc", d$H), He = fit_at("He", d$H))
-    fs <- list()
-    for (p in parts) {
-      s <- d[[p]]
-      fs[[p]] <- list(Hc_cis = fit_at("Hc", s$cis), He_cis = fit_at("He", s$cis), Hc_trans = fit_at("Hc", s$trans), He_trans = fit_at("He", s$trans),
-                      Hc_inhA = fit_at("Hc", s$inh_A), He_inhA = fit_at("He", s$inh_A), Hc_inhB = fit_at("Hc", s$inh_B), He_inhB = fit_at("He", s$inh_B),
-                      He_tinhA = fit_at("He", s$tinh_A), Hc_tinhB = fit_at("Hc", s$tinh_B),
-                      Pe_inh = if (length(s$inh_Pe) == length(d$Pe)) fa$Pe else fit_at("Pe", s$inh_Pe), Pc_inh = if (length(s$inh_Pc) == length(d$Pc)) fa$Pc else fit_at("Pc", s$inh_Pc),
-                      Pe_tinh = if (length(s$tinh_Pe) == length(d$Pe)) fa$Pe else fit_at("Pe", s$tinh_Pe), Pc_tinh = if (length(s$tinh_Pc) == length(d$Pc)) fa$Pc else fit_at("Pc", s$tinh_Pc))
-    }
-    for (j in seq_len(nk)) {
-      q <- rows$quantity[j]; sc <- sub("_xi$", "", rows$scheme[j]); xs <- if (grepl("_xi$", rows$scheme[j])) xi else NA_real_
-      xa <- lapply(setNames(names(fa), names(fa)), function(k) xval(fa[[k]], q, k %in% c("Hc", "He"), xs))
-      fsp <- fs[[.DIR.Q[[q]]$part]]
-      xsp <- lapply(setNames(names(fsp), names(fsp)), function(k) xval(fsp[[k]], q, grepl("^H", k), xs))
-      rep_arr[b, j, ] <- dir_parts(sc, xa, xsp)
-    }
-  }
-  out <- vector("list", nk)
-  for (j in seq_len(nk)) {
-    q <- rows$quantity[j]; scf <- rows$scheme[j]; sc <- sub("_xi$", "", scf); xs <- if (grepl("_xi$", scf)) xi else NA_real_
-    xo <- lapply(setNames(names(fo), names(fo)), function(k) xval(fo[[k]], q, k %in% c("Hc", "He"), xs))
-    failed <- any(vapply(xo, is.na, logical(1)))
-    est <- if (failed) setNames(rep(NA_real_, 6), c("A", "B", "S", "D", "A_all", "B_all")) else dir_parts(sc, xo)
-    zero <- !failed && any(!is.finite(unlist(xo)))
-    R <- rep_arr[, j, ]; R[is.nan(R)] <- NA
-    r <- list(gene = g, quantity = q, scheme = scf, n_boot = B, xi = if (is.finite(xs)) xs else NA_real_, failed_fit = failed, zero_fit = zero,
-              A = est[["A_all"]], B = est[["B_all"]], S = est[["S"]], D = est[["D"]])
-    for (k in c("A", "B", "S", "D")) {
-      s <- .boot_summary(R[, k], TRUE); r[[paste0(k, "_lo")]] <- s[["lo"]]; r[[paste0(k, "_hi")]] <- s[["hi"]]
-      for (m in seq_along(DIR.DELTA.MULT)) {
-        t <- if (failed) c(pR = NA, pE = NA, n0R = NA, n0E = NA) else dir_margin_test(R[, k], DIR.DELTA.MULT[m] * delta[[q]])
-        r[[sprintf("pR_%s_m%d", k, m)]] <- t[["pR"]]; r[[sprintf("pE_%s_m%d", k, m)]] <- t[["pE"]]
-        if (DIR.DELTA.MULT[m] == 1) { r[[paste0("n0R_", k)]] <- t[["n0R"]]; r[[paste0("n0E_", k)]] <- t[["n0E"]] }
-      }
-    }
-    r$delta <- delta[[q]]
-    for (k in c("A", "B")) r[[paste0("pclassic_", k)]] <- if (failed || !is.finite(est[[paste0(k, "_all")]]) || est[[paste0(k, "_all")]] == 0) NA_real_ else
-      sign_boot_p(sign(R[, k]), sign(est[[paste0(k, "_all")]]))
-    r$out_A <- !failed && is.finite(est[["A_all"]]) && is.finite(r$A_lo) && (est[["A_all"]] < r$A_lo || est[["A_all"]] > r$A_hi)
-    r$out_B <- !failed && is.finite(est[["B_all"]]) && is.finite(r$B_lo) && (est[["B_all"]] < r$B_lo || est[["B_all"]] > r$B_hi)
-    fin <- function(v) v[is.finite(v)]
-    r$var_A <- if (length(fin(R[, "A"])) > 2) var(fin(R[, "A"])) else NA_real_; r$var_B <- if (length(fin(R[, "B"])) > 2) var(fin(R[, "B"])) else NA_real_
-    ok <- is.finite(R[, "A"]) & is.finite(R[, "B"]); r$cor_AB <- if (sum(ok) > 2) cor(R[ok, "A"], R[ok, "B"]) else NA_real_
-    ok2 <- is.finite(R[, "A_all"]) & is.finite(R[, "B_all"]); r$cor_AB_all <- if (sum(ok2) > 2) cor(R[ok2, "A_all"], R[ok2, "B_all"]) else NA_real_
-    th0 <- if (failed || zero) NA_real_ else dir_theta(est[["A_all"]], est[["B_all"]])
-    tail <- if (is.null(theta_tail)) 0.025 else if (length(theta_tail) == 1 && is.null(names(theta_tail))) theta_tail else unname(theta_tail[paste(q, scf, sep = "|")])
-    if (!is.finite(tail)) tail <- 0.025
-    r$theta <- th0; r$theta_tail <- tail
-    if (is.finite(th0)) {
-      tb <- dir_recentre(dir_theta(R[, "A"], R[, "B"]), th0); s <- .boot_summary(tb, TRUE, tail)
-      r$theta_lo <- s[["lo"]]; r$theta_hi <- s[["hi"]]; r$theta_undef <- sum(is.na(tb))
-    } else { r$theta_lo <- NA_real_; r$theta_hi <- NA_real_; r$theta_undef <- NA_real_ }
-    vA <- var(fin(R[, "A_all"])); vB <- var(fin(R[, "B_all"]))
-    r$var_A_all <- vA; r$var_B_all <- vB
-    r$p_raw <- if (is.finite(th0)) dir_share(est[["A_all"]], est[["B_all"]]) else NA_real_
-    r$p <- if (is.finite(th0) && is.finite(vA) && is.finite(vB)) dir_share(est[["A_all"]], est[["B_all"]], vA, vB) else NA_real_
-    if (is.finite(r$p)) { pb <- dir_share(R[, "A_all"], R[, "B_all"], vA, vB); pb[!ok2] <- NA; s <- .boot_summary(pb, TRUE); r$p_lo <- s[["lo"]]; r$p_hi <- s[["hi"]] }
-    else { r$p_lo <- NA_real_; r$p_hi <- NA_real_ }
-    out[[j]] <- as.data.frame(r, stringsAsFactors = FALSE)
-  }
-  do.call(rbind, out)
-}
-
-## dir_classify_table: the gate and the class of every row of a direction table (gene x quantity x scheme, columns of dir_contrasts_one(); the quick look
-## builds the same columns from model-based SEs). For margin multiplier m: BH q-values of the relevance and equivalence tests of A, B, S and D, one family per
-## quantity, scheme, contrast and test type over all genes (no family depends on an earlier selection); the gate (dir_gate()); the false coverage-statement
-## rate of each quantity and scheme, alpha_FCR = 0.05 N_div / N_test (Benjamini and Yekutieli 2005, https://doi.org/10.1198/016214504000001907), at which the
-## theta intervals are built (level 1 - 2 alpha_FCR); and, for divergent genes, the class from the theta interval and bands of half-width w (dir_class()), with
-## over or under read from D's interval. zero_fit rows (an observed zero fit) that are divergent or untested are "Zero fit" (no direction), and
-## failed_fit rows "Failed fit". k = D / S is reported for genes
-## whose S is relevant; it sets no class. Returns tab with the q-values, gate, contradictory, alpha_fcr, class, lean_1, lean_2, class_label and k.
-dir_classify_table <- function(tab, m = which(DIR.DELTA.MULT == 1), w = DIR.W, sig = 0.05) {
-  stopifnot(all(c("gene", "quantity", "scheme", "theta_lo", "theta_hi", "D_lo", "D_hi", "S", "D") %in% names(tab)), length(m) == 1)
-  fam <- paste(tab$quantity, tab$scheme, sep = "|")
-  for (k in c("A", "B", "S", "D")) for (t in c("R", "E")) {
-    pc <- sprintf("p%s_%s_m%d", t, k, m); qc <- sprintf("q%s_%s", t, k)
-    tab[[qc]] <- ave(tab[[pc]], fam, FUN = function(p) p.adjust(p, "BH"))
-  }
-  gt <- dir_gate(as.matrix(setNames(tab[paste0("qR_", c("A", "B", "S", "D"))], c("A", "B", "S", "D"))),
-                 as.matrix(setNames(tab[paste0("qE_", c("A", "B", "S", "D"))], c("A", "B", "S", "D"))), sig)
-  tab$gate <- gt$gate; tab$contradictory <- gt$contradictory
-  tab$gate[tab$failed_fit %in% TRUE] <- NA
-  tab$alpha_fcr <- ave(tab$gate, fam, FUN = function(x) sig * sum(x %in% "Divergent") / sum(!is.na(x)))
-  tab$alpha_fcr <- as.numeric(tab$alpha_fcr)
-  tab$class <- NA_character_; tab$lean_1 <- NA_character_; tab$lean_2 <- NA_character_
-  for (sc in unique(tab$scheme)) {
-    i <- which(tab$scheme == sc & tab$gate %in% "Divergent" & !(tab$zero_fit %in% TRUE))
-    if (!length(i)) next
-    ds <- ifelse(tab$D_lo[i] > 0, 1, ifelse(tab$D_hi[i] < 0, -1, 0))
-    cl <- dir_class(tab$theta_lo[i], tab$theta_hi[i], sub("_xi$", "", sc), w, ds)
-    tab$class[i] <- cl$class; tab$lean_1[i] <- cl$lean_1; tab$lean_2[i] <- cl$lean_2
-  }
-  tab$class[tab$gate %in% "Conserved"] <- ifelse(grepl("^trans_inh", tab$scheme[tab$gate %in% "Conserved"]), "No trans difference", "Conserved")
-  tab$class[tab$gate %in% "Inconclusive"] <- "Inconclusive"
-  tab$class[tab$zero_fit %in% TRUE & (is.na(tab$gate) | tab$gate %in% "Divergent")] <- "Zero fit"     # untested or divergent with no direction
-  tab$class[tab$failed_fit %in% TRUE] <- "Failed fit"
-  tab$class_label <- ifelse(tab$class %in% "Leaning", paste0("Leaning: ", tab$lean_1, " / ", tab$lean_2), tab$class)
-  srel <- (tab$qR_S < sig) %in% TRUE
-  tab$k <- ifelse(srel, tab$D / tab$S, NA_real_)
-  tab
-}
-
-## dir_stage_genes: the genes of a long table of dir_contrasts_one() rows whose family continues to the next stage: some row of the family has a relevance or
-## equivalence test of A, B, S or D at the main margin with n0 below n0_min, so its outcome may still change. B_only restricts to the genes whose family ran
-## that many replicates.
-dir_stage_genes <- function(tab, family, n0_min, B_only = NULL) {
-  t <- tab[tab$quantity %in% .DIR.FAMILY[[family]], ]
-  if (!is.null(B_only)) t <- t[t$n_boot == B_only, ]
-  n0 <- as.matrix(t[c(paste0("n0R_", c("A", "B", "S", "D")), paste0("n0E_", c("A", "B", "S", "D")))])
-  unique(t$gene[rowSums(n0 < n0_min, na.rm = TRUE) > 0])
 }
 
 ## ============================================================

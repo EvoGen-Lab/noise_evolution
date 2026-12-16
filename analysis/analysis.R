@@ -778,15 +778,16 @@ GATES <- as.matrix(GENE.TABLE[match(GENES.INFER, GENE.TABLE$gene), grep("^(mean|
 colnames(GATES) <- sub("_valid$", "", colnames(GATES)); rownames(GATES) <- GENES.INFER
 
 ## ---- The staged bootstrap (Methods: Bootstrap tests of significance) ----
-## Replicates are drawn in stages. Every gene gets N.BOOT.STAGE[1] replicates; a family (the mean contrasts, or those that need a dispersion fit) whose tested
-## contrasts all have n0 >= STAGE.N0[1] stops, and the rest get N.BOOT.STAGE[2] fresh replicates; after them a family with n0 >= STAGE.N0[2] in every contrast
-## stops and the rest get N.BOOT.STAGE[3] fresh replicates. The p-value and interval of each contrast come from its gene's final stage, the mean and the
+## Replicates are drawn in stages. Every gene gets N.BOOT.STAGE[1] replicates; a family (the mean contrasts, or those that need a dispersion fit) whose sign
+## tests and equivalence tests all have n0 >= STAGE.N0[1] stops, and the rest get N.BOOT.STAGE[2] fresh replicates; after them a family with n0 >= STAGE.N0[2]
+## in every test stops and the rest get N.BOOT.STAGE[3] fresh replicates (stage_genes()); a small n0 in an equivalence test marks a gene near equivalence,
+## whose split may still change, so it continues as a near-significant gene does. The p-value and interval of each contrast come from its gene's final stage, the mean and the
 ## dispersion family staged separately, so a mean contrast that needs more replicates forces no dispersion refits. Each stage's draws come from its own draw
 ## plan (make_draw_plan(): parents and undivided hybrid cells resampled, each copy keeping its partition memberships, draw b seeded from the plan's seed and b),
 ## so the jobs draw their own indices and later stages are fresh. Stage 1 runs N.BOOT.REP seed replicates; replicate 1 is the first stage and the others
 ## check seed adequacy.
 N.BOOT.STAGE <- c(N.BOOT, 10000, 100000)    # replicates of the three stages
-STAGE.N0     <- c(40, 50)                   # a family continues while some tested contrast has n0 below this (p about 0.08 at 1,000, 0.01 at 10,000)
+STAGE.N0     <- c(40, 50)                   # a family continues while some sign or equivalence test has n0 below this (sign test p about 0.08 at 1,000, 0.01 at 10,000)
 N.STAGE.ARRAY <- 20                         # gene blocks of stages 3 to 5, one array task each (gene_boot_stage.sub --array=1-20)
 DRAW.SPLITS <- list(HYC = SPLIT.IDX.MEAN$c, HYC.N = SPLIT.IDX.DISP$c, HYC.K = SPLIT.IDX.KBAL$c, HYC.Z = SPLIT.IDX.BSIZE$c)
 BOOT.PLANS <- list(rep = lapply(SEED.BOOT + seq_len(N.BOOT.REP) - 1, function(seed) make_draw_plan(NCELLS, N.BOOT.STAGE[1], seed, splits = DRAW.SPLITS)),
@@ -795,6 +796,23 @@ BOOT.PLANS <- list(rep = lapply(SEED.BOOT + seq_len(N.BOOT.REP) - 1, function(se
 ## The first-stage draws as index lists, for gene_cond.R, which conditions on exactly these replicates (plan_draw() gives the same draws in gene_boot.R).
 DRAWS.STAGE1 <- make_draws(NCELLS, N.BOOT.STAGE[1], SEED.BOOT, splits = DRAW.SPLITS)
 
+## Margins of the classes (Methods: Classification). An equivalence test asks whether a contrast lies within +-delta of zero (equiv_boot_p()). The log2
+## dispersion and burst size take delta = log2(1.15), a 15% change, the effect the power analysis was designed to detect (burst frequency, alpha = 1 / phi, has
+## the dispersion's log2 contrasts with the sign reversed and so the same margin); kinetic balance, kappa = 1 / (mu phi^2), carries phi squared and takes twice
+## that. The mean takes the margin that is the same multiple of its median SE as the dispersion margin is of the dispersion's, so the mean and the noise are
+## tested alike: delta_mu = delta_phi median SE(log2 mu) / median SE(log2 phi), each SE that of the parental contrast (the pilot SEs of the two parents
+## combined), the median over the pilot genes (for the dispersion, those with no zero or failed replicate, PILOT.RESOLVED). The pilot fixes the margins before
+## any bootstrap job, and the jobs compute the equivalence p-values with them.
+CLASS.DELTA.PHI <- log2(1.15)
+CLASS.MARGIN <- local({
+  res <- PILOT.SE$gene %in% PILOT.RESOLVED
+  se_mu  <- median(sqrt(PILOT.SE$MIX.SC_logmu_se^2 + PILOT.SE$MIX.SE_logmu_se^2), na.rm = TRUE)
+  se_phi <- median(sqrt(PILOT.SE$MIX.SC_logdisp_se^2 + PILOT.SE$MIX.SE_logdisp_se^2)[res], na.rm = TRUE)
+  c(mean = CLASS.DELTA.PHI * se_mu / se_phi, disp = CLASS.DELTA.PHI, bsize = CLASS.DELTA.PHI, kbal = 2 * CLASS.DELTA.PHI)
+})
+stopifnot(all(names(CLASS.MARGIN) == .CLASS.QUANTITIES), all(is.finite(CLASS.MARGIN) & CLASS.MARGIN > 0))
+cat("Margins of the equivalence tests (log2):\n"); print(round(CLASS.MARGIN, 4))
+
 ## ---- Cluster round trip 1: Rscript gene_boot.R, stage 1 (job array, one task per seed replicate) ----
 ## gene_boot.R reads gene_boot_inputs.rda and writes gene_boot_output_<k>of<K>.rda (BOOT.CONTRASTS) for seed replicate k, unshifted.
 ## Every p-value is the bootstrap sign test on these replicates (sign_boot_p(), Methods: Tests of contrasts), computed in the job beside each estimate and interval,
@@ -802,8 +820,8 @@ DRAWS.STAGE1 <- make_draws(NCELLS, N.BOOT.STAGE[1], SEED.BOOT, splits = DRAW.SPL
 ## The cluster scripts read the objects under their plain names, with GENES the genes to run, so the inputs are saved from an environment that
 ## holds the inference-set objects under those names.
 JOB.INPUTS <- list2env(list(CONTRAST.MATS = CONTRAST.MATS.INFER, CONTRAST.EXPOS = CONTRAST.EXPOS, CONTRAST.FITS = CONTRAST.FITS.INFER, GENES = GENES.INFER,
-                            BOOT.PLANS = BOOT.PLANS, N.BOOT = N.BOOT, CONTRAST.ETAS = CONTRAST.ETAS, GATES = GATES))
-save(list = c("CONTRAST.MATS", "CONTRAST.EXPOS", "CONTRAST.FITS", "GENES", "BOOT.PLANS", "N.BOOT", "CONTRAST.ETAS", "GATES"), envir = JOB.INPUTS, file = file.path(INPUT.DIR, "gene_boot_inputs.rda"))
+                            BOOT.PLANS = BOOT.PLANS, N.BOOT = N.BOOT, CONTRAST.ETAS = CONTRAST.ETAS, GATES = GATES, CLASS.MARGIN = CLASS.MARGIN))
+save(list = c("CONTRAST.MATS", "CONTRAST.EXPOS", "CONTRAST.FITS", "GENES", "BOOT.PLANS", "N.BOOT", "CONTRAST.ETAS", "GATES", "CLASS.MARGIN"), envir = JOB.INPUTS, file = file.path(INPUT.DIR, "gene_boot_inputs.rda"))
 BOOT.CONTRASTS.REPS.INFER <- load_replicates("gene_boot", "BOOT.CONTRASTS", N.BOOT.REP, expected = length(GENES.INFER))
 stopifnot(identical(sort(BOOT.CONTRASTS.REPS.INFER[[1]]$gene), sort(GENES.INFER)))
 ## ---- end cluster round trip 1 ----
@@ -909,15 +927,17 @@ write.csv(GENE.SET.SIZES,         file.path(TABLE.DIR, "gene_set_sizes.csv"),   
 ## trans, mid (Delta_dom), par_sc and par_se (Delta_H,Pc and Delta_H,Pe) and inh_c and inh_e (the allelic inheritance contrasts); every mode on the hybrid alleles
 ## but cis uses the trans cells. log2 theta = -log2 phi, so it takes the disp estimate with its sign reversed and the disp p-value. A replicate at a zero mean or
 ## dispersion stays in the draws as +-Inf, so a log2 interval can be one-sided or unbounded. The a<quantity>_<mode> columns are the same contrasts after the
-## shared shift (DOM.SHIFT), in the modes it moves (.SHIFT.QUANTITIES); k_<quantity>_* and kt_<quantity>_* the degrees of dominance from them. The w* columns
+## shared shift (DOM.SHIFT), in the modes it moves (.SHIFT.QUANTITIES); k_<quantity>_* and kt_<quantity>_* the degrees of dominance from them, descriptors
+## that enter no test. For the classified quantities (mean, disp, bsize, kbal), <quantity>_cmt_* is cis minus trans with its sign-test p-value, and _pe the
+## equivalence p-value against CLASS.MARGIN of every contrast the classes use (total, cis, trans, cmt and the shifted hybrid contrasts). The w* columns
 ## repeat the dispersion quantities with the weighted method of moments (Methods Appendix C) on the same resamples, estimates and intervals only, and
 ## w<quantity>_<mode>_flag marks a moment estimate outside the Cox-Reid percentile interval. A contrast the observed fits do not define (GATES) is NA throughout.
 ## The SE, interval and p-value of each contrast come from its gene's final bootstrap stage, the mean family and the dispersion family staged separately
-## (n_boot_mean, n_boot_disp: 1,000, 10,000 or 100,000 replicates); the moment columns and the mean-dispersion correlations come from the first stage. The k
-## columns of a gene classed by k_P or k_T come from stage 5 (n_boot_k), with the interval at the false coverage-statement level (_flo, _fhi); fs_<dataset>_*
-## count the fitted, boundary and failed refits of the final stage.
-## PR holds the p-values with their BH q-values (Methods: Multiple testing): one family per p column, every contrast (the parental and inheritance contrasts
-## included) and every quantity, before and after the shared shift, each adjusted over the genes that have a p-value in it.
+## (n_boot_mean, n_boot_disp: 1,000, 10,000 or 100,000 replicates); the moment columns and the mean-dispersion correlations come from the first stage;
+## fs_<dataset>_* count the fitted, boundary and failed refits of the final stage.
+## PR holds the sign-test p-values with their BH q-values (Methods: Multiple testing): one family per p column, every contrast (the parental and inheritance
+## contrasts included) and every quantity, before and after the shared shift, each adjusted over the genes that have a p-value in it. The equivalence p-values
+## (_pe) and the split tests of the classes are adjusted within the branches of the classification instead (classify_two_test(), Section 3).
 BURST.CONTRASTS.INFER <- cbind(BOOT.CONTRASTS.INFER, log2_mu_H = unname(DOM.ADJ.X[BOOT.CONTRASTS.INFER$gene]), dom_calibrator = DOM.ADJ.CAL[match(BOOT.CONTRASTS.INFER$gene, BOOT.STAGE1$gene)],
                                dom_shift = unname(DOM.SHIFT[BOOT.CONTRASTS.INFER$gene]))
 PR.INFER <- local({
@@ -925,44 +945,6 @@ PR.INFER <- local({
   for (nm in setdiff(names(df), "gene")) df[[sub("_p$", "_q", nm)]] <- p.adjust(df[[nm]], method = "BH")
   df
 })
-
-## ---- Cluster round trip 5: Rscript gene_boot.R with GENE_BOOT_STAGE=5 (job array over gene blocks, gene_boot_stage.sub) ----
-## The degrees of dominance place the genes that both tests select (the reference contrast, total or trans, and the shifted Delta_dom) by the percentile interval
-## of k_P or k_T at level 1 - a, a = 0.05 N_sel / N_test, the false coverage-statement rate of the family (Benjamini and Yekutieli 2005,
-## https://doi.org/10.1198/016214504000001907; classify_dom()). This level leaves few replicates in each tail, so every selected gene gets the k distribution of the
-## 100,000 draws of the stage-4 plan: fresh replicates for a gene whose dispersion family stopped before the last stage, and the very replicates of its stage 4
-## for a gene that reached it (checked below). K.LEVEL holds a for each k family (k_<quantity>, kt_<quantity>); the stage adds the interval at that level
-## (_flo, _fhi). The p-values stay as they are.
-K.LEVEL <- numeric(0); K.SELECT <- list()
-for (q in names(.NB.QUANTITIES)) for (ref in c("total", "trans")) {
-  qr <- PR.INFER[[paste0(dom_col(q, ref), "_q")]]; qd <- PR.INFER[[paste0(dom_col(q, "mid"), "_q")]]
-  tested <- !is.na(qr) & !is.na(qd); both <- tested & qr < 0.05 & qd < 0.05
-  nm <- paste0(if (ref == "total") "k_" else "kt_", q)
-  K.LEVEL[[nm]] <- if (any(both)) 0.05 * sum(both) / sum(tested) else NA_real_
-  K.SELECT[[nm]] <- PR.INFER$gene[both]
-}
-K.GENES <- PR.INFER$gene[PR.INFER$gene %in% unlist(K.SELECT)]
-local({
-  STAGE.JOBS <- list(disp = K.GENES); STAGE.PLAN <- "stage4"; K.LEVEL <- K.LEVEL[is.finite(K.LEVEL)]
-  STAGE.KEY <- list(stage = 5, jobs = STAGE.JOBS, plan = BOOT.PLANS$stage4[c("seed", "B")], shift = DOM.SHIFT, level = K.LEVEL)
-  save(STAGE.JOBS, STAGE.PLAN, STAGE.KEY, N.STAGE.ARRAY, K.LEVEL, file = file.path(INPUT.DIR, "gene_stage5_inputs.rda"))
-  BOOT.K <<- load_stage_blocks(5, N.STAGE.ARRAY, STAGE.KEY, "BOOT.K")$BOOT.K
-})
-stopifnot(setequal(BOOT.K$gene, K.GENES))
-## ---- end cluster round trip 5 ----
-## A gene whose dispersion family reached stage 4 has the same k replicates in stage 5, so its k distribution must repeat exactly.
-local({
-  i <- match(BOOT.K$gene, BURST.CONTRASTS.INFER$gene); same <- BURST.CONTRASTS.INFER$n_boot_disp[i] == N.BOOT.STAGE[3]
-  cols <- intersect(grep("^kt?_.*_(F|G)(m1|0|1)$", names(BOOT.K), value = TRUE), names(BURST.CONTRASTS.INFER))
-  if (any(same)) stopifnot("stage 5 does not repeat the stage-4 k replicates" = isTRUE(all.equal(BOOT.K[same, cols], BURST.CONTRASTS.INFER[i[same], cols], check.attributes = FALSE)))
-})
-BURST.CONTRASTS.INFER <- local({
-  bc <- BURST.CONTRASTS.INFER; i <- match(BOOT.K$gene, bc$gene)
-  for (k in setdiff(names(BOOT.K), c("gene", "n_boot"))) { if (!k %in% names(bc)) bc[[k]] <- NA_real_; bc[[k]][i] <- BOOT.K[[k]] }
-  bc$n_boot_k <- NA_real_; bc$n_boot_k[i] <- BOOT.K$n_boot
-  bc
-})
-cat("Miscoverage level a of the k intervals by family, and genes selected:\n"); print(data.frame(family = names(K.LEVEL), a = K.LEVEL, selected = lengths(K.SELECT)[names(K.LEVEL)], row.names = NULL), digits = 3)
 
 ## Fit status of every contrast dataset: the observed fits and the bootstrap refits of the final stage of the dispersion family, each fitted (phi > 0), on the
 ## boundary (phi = 0, from the zero rule or from truncation after the split correction) or failed (no finite phi; a failed refit counts as zero).
@@ -974,139 +956,6 @@ FIT.STATUS.COUNTS <- do.call(rbind, lapply(.CONTRAST.GROUPS, function(grp) {
 }))
 cat("Fit status by dataset (observed genes; bootstrap refits summed over genes and replicates):\n"); print(FIT.STATUS.COUNTS, row.names = FALSE)
 write.csv(FIT.STATUS.COUNTS, file.path(TABLE.DIR, "fit_status_counts.csv"), row.names = FALSE)
-
-## 2.4 Classification by direction (spec "Classification by direction", claude.ai artifact Y9Vn84qUaxXJVf8ZebEJEr)
-# Each scheme writes a difference as two parts, A and B, from Pe toward Pc, with the diagonals S (size) and D (imbalance): cis/trans (A cis, B trans),
-# inheritance (A = H - Pe, B = Pc - H) and trans inheritance (A = He - Pe, B = Pc - Hc), for the mean, the dispersion, burst frequency alpha, burst size and
-# kinetic balance. Relevance and equivalence tests against a margin delta gate each gene (Divergent, Conserved, Inconclusive); a divergent gene's class comes
-# from its direction theta = atan2(B, A) mod 180 and the interval of theta against bands of half-width w around the class landmarks (dir_class()). A and B come
-# from disjoint hybrid cells, redrawn at random in every replicate (dir_draw()), so they are independent; S, D, the point estimates and p use all cells.
-
-# Margins. delta_phi = log2(1.15), the change the power analysis was designed to detect; every other quantity gets the margin that is the same multiple of its
-# own median SE of S (the total contrast on all cells, pooled over the pilot genes as the partition fractions are), so each margin is equally detectable.
-# alpha = 1 / phi has the dispersion's SE. Sensitivity: every margin times DIR.DELTA.MULT.
-DIR.DELTA <- local({
-  res <- PILOT.SE$gene %in% PILOT.RESOLVED; stems <- c(mean = "logmu", disp = "logdisp", bsize = "logbsize", kbal = "logkbal")
-  se <- vapply(names(stems), function(q) median(sqrt(PILOT.SE[[paste0("MIX.SC_", stems[[q]], "_se")]]^2 + PILOT.SE[[paste0("MIX.SE_", stems[[q]], "_se")]]^2)[res | q == "mean"], na.rm = TRUE) / log(2), numeric(1))
-  se[["alpha"]] <- se[["disp"]]
-  DIR.DELTA.PHI * se[names(.DIR.Q)] / se[["disp"]]
-})
-cat("Margins delta (log2) by quantity, scaled by the median SE of S:\n"); print(round(DIR.DELTA, 4))
-
-# Cell sets. The cis fraction chi of each partition is the existing balance of cis and trans (SPLIT.FRAC). The trans cells are divided again into an A set
-# and a B set for each inheritance scheme at the share f that makes Var A = Var B (dir_ab_fraction()), from the pooled pilot variances: the parental term
-# of A is Pe and of B is Pc; the hybrid term is the per-genome hybrid H for inheritance and the single allele (He for A, Hc for B) for trans inheritance. When
-# the parents differ in precision by more than the hybrid cells can offset, the more precise parent is thinned to the fraction t for those tests.
-DIR.CHI <- c(mean = SPLIT.FRAC$f_mean, disp = SPLIT.FRAC$f_disp, kbal = SPLIT.FRAC$f_kbal, bsize = SPLIT.FRAC$f_bsize)
-DIR.AB <- list()
-for (p in names(DIR.CHI)) {
-  stem <- c(mean = "logmu", disp = "logdisp", kbal = "logkbal", bsize = "logbsize")[[p]]
-  ok <- if (p == "mean") rep(TRUE, nrow(PILOT.SE)) else PILOT.SE$gene %in% PILOT.RESOLVED
-  v <- vapply(c(Pe = "MIX.SE", Pc = "MIX.SC", He = "HYB.SE", Hc = "HYB.SC"), function(k) median(PILOT.SE[[paste0(k, "_", stem, "_se")]][ok]^2, na.rm = TRUE), numeric(1))
-  n_h <- ncol(HYB.SC); n_t <- (1 - DIR.CHI[[p]]) * n_h
-  u_h <- n_h * median(0.25 * (PILOT.SE[[paste0("HYB.SC_", stem, "_se")]]^2 + PILOT.SE[[paste0("HYB.SE_", stem, "_se")]]^2 + 2 * PILOT.SE[[paste0("HYB_", stem, "_cov")]])[ok], na.rm = TRUE)
-  DIR.AB[[p]] <- rbind(inh = dir_ab_fraction(v[["Pe"]], v[["Pc"]], u_h, u_h, n_t), tinh = dir_ab_fraction(v[["Pe"]], v[["Pc"]], n_h * v[["He"]], n_h * v[["Hc"]], n_t))
-}
-rm(p, stem, ok, v, n_h, n_t, u_h)
-DIR.ALLOCATION <- do.call(rbind, lapply(names(DIR.AB), function(p) data.frame(partition = p, chi = DIR.CHI[[p]], scheme = rownames(DIR.AB[[p]]), DIR.AB[[p]], row.names = NULL)))
-cat("A/B allocation of the trans cells (f = share for A) and parental thinning (t):\n"); print(DIR.ALLOCATION, digits = 3, row.names = FALSE)
-write.csv(DIR.ALLOCATION, file.path(TABLE.DIR, "direction_allocation.csv"), row.names = FALSE)
-
-# Draw plans of the three stages (fresh seeds), the inputs on all cells of the four groups, and the shared shift for the centred inheritance schemes (Delta_dom
-# centring is an open item; both versions are reported, inheritance_xi and trans_inh_xi with Xi).
-DIR.NC <- c(Pc = ncol(CONTRAST.MATS.INFER$MIX.SC), Pe = ncol(CONTRAST.MATS.INFER$MIX.SE), H = ncol(CONTRAST.MATS.INFER$HYB.SC))
-DIR.PLANS <- list(stage1 = make_dir_plan(DIR.NC, N.BOOT.STAGE[1], SEED.BOOT + 3000, DIR.CHI, DIR.AB),
-                  stage2 = make_dir_plan(DIR.NC, N.BOOT.STAGE[2], SEED.BOOT + 4000, DIR.CHI, DIR.AB),
-                  stage3 = make_dir_plan(DIR.NC, N.BOOT.STAGE[3], SEED.BOOT + 5000, DIR.CHI, DIR.AB))
-N.DIR.ARRAY <- 20           # gene blocks of gene_dir.R, one array task each (gene_dir.sub --array=1-20)
-local({
-  g4 <- c("MIX.SC", "MIX.SE", "HYB.SC", "HYB.SE")
-  DIR.MATS <- CONTRAST.MATS.INFER[g4]; DIR.EXPOS <- CONTRAST.EXPOS[g4]; DIR.ETAS <- CONTRAST.ETAS[g4]; DIR.FITS <- CONTRAST.FITS.INFER[g4]; GENES <- GENES.INFER
-  save(DIR.MATS, DIR.EXPOS, DIR.ETAS, DIR.FITS, GENES, DIR.PLANS, DIR.DELTA, DOM.SHIFT, file = file.path(INPUT.DIR, "gene_dir_inputs.rda"))
-})
-
-## ---- Cluster round trips: Rscript gene_dir.R with GENE_DIR_STAGE = 1, 2, 3 (job arrays over gene blocks, gene_dir.sub) ----
-## Stage 1 runs every gene; a family (the mean, or the dispersion quantities) continues to 10,000 fresh replicates while some margin test of A, B, S or D at the
-## main margin has n0 < STAGE.N0[1] (its outcome may still change), and to 100,000 while n0 < STAGE.N0[2] (dir_stage_genes()). A later stage's rows replace the
-## earlier ones for the genes that reached it.
-DIR.TABLE.INFER <- NULL; DIR.STAGE.GENES <- list()
-for (st in 1:3) {
-  DIR.JOBS <- if (st == 1) list(mean = GENES.INFER, disp = GENES.INFER) else
-    lapply(setNames(names(.DIR.FAMILY), names(.DIR.FAMILY)), function(fam) dir_stage_genes(DIR.TABLE.INFER, fam, STAGE.N0[st - 1], N.BOOT.STAGE[st - 1]))
-  DIR.PLAN <- paste0("stage", st); THETA.TAIL <- NULL
-  DIR.KEY <- list(stage = st, jobs = DIR.JOBS, plan = DIR.PLANS[[DIR.PLAN]][c("seed", "B")], delta = DIR.DELTA, shift = DOM.SHIFT)
-  DIR.STAGE.GENES[[DIR.PLAN]] <- DIR.JOBS
-  cat(sprintf("Direction stage %d: %d genes for the mean, %d for the dispersion family (%d replicates)\n", st, length(DIR.JOBS$mean), length(DIR.JOBS$disp), N.BOOT.STAGE[st]))
-  save(DIR.JOBS, DIR.PLAN, DIR.KEY, N.DIR.ARRAY, THETA.TAIL, file = file.path(INPUT.DIR, sprintf("gene_dir_stage%d_inputs.rda", st)))
-  DIR.OUT <- NULL
-  for (k in seq_len(N.DIR.ARRAY)) {
-    f <- sprintf("gene_dir_stage%d_output_%dof%d.rda", st, k, N.DIR.ARRAY); e <- new.env()
-    load_cluster_output(file.path(OUTPUT.DIR, f), sprintf("gene_dir.R (stage %d)", st), envir = e)
-    check_cluster_key(e$DIR.KEY, DIR.KEY, f, sprintf("gene_dir.R (stage %d)", st))
-    DIR.OUT <- rbind(DIR.OUT, e$DIR.OUT)
-  }
-  key_new <- paste(DIR.OUT$gene, DIR.OUT$quantity, DIR.OUT$scheme)
-  DIR.TABLE.INFER <- rbind(DIR.TABLE.INFER[!(paste(DIR.TABLE.INFER$gene, DIR.TABLE.INFER$quantity, DIR.TABLE.INFER$scheme) %in% key_new), ], DIR.OUT)
-}
-rm(st, DIR.JOBS, DIR.PLAN, THETA.TAIL, DIR.KEY, DIR.OUT, key_new)
-## ---- end cluster round trips 1 to 3 ----
-
-# Gate and false coverage-statement rate at the main margin. The theta intervals are built only for divergent genes, so their level is 1 - 2 alpha_FCR with
-# alpha_FCR = 0.05 N_div / N_test per quantity and scheme; the factor 2 makes inclusion in a band an equivalence test at alpha_FCR.
-DIR.PRE <- dir_classify_table(DIR.TABLE.INFER)
-DIR.ALPHA.FCR <- tapply(DIR.PRE$alpha_fcr, paste(DIR.PRE$quantity, DIR.PRE$scheme, sep = "|"), function(a) a[1])
-DIR.DIVERGENT <- lapply(setNames(names(.DIR.FAMILY), names(.DIR.FAMILY)), function(fam) unique(DIR.PRE$gene[DIR.PRE$quantity %in% .DIR.FAMILY[[fam]] & DIR.PRE$gate %in% "Divergent"]))
-
-## ---- Cluster round trip 4: Rscript gene_dir.R with GENE_DIR_STAGE = 4 (gene_dir.sub) ----
-## The divergent genes get the theta intervals of the 100,000 draws of the stage-3 plan at tail alpha_FCR (THETA.TAIL, by quantity and scheme): fresh replicates
-## for a gene whose family stopped earlier, the very replicates of its stage 3 for one that reached it (checked below on the A, B, S and D intervals).
-local({
-  DIR.JOBS <- DIR.DIVERGENT; DIR.PLAN <- "stage3"; THETA.TAIL <- DIR.ALPHA.FCR[is.finite(DIR.ALPHA.FCR) & DIR.ALPHA.FCR > 0]
-  DIR.KEY <- list(stage = 4, jobs = DIR.JOBS, plan = DIR.PLANS$stage3[c("seed", "B")], delta = DIR.DELTA, shift = DOM.SHIFT, tail = THETA.TAIL)
-  save(DIR.JOBS, DIR.PLAN, DIR.KEY, N.DIR.ARRAY, THETA.TAIL, file = file.path(INPUT.DIR, "gene_dir_stage4_inputs.rda"))
-  out <- NULL
-  for (k in seq_len(N.DIR.ARRAY)) {
-    f <- sprintf("gene_dir_stage4_output_%dof%d.rda", k, N.DIR.ARRAY); e <- new.env()
-    load_cluster_output(file.path(OUTPUT.DIR, f), "gene_dir.R (stage 4)", envir = e)
-    check_cluster_key(e$DIR.KEY, DIR.KEY, f, "gene_dir.R (stage 4)")
-    out <- rbind(out, e$DIR.OUT)
-  }
-  DIR.THETA4 <<- out
-})
-## ---- end cluster round trip 4 ----
-DIR.TABLE.INFER <- local({
-  t <- DIR.TABLE.INFER; i <- match(paste(DIR.THETA4$gene, DIR.THETA4$quantity, DIR.THETA4$scheme), paste(t$gene, t$quantity, t$scheme))
-  same <- t$n_boot[i] == N.BOOT.STAGE[3]
-  cols <- c("A_lo", "A_hi", "B_lo", "B_hi", "S_lo", "S_hi", "D_lo", "D_hi")
-  if (any(same)) stopifnot("stage 4 does not repeat the stage-3 replicates" = isTRUE(all.equal(DIR.THETA4[same, cols], t[i[same], cols], check.attributes = FALSE)))
-  div <- paste(t$gene, t$quantity, t$scheme)[i] %in% paste(DIR.PRE$gene, DIR.PRE$quantity, DIR.PRE$scheme)[DIR.PRE$gate %in% "Divergent"]
-  t[i[div], c("theta_lo", "theta_hi", "theta_tail", "theta_undef")] <- DIR.THETA4[div, c("theta_lo", "theta_hi", "theta_tail", "theta_undef")]
-  t
-})
-
-# Classes at the main margin and band (DIR.CLASS), and the class counts at every margin multiplier and band width as the sensitivity check (DIR.SENS). The theta
-# intervals keep the level of the main margin in the sensitivity runs.
-DIR.CLASS <- dir_classify_table(DIR.TABLE.INFER)
-DIR.COUNTS <- as.data.frame(table(quantity = DIR.CLASS$quantity, scheme = DIR.CLASS$scheme, class = DIR.CLASS$class_label), stringsAsFactors = FALSE)
-DIR.COUNTS <- DIR.COUNTS[DIR.COUNTS$Freq > 0, ]
-DIR.SENS <- do.call(rbind, lapply(seq_along(DIR.DELTA.MULT), function(m) do.call(rbind, lapply(DIR.W.SENS, function(w) {
-  ct <- dir_classify_table(DIR.TABLE.INFER, m = m, w = w)
-  tb <- as.data.frame(table(quantity = ct$quantity, scheme = ct$scheme, class = ct$class), stringsAsFactors = FALSE)
-  cbind(delta_mult = DIR.DELTA.MULT[m], w = w, tb[tb$Freq > 0, ])
-}))))
-cat("Classes by direction (main margin, w = ", DIR.W, " degrees):\n", sep = ""); print(DIR.COUNTS, row.names = FALSE)
-
-# Checks of the design: genes whose all-cell estimate of A or B falls outside its split-based interval; the balance of Var A and Var B (median ratio near 1);
-# the correlation of A and B with the split (near 0) and on all cells (negative for cis/trans and inheritance); the share of resolved genes toward Pc and Pe.
-DIR.CHECKS <- do.call(rbind, lapply(split(DIR.CLASS, paste(DIR.CLASS$quantity, DIR.CLASS$scheme)), function(d) data.frame(
-  quantity = d$quantity[1], scheme = d$scheme[1], genes = nrow(d), out_A = sum(d$out_A, na.rm = TRUE), out_B = sum(d$out_B, na.rm = TRUE),
-  median_varA_over_varB = median(d$var_A / d$var_B, na.rm = TRUE), median_cor_AB_split = median(d$cor_AB, na.rm = TRUE), median_cor_AB_all = median(d$cor_AB_all, na.rm = TRUE),
-  toward_Pc = sum(grepl("Pc", d$class_label)), toward_Pe = sum(grepl("Pe", d$class_label)), contradictory = sum(d$contradictory, na.rm = TRUE), row.names = NULL)))
-cat("Checks of the direction classification:\n"); print(DIR.CHECKS, digits = 3, row.names = FALSE)
-write.csv(DIR.CLASS, file.path(TABLE.DIR, "direction_classes.csv"), row.names = FALSE)
-write.csv(DIR.COUNTS, file.path(TABLE.DIR, "direction_class_counts.csv"), row.names = FALSE)
-write.csv(DIR.SENS, file.path(TABLE.DIR, "direction_sensitivity.csv"), row.names = FALSE)
-write.csv(DIR.CHECKS, file.path(TABLE.DIR, "direction_checks.csv"), row.names = FALSE)
 
 ## The shared shift reported by its median within equal-count deciles of log2 mu_H (all genes with a finite log2 mu_H), with the calibrator count and the median
 ## Delta_dom(log2 phi) of the calibrators before and after the shift in each decile; and per mode the median Delta_dom and the significant calls before and after.
@@ -1142,8 +991,8 @@ print(ANALYSIS.COUNTS, row.names = FALSE)
 write.csv(ANALYSIS.COUNTS, file.path(TABLE.DIR, "analysis_status_counts.csv"), row.names = FALSE)
 
 ## Which genes the later sections use. The effect tables (BURST.CONTRASTS, PR and the bootstrap tables) hold the whole inference set,
-## and every classification is made per comparison: a gene is classified for a quantity only when the contrasts it needs have a p-value (classify_reg()
-## needs cis and trans, classify_dom() the reference contrast (total or trans) and the shifted Delta_dom), and its class is NA otherwise. A quantity a gene's datasets cannot support is NA
+## and every classification is made per comparison: a gene is classified for a quantity only when the two primary contrasts of its scheme have a p-value
+## (classify_two_test(): cis and trans; the shifted H - Pe and H - Pc; the shifted He - Pe and Hc - Pc), and its class is NA otherwise. A quantity a gene's datasets cannot support is NA
 ## in the tables, and the plots and counts below drop such genes quantity by quantity. The objects that are indexed by position against GENES
 ## (the fits, the count matrices, the ploidy shifts) stay on GENES, the genes with informative means and phi > 0 in all 18 contrast datasets, which the sections that
 ## need every dataset (co-expression, intrinsic and extrinsic noise) use. The BH q-values come from the full inference set.
@@ -1408,8 +1257,7 @@ save(GENES, GENES.INFER, GENE.TABLE, SPLIT.FITS.W, CONTRAST.FITS.INFER, PLOIDY.S
      SPLIT.IDX.MEAN, SPLIT.IDX.DISP, SPLIT.IDX.KBAL, SPLIT.IDX.BSIZE, SPLIT.FRAC, PILOT.RESOLVED, PARTITION.REPORT, PILOT.LOGPHI.SE, APPENDIX.D, ROUTE.CHECK, PHI.MU.COR,
      STATE.PROGRAM, STATE.MEMBERS, STATE.COND, STATE.SCORE.SUMMARY, COND.CONTRASTS, STATE.FLAG.SUMMARY, STATE.FLAGGED, STATE.FLAG.SIG,
      PILOT.PRECISION, DROPOUT.AIC, DOM.ADJ.SUMMARY, DOM.ADJ.SIG, DOM.ADJ.CAL, DOM.SHIFT, DOM.SHIFT.COEF, DOM.SHIFT.DECILES, BOOT.STAGE1,
-     N.BOOT.STAGE, STAGE.N0, STAGE.GENES, BOOT.STAGE.COUNTS, K.LEVEL, K.SELECT, FIT.STATUS.COUNTS,
-     DIR.DELTA, DIR.CHI, DIR.AB, DIR.ALLOCATION, DIR.STAGE.GENES, DIR.TABLE.INFER, DIR.ALPHA.FCR, DIR.CLASS, DIR.COUNTS, DIR.SENS, DIR.CHECKS,
+     N.BOOT.STAGE, STAGE.N0, STAGE.GENES, BOOT.STAGE.COUNTS, FIT.STATUS.COUNTS, CLASS.DELTA.PHI, CLASS.MARGIN,
      file = ckpt_path(2))
 
 console_start(3)
@@ -1419,16 +1267,47 @@ set.seed(SEED.SECTION + 3)
 ##############################################################################
 # Built on BURST.CONTRASTS (effects) and PR (sign-test p-values and BH q-values)
 
-## 3.1 Regulatory classification: mean, dispersion, burst size,
-## kinetic balance
+## 3.1 Classification: mean, dispersion, burst size, kinetic balance
+# Methods: Classification. Each scheme classifies a gene from two primary contrasts tested for a difference by the sign test (BH over the genome, PR):
+# regulation from cis and trans, inheritance from the per-genome hybrid against each parent (H - Pe and H - Pc), trans inheritance from each hybrid allele
+# against its own parent (He - Pe and Hc - Pc), the hybrid contrasts after the shared shift. Equivalence tests against the margin of the quantity
+# (CLASS.MARGIN) split the outcomes: a gene that differs in neither primary is Conserved only when both are equivalent to zero, and Inconclusive otherwise; a
+# gene that differs in one is placed only when the other is equivalent to zero; a gene that differs in both is split by X - Y (cis - trans, the total, or the
+# trans contrast) when the two share a sign and by X + Y (the total, or Delta_dom) when they oppose (classify_two_test()). Each split test is adjusted by BH
+# over the genes of its branch. The group (REG.VEC, DOM.VEC, TDOM.VEC) is the outcome of the two primary tests; the class adds every split. The share of cis
+# (pct_cis) and the degrees of dominance (k, k_trans) are descriptors only.
 # REG.VEC$kbal classifies kbal (= -mean - 2 disp, the log2 of theta / b), the rotated quantity that
 # replaces a direct disp-vs-bsize comparison everywhere one would
 # otherwise be tempted below: disp and bsize are not independent
 # (bsize = mean + disp by construction), so classifying and comparing
 # them side by side mostly re-tests the size of disp's own variance
 # across genes, not biology. kbal and mean are the well-posed pair.
-QUANTITIES <- c("mean", "disp", "bsize", "kbal")
-REG.VEC <- lapply(setNames(QUANTITIES, QUANTITIES), function(q) reg_class_vec(BURST.CONTRASTS, PR, q))
+QUANTITIES <- .CLASS.QUANTITIES
+CLASS.GRID <- expand.grid(quantity = QUANTITIES, scheme = names(.TWO.TEST.LABELS), stringsAsFactors = FALSE)
+CLASS.TABLE <- do.call(rbind, Map(two_test_class, quantity = CLASS.GRID$quantity, scheme = CLASS.GRID$scheme, MoreArgs = list(BURST.CONTRASTS = BURST.CONTRASTS, PR = PR)))
+REG.VEC <- lapply(setNames(QUANTITIES, QUANTITIES), function(q) CLASS.TABLE$group[CLASS.TABLE$quantity == q & CLASS.TABLE$scheme == "regulation"])
+stopifnot(all(CLASS.TABLE$group[CLASS.TABLE$scheme == "regulation"] %in% c(REG.CLASS, "Ambiguous", NA)), all(CLASS.TABLE$group[CLASS.TABLE$scheme != "regulation"] %in% c(DOM.CLASS, "Ambiguous", NA)),
+          all(CLASS.TABLE$class[CLASS.TABLE$scheme == "regulation"] %in% c(REG.FINE.CLASS, "Ambiguous", NA)), all(CLASS.TABLE$class[CLASS.TABLE$scheme == "inheritance"] %in% c(DOM.FINE.CLASS, "Ambiguous", NA)),
+          all(CLASS.TABLE$class[CLASS.TABLE$scheme == "trans_inh"] %in% c(TDOM.FINE.CLASS, "Ambiguous", NA)))
+# Counts of every class by quantity and scheme, with the group each class belongs to, and every gene's class with its descriptor.
+CLASS.COUNTS <- local({
+  t <- CLASS.TABLE[!is.na(CLASS.TABLE$class), ]
+  ct <- aggregate(list(genes = rep(1L, nrow(t))), t[c("scheme", "quantity", "group", "class")], sum)
+  ct[order(match(ct$scheme, names(.TWO.TEST.LABELS)), match(ct$quantity, QUANTITIES), match(ct$class, unique(c(REG.FINE.CLASS, DOM.FINE.CLASS, TDOM.FINE.CLASS, "Ambiguous")))), ]
+})
+cat("Classes by scheme and quantity:\n"); print(CLASS.COUNTS, row.names = FALSE)
+write.csv(CLASS.COUNTS, file.path(TABLE.DIR, "class_counts.csv"), row.names = FALSE)
+write.csv(CLASS.TABLE, file.path(TABLE.DIR, "gene_classes.csv"), row.names = FALSE)
+
+## Figure S: the classes with every equivalence split, one panel per quantity and scheme, each bar in the colour of its group
+fig_pdf("extended/S_class_splits.pdf", 16, 15)
+par(mfrow = c(3, 4), mar = c(13, 4.5, 2, 1))
+for (sc in names(.TWO.TEST.LABELS)) for (q in QUANTITIES) {
+  lv <- switch(sc, regulation = REG.FINE.CLASS, inheritance = DOM.FINE.CLASS, trans_inh = TDOM.FINE.CLASS)
+  ct <- CLASS.TABLE[CLASS.TABLE$quantity == q & CLASS.TABLE$scheme == sc, ]; gcol <- if (sc == "regulation") COLOR.LIST.1 else COLOR.LIST.2
+  class_count_barplot(ct$class, lv, unname(gcol[ct$group[match(lv, ct$class)]]), paste0(QUANTITY.LABEL[[q]], ": ", sc))
+}
+dev.off()
 
 ## Figure 1: cis vs trans scatter above class counts, mean/dispersion/
 # burst size. Scatter row on top, class-count barplots below
@@ -1457,39 +1336,27 @@ for (md in c("total", "cis", "trans"))
   for (q in c("mean", "disp", "bsize")) sig_hist_panel(BURST.CONTRASTS, PR, md, q, SIG.HIST.YMAX[[md]][[q]])
 dev.off()
 
-## 3.3 Inheritance and trans dominance: mean, dispersion, burst size, kinetic balance
-# Methods: Dominance. Each gene is classified from the total contrast and the dominance contrast Delta_dom (the per-genome hybrid of the trans cells against the
-# midparent, after the shared shift for the noise quantities): Conserved, Additive, Over- or Underdominant, or, with both significant, placed by the percentile
-# interval of k = 2 Delta_dom / Delta_total at the false coverage-statement level (classify_dom()). TDOM.VEC applies the same scheme with the trans contrast in
-# place of the total contrast (k_trans), which classifies how the two parental trans environments combine in the hybrid.
-DOM.VEC  <- lapply(setNames(QUANTITIES, QUANTITIES), function(q) dom_class_vec(BURST.CONTRASTS, PR, q, "total"))
-TDOM.VEC <- lapply(setNames(QUANTITIES, QUANTITIES), function(q) dom_class_vec(BURST.CONTRASTS, PR, q, "trans"))
-DOM.FCR.LEVEL <- rbind(inheritance = vapply(DOM.VEC, function(v) attr(v, "fcr_level"), numeric(1)), trans_dominance = vapply(TDOM.VEC, function(v) attr(v, "fcr_level"), numeric(1)))
-cat("Miscoverage level a of the k intervals (interval level 1 - a = 1 - 0.05 N_sel / N_test):\n"); print(DOM.FCR.LEVEL, digits = 3)
-# Genes classified for each quantity. A class is NA when the contrasts it needs have no p-value, so the counts below show how many genes each
-# classification covers; they differ by quantity because eligibility does (the log2 and kappa quantities need phi > 0 where the mean does not).
+## 3.3 Inheritance and trans inheritance: mean, dispersion, burst size, kinetic balance
+# Methods: Classification. DOM.VEC holds the inheritance groups (the per-genome hybrid against each parent, H - Pe and H - Pc, after the shared shift for the
+# noise quantities) and TDOM.VEC the trans inheritance groups (each hybrid allele against its own parent, He - Pe and Hc - Pc), both from CLASS.TABLE (3.1).
+# The equivalence splits (CLASS.TABLE$class) separate Sc or Se dominance from a move toward a parent that stays unresolved, additive from partial dominance (by
+# Delta_dom) and over- and underdominance with alike or different parents (by the total, or for trans inheritance by the trans contrast). The degrees of
+# dominance k = 2 Delta_dom / total and k_trans = 2 Delta_dom / trans are descriptors and enter no class.
+DOM.VEC  <- lapply(setNames(QUANTITIES, QUANTITIES), function(q) CLASS.TABLE$group[CLASS.TABLE$quantity == q & CLASS.TABLE$scheme == "inheritance"])
+TDOM.VEC <- lapply(setNames(QUANTITIES, QUANTITIES), function(q) CLASS.TABLE$group[CLASS.TABLE$quantity == q & CLASS.TABLE$scheme == "trans_inh"])
+
+# Genes classified for each quantity. A class is NA when a primary contrast has no p-value, so the counts below show how many genes each classification covers;
+# they differ by quantity because eligibility does (the log2 and kappa quantities need phi > 0 where the mean does not).
 CLASSIFIED.COUNTS <- data.frame(quantity = QUANTITIES,
                                 reg_classified = vapply(REG.VEC, function(v) sum(!is.na(v)), integer(1)), reg_unclassified = vapply(REG.VEC, function(v) sum(is.na(v)), integer(1)),
                                 dom_classified = vapply(DOM.VEC, function(v) sum(!is.na(v)), integer(1)), dom_unclassified = vapply(DOM.VEC, function(v) sum(is.na(v)), integer(1)),
                                 trans_dom_classified = vapply(TDOM.VEC, function(v) sum(!is.na(v)), integer(1)), row.names = NULL)
-cat("Genes classified per quantity (regulatory and dominance):\n"); print(CLASSIFIED.COUNTS, row.names = FALSE)
+cat("Genes classified per quantity (regulatory and inheritance):\n"); print(CLASSIFIED.COUNTS, row.names = FALSE)
 write.csv(CLASSIFIED.COUNTS, file.path(TABLE.DIR, "classified_gene_counts.csv"), row.names = FALSE)
 CLASS.VEC <- list(REG = REG.VEC, DOM = DOM.VEC)
-TDOM.TABLE <- sapply(TDOM.VEC, function(v) table(factor(v, levels = c(DOM.CLASS, "Unclassed", "Ambiguous"))))
-cat("Trans dominance classes per quantity:\n"); print(TDOM.TABLE)
+TDOM.TABLE <- sapply(TDOM.VEC, function(v) table(factor(v, levels = c(DOM.CLASS, "Ambiguous"))))
+cat("Trans inheritance groups per quantity:\n"); print(TDOM.TABLE)
 write.csv(TDOM.TABLE, file.path(TABLE.DIR, "trans_dominance_classes.csv"))
-# Unclassed genes: both tests significant, but the interval of k at the coverage level holds 0 and the value of one parent (two rules of the Methods apply,
-# that parent dominant and partially dominant toward it) or holds 0 and neither parent (no rule applies). They stay unclassed and are reported with the interval
-# until the rules are settled.
-DOM.UNCLASSED <- do.call(rbind, lapply(c("k", "kt"), function(pre) do.call(rbind, lapply(QUANTITIES, function(q) {
-  v <- (if (pre == "k") DOM.VEC else TDOM.VEC)[[q]]; i <- which(v %in% "Unclassed")
-  if (!length(i)) return(NULL)
-  data.frame(gene = BURST.CONTRASTS$gene[i], quantity = q, ratio = if (pre == "k") "k_P" else "k_T", level = 1 - attr(v, "fcr_level"),
-             k_est = BURST.CONTRASTS[[paste0(pre, "_", q, "_est")]][i], k_lo = BURST.CONTRASTS[[paste0(pre, "_", q, "_flo")]][i],
-             k_hi = BURST.CONTRASTS[[paste0(pre, "_", q, "_fhi")]][i], row.names = NULL)
-}))))
-cat(sprintf("Unclassed genes (k interval holding 0 with one or neither parent): %d gene-quantity pairs\n", if (is.null(DOM.UNCLASSED)) 0L else nrow(DOM.UNCLASSED)))
-if (!is.null(DOM.UNCLASSED)) write.csv(DOM.UNCLASSED, file.path(TABLE.DIR, "dominance_unclassed.csv"), row.names = FALSE)
 
 # The ploidy shift of the summed counts (Methods Appendix D) is reported only: the dominance calls compare the per-genome hybrid with the parents. PLOIDY.CHECK gives
 # its median and that of the par dispersion contrasts.
@@ -1689,7 +1556,7 @@ for (ov in list(list(ov = REG.OVERLAP.MEAN.DISP,  lab = "mean vs dispersion"),
 dev.off()
 
 # Checkpoint
-save(REG.VEC, DOM.VEC, TDOM.VEC, DOM.UNCLASSED,
+save(REG.VEC, DOM.VEC, TDOM.VEC, CLASS.TABLE, CLASS.COUNTS,
      REG.OVERLAP.MEAN.DISP, REG.OVERLAP.MEAN.BSIZE, REG.OVERLAP.DISP.BSIZE, REG.OVERLAP.MEAN.KBAL,
      STRUCT.DISP.BSIZE, STRUCT.MEAN.KBAL, STRUCT.COUPLING, REG.OVERLAP.SUMMARY,
      file = ckpt_path(3))
@@ -1838,7 +1705,8 @@ do.call(rbind, lapply(names(SEED.CHECK), seed_check_rows, checks = SEED.CHECK, c
 ## Pair-level classification (Methods: Co-expression, Inference for pairs). Every contrast's p-values are BH-adjusted across all pairs within the contrast before
 ## classifying. CB.CLASS gives the regulatory class of each pair from its cis and trans contrasts (classify_reg()). CB.DOM.CLASS gives its inheritance class from
 ## the total contrast, the shifted dom and the bootstrap distribution of k = 2 dom / total, and CB.TDOM.CLASS its trans dominance from the trans contrast, dom
-## and k_trans, by the scheme of single genes (classify_dom()).
+## and k_trans, by the k-interval scheme (classify_dom(), classes COEXPR.DOM.CLASS). The pair contrasts carry no equivalence tests, so pairs keep these
+## schemes, and single genes use the two-test scheme with equivalence splits (Section 3).
 CB.Q <- lapply(setNames(.COEXPR.PARTS, .COEXPR.PARTS), function(nm) p.adjust(CB[[nm]]$p, "BH"))
 CB.CLASS <- data.frame(gene_i = CB$total$gene_i, gene_j = CB$total$gene_j,
                        total_est = CB$total$est, total_padj = CB.Q$total, cis_est = CB$cis$est, cis_padj = CB.Q$cis, trans_est = CB$trans$est, trans_padj = CB.Q$trans,
@@ -1851,11 +1719,11 @@ CB.TDOM.CLASS <- data.frame(gene_i = CB$dom$gene_i, gene_j = CB$dom$gene_j, tran
 fig_pdf("extra/S_coexpr_dom_class.pdf", 6, 11)
 par(mfrow = c(2, 1), mar = c(5, 4.5, 2, 1))
 plot_coexpr_scatter(CB.DOM.CLASS, "dominance")
-class_count_barplot(CB.DOM.CLASS$class, DOM.CLASS, COLOR.LIST.2, "Co-expression pair inheritance class", ylab = "# of pairs")
+class_count_barplot(CB.DOM.CLASS$class, COEXPR.DOM.CLASS, COLOR.LIST.COEXPR.DOM, "Co-expression pair inheritance class", ylab = "# of pairs")
 dev.off()
 
-table(factor(CB.DOM.CLASS$class, levels = c(DOM.CLASS, "Ambiguous")))
-table(factor(CB.TDOM.CLASS$class, levels = c(DOM.CLASS, "Ambiguous")))
+table(factor(CB.DOM.CLASS$class, levels = c(COEXPR.DOM.CLASS, "Unclassed", "Ambiguous")))
+table(factor(CB.TDOM.CLASS$class, levels = c(COEXPR.DOM.CLASS, "Unclassed", "Ambiguous")))
 
 ## 4.6 Co-expression null: permutation (total, cis, trans) and within-genome reassignment (dom)
 

@@ -7,7 +7,8 @@
 ### Stage 1 (job array over seed replicates, gene_boot.sub)
 ###   Inputs  : gene_boot_inputs.rda (CONTRAST.MATS, CONTRAST.EXPOS, CONTRAST.FITS, GENES, N.BOOT, BOOT.PLANS: the draw plans of every stage, $rep holding one
 ###             plan of N.BOOT draws per seed replicate; CONTRAST.ETAS: the split variance of every cell of every dataset, 0 for the parents, which every
-###             replicate reads for its resampled cells; GATES: the contrasts each gene's observed fits define)
+###             replicate reads for its resampled cells; GATES: the contrasts each gene's observed fits define; CLASS.MARGIN: the margin of the equivalence
+###             tests of each classified quantity, which every stage applies, giving the _pe columns and the cis minus trans contrast _cmt)
 ###   Output  : gene_boot_output_<k>of<K>.rda for array task k of K, holding BOOT.CONTRASTS (one row per gene) for seed replicate k, unshifted, 1,000 replicates.
 ###             Replicate 1 is the first stage; the others check seed adequacy. analysis.R picks the calibrators from the stage-1 BH q-values of the log2 total
 ###             and trans dispersion contrasts and fits the shared shift Xi once.
@@ -20,9 +21,6 @@
 ###             STAGE.PLAN: the name of their plan in BOOT.PLANS, fresh draws of 10,000 (stage 3) or 100,000 (stage 4); STAGE.KEY; N.STAGE.ARRAY)
 ###   Output  : gene_boot_stage<s>_output_<k>of<K>.rda, holding BOOT.MEAN and BOOT.DISP (boot_contrasts_one(family = "mean" / "disp")) for gene block k of each
 ###             family, and STAGE.KEY.
-### Stage 5 (job array over gene blocks, gene_boot_stage.sub; after the final q-values)
-###   Inputs  : as stage 4, with STAGE.JOBS$disp the genes classed by k_P or k_T and K.LEVEL the false coverage-statement rate of each k family
-###   Output  : gene_boot_stage5_output_<k>of<K>.rda, holding BOOT.K (the degrees of dominance with their intervals at the coverage level) and STAGE.KEY.
 ###
 ### Progress is printed by the master after each chunk of genes, so it lands in the job log even though the workers are forked.
 ###############################################################
@@ -32,23 +30,23 @@ library('MASS')          # glm.nb ships with base R; set lib= if your cluster ne
 
 source("functions.R")
 STAGE <- as.integer(Sys.getenv("GENE_BOOT_STAGE", unset = "1"))
-stopifnot(STAGE %in% 1:5)
-write_pkg_versions(c("gene_boot", "gene_boot_shift", "gene_boot_stage3", "gene_boot_stage4", "gene_boot_stage5")[STAGE])   # compared with renv.lock by check_pkg_versions()
+stopifnot(STAGE %in% 1:4)
+write_pkg_versions(c("gene_boot", "gene_boot_shift", "gene_boot_stage3", "gene_boot_stage4")[STAGE])   # compared with renv.lock by check_pkg_versions()
 
-load("gene_boot_inputs.rda")     # GENES is the inference set (every gene for which at least one contrast is defined). CONTRAST.MATS, CONTRAST.EXPOS, CONTRAST.FITS, GENES, BOOT.PLANS, N.BOOT, CONTRAST.ETAS, GATES
+load("gene_boot_inputs.rda")     # GENES is the inference set (every gene for which at least one contrast is defined). CONTRAST.MATS, CONTRAST.EXPOS, CONTRAST.FITS, GENES, BOOT.PLANS, N.BOOT, CONTRAST.ETAS, GATES, CLASS.MARGIN
+stopifnot(is.numeric(CLASS.MARGIN), all(.CLASS.QUANTITIES %in% names(CLASS.MARGIN)))
 SHIFT <- NULL
 if (STAGE >= 2) {
   load("gene_shift_inputs.rda")  # DOM.SHIFT
   stopifnot(is.numeric(DOM.SHIFT), all(names(DOM.SHIFT) %in% GENES), all(is.finite(DOM.SHIFT)))
   SHIFT <- DOM.SHIFT
 }
-K.LEVEL <- NULL
 if (STAGE >= 3) {
-  load(sprintf("gene_stage%d_inputs.rda", STAGE))   # STAGE.JOBS, STAGE.PLAN, STAGE.KEY, N.STAGE.ARRAY (stage 5 also K.LEVEL)
+  load(sprintf("gene_stage%d_inputs.rda", STAGE))   # STAGE.JOBS, STAGE.PLAN, STAGE.KEY, N.STAGE.ARRAY
   stopifnot(is.list(STAGE.JOBS), all(names(STAGE.JOBS) %in% c("mean", "disp")), all(unlist(STAGE.JOBS) %in% GENES), STAGE.PLAN %in% names(BOOT.PLANS))
 }
 
-## Job-array position. Stage 1: task k bootstraps seed replicate k. Stage 2: replicate 1 alone. Stages 3 to 5: task k runs gene block k of each family. A
+## Job-array position. Stage 1: task k bootstraps seed replicate k. Stage 2: replicate 1 alone. Stages 3 and 4: task k runs gene block k of each family. A
 ## finished task leaves its output file, so resubmitting an array computes only the missing tasks.
 ARRAY.ID <- if (STAGE == 2) 1L else as.integer(Sys.getenv("SLURM_ARRAY_TASK_ID", unset = "1"))
 N.ARRAY  <- if (STAGE == 2) 1L else as.integer(Sys.getenv("SLURM_ARRAY_TASK_COUNT", unset = "1"))
@@ -85,7 +83,7 @@ for (fam in names(JOBS)) {
     ## One gene's paired bootstrap: refits the contrast groups of its family on each draw of the plan with the split variances of its cells, forms every
     ## contrast per replicate, and returns the estimate, bootstrap SE, percentile interval and sign-test p-value of every contrast (with the shift from stage 2).
     results[[k]] <- parLapply(cl, chunks[[k]], boot_contrasts_one, expos = CONTRAST.EXPOS, fits = CONTRAST.FITS, mats = CONTRAST.MATS, draws = job$plan,
-                              etas = CONTRAST.ETAS, gates = GATES, methods = job$methods, shift = SHIFT, family = job$family, k_level = K.LEVEL)
+                              etas = CONTRAST.ETAS, gates = GATES, methods = job$methods, shift = SHIFT, family = job$family, margin = CLASS.MARGIN)
     done <- done + length(chunks[[k]])
     el   <- as.numeric(difftime(Sys.time(), t0, units = "mins"))
     eta  <- if (el > 0) (length(job$genes) - done) * (el / done) else NA_real_
@@ -100,12 +98,9 @@ for (fam in names(JOBS)) {
 if (STAGE <= 2) {
   BOOT.CONTRASTS <- OUT$all
   save(BOOT.CONTRASTS, file = OUT.FILE)
-} else if (STAGE < 5) {
+} else {
   BOOT.MEAN <- OUT$mean; BOOT.DISP <- OUT$disp
   save(BOOT.MEAN, BOOT.DISP, STAGE.KEY, file = OUT.FILE)
-} else {
-  BOOT.K <- OUT$disp
-  save(BOOT.K, STAGE.KEY, file = OUT.FILE)
 }
 cat(sprintf("bootstrap done: stage %d, task %d of %d\n", STAGE, ARRAY.ID, N.ARRAY))
 
