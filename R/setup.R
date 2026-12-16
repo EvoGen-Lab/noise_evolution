@@ -54,12 +54,9 @@ DOM.CLASS <- c("No difference: conserved", "No difference", "Sc-like: dominant",
                "Between parents: partial Se", "Between parents", "Se-like", "Se-like: dominant",
                paste0(rep(c("Overdominant", "Underdominant"), each = 4), c(": nearer Sc", ": parents alike", ": nearer Se", "")))
 TDOM.CLASS <- DOM.CLASS
-# The groups of the classes (CLASS.TABLE$group). Co-expression pairs, which carry no equivalence tests, are classed into the regulatory groups without the
-# equivalence splits, and by the k-interval inheritance scheme (classify_dom()) with its own classes.
+# The groups of the classes (CLASS.TABLE$group). Co-expression pairs take the same classes and groups (coexpr_two_test_class()).
 REG.GROUP <- c("No difference", "Cis", "Trans", "Cis + trans", "Opposing")
 DOM.GROUP <- c("No difference", "Sc-like", "Between parents", "Se-like", "Overdominant", "Underdominant")
-COEXPR.REG.CLASS <- c("Conserved", "Cis", "Trans", "Cis + Trans", "Opposing")
-COEXPR.DOM.CLASS <- c("Conserved", "Additive", "Sc.Dominant", "Sc.Partial", "Se.Dominant", "Se.Partial", "Overdominant", "Underdominant")
 
 ## Color palettes
 # Species anchors
@@ -75,8 +72,6 @@ COLOR.LIST.2 <- setNames(c("#D4D4CF", "#ECECE7", SPECIES.COLOR[["Sc"]], "#DDB1A7
                            "#7A2E4E", "#9C4F70", "#552036", "#C3A0AF", "#D9A7BF", "#E3BDD0", "#BC829D", "#EDD7E2"), DOM.CLASS)
 COLOR.LIST.2T <- setNames(unname(COLOR.LIST.2), TDOM.CLASS)
 # Co-expression pairs: the group colours of the regulatory classes; partially dominant pairs take the colour of the dominant class toward the same parent.
-COLOR.LIST.COEXPR.REG <- setNames(unname(COLOR.LIST.1[c("No difference: conserved", "Cis: only", "Trans: only", "Cis + trans: equal", "Opposing: compensatory")]), COEXPR.REG.CLASS)
-COLOR.LIST.COEXPR.DOM <- setNames(c("#D4D4CF", "#8C8C86", SPECIES.COLOR[["Sc"]], SPECIES.COLOR[["Sc"]], SPECIES.COLOR[["Se"]], SPECIES.COLOR[["Se"]], "#7A2E4E", "#D9A7BF"), COEXPR.DOM.CLASS)
 # Diverging heatmap ramp (warm = enriched, cool = depleted
 COLOR.LIST.3 <- colorRampPalette(c("#70453F","#A2623A","#C8893A","#DDB264","#F7F7F7","#D6ABD6","#BB82C3","#9D57AA","#6F3C79"))(11)
 # Warm ramp with monotone lightness

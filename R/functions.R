@@ -64,12 +64,12 @@
 ###     class_mean_var() - Mean and variance of a continuous score within each level of a class vector.
 ###     frac_group_sets() - Splits scored genes into low/average/high groups by a continuous score, for downstream GO enrichment by group.
 ###     class_anova() - One-way ANOVA testing whether a continuous score differs across class levels.
-###     plot_coexpr_scatter() - Co-expression pair scatter coloured by pair-level class: cis vs trans by regulatory class (Figure 11) or total vs dom by inheritance class.
+###     plot_coexpr_scatter() - Co-expression pair scatter of the two primary contrasts of a scheme, coloured by pair class (Figure 11 for regulation).
 ###     seed_compare_core() - Shared scatter/correlation/ratio core for the two two-seed adequacy checks below.
 ###     gene_seed_compare() - Two-seed adequacy check for the per-gene bootstrap: compares SE between two independent seeds.
 ###     coexpr_rank_check() - Rank-k eigendecomposition of a divergence matrix, eigenpairs sorted once by |eigenvalue|, with reconstruction R^2 against the observed values.
 ###   8. REGULATORY AND DOMINANCE CLASSIFICATION  (offset level)
-###     classify_reg() / classify_dom() - The classes of co-expression pairs: two-test regulatory classes from cis and trans q-values; inheritance from the reference and dom q-values and the k interval.
+###     coexpr_two_test_class() - The two-test classes of co-expression pairs in one scheme, with equivalence and split tests, as for genes.
 ###     clean_reg() - Sets "Ambiguous" to NA in a class vector.
 ###     dom_col() - The column of a quantity after the shared shift.
 ###     classify_two_test() / two_test_class() - Genes: the two-test classes with equivalence splits (regulation, inheritance, trans inheritance), BH within each branch.
@@ -1148,6 +1148,20 @@ shrink_cor <- function(Z) {
 
 ## .COEXPR.PARTS: the contrasts of a pair's correlation (Methods: Co-expression), in the order coexpr_decompose() and the bootstrap return them.
 .COEXPR.PARTS <- c("total", "cis", "trans", "dom", "inh_c", "inh_e")
+## .COEXPR.TEST.PARTS: every pair contrast the classes test, the parts with the split and primary contrasts that the two-test classes need beside them: cis
+## minus trans (cmt) and the hybrid against each parent (par_sc = dom - total / 2, par_se = dom + total / 2), as for single genes (.coexpr_split_parts()).
+.COEXPR.TEST.PARTS <- c(.COEXPR.PARTS, "cmt", "par_sc", "par_se")
+
+## .coexpr_split_parts: adds cmt, par_sc and par_se to a coexpr_decompose() result (matrices or vectors alike), for the point estimate and every replicate.
+.coexpr_split_parts <- function(d) {
+  d$cmt <- d$cis - d$trans; d$par_sc <- d$dom - d$total / 2; d$par_se <- d$dom + d$total / 2
+  d
+}
+
+## .COEXPR.TWO.TEST: the pair contrasts of each classification scheme, as .two_test_cols() names them for single genes: primaries x and y, split contrasts
+## s = X - Y and o = X + Y (2 dom in the inheritance schemes, so dom is tested against half the margin, as for genes).
+.COEXPR.TWO.TEST <- list(regulation = c(x = "cis", y = "trans", s = "cmt", o = "total"), inheritance = c(x = "par_se", y = "par_sc", s = "total", o = "dom"),
+                         trans_inh = c(x = "inh_e", y = "inh_c", s = "trans", o = "dom"))
 
 ## coexpr_decompose: the divergence of every pair's residual correlation, as the contrasts used for single genes on the correlation scale (Methods:
 ## Co-expression). resid: residual matrices (genes x cells, one gene order) of the parents (MIX.SC, MIX.SE) and of the two alleles in the cis cells (HYC.SC,
@@ -1291,29 +1305,23 @@ class_anova <- function(x, class, sig = 0.05) {
   list(f = f_stat, df1 = ov["class", "Df"], df2 = ov["Residuals", "Df"], p = p_val, eta_sq = eta_sq, tukey = tukey)
 }
 
-## ============================================================
-## Figure 11 : co-expression cis vs trans (per gene pair); supplement: co-expression dominance
-## ============================================================
-## plot_coexpr_scatter(): scatter of co-expression pairs coloured by pair-level class. For type
-## "cis_trans" CT is coexpr_class_table(CB): cis against trans change in correlation, coloured by the
-## BH-adjusted regulatory call used for the pair lists and gene degree (Figure 11). For type
-## "dominance" CT is coexpr_dom_class_table(CB): hybrid minus Sc parent against hybrid minus Se
-## parent, the pairwise analogue of plot_dom_class(frame = "parent"), so the two read the same way
-## side by side. Both axes share one symmetric range (unless lim is given).
-plot_coexpr_scatter <- function(CT, type = c("cis_trans", "dominance"), main = NULL, lim = NULL) {
-  type <- match.arg(type)
-  spec <- switch(type,
-    cis_trans = list(x = "cis_est", y = "trans_est", levels = COEXPR.REG.CLASS, cols = COLOR.LIST.COEXPR.REG,
-                     xlab = "cis: hybrid Sc-Se change in correlation", ylab = "trans: parents - hybrid (change in correlation)",
-                     main = "co-expression: cis vs trans"),
-    dominance = list(x = "total_est", y = "dom_est", levels = COEXPR.DOM.CLASS, cols = COLOR.LIST.COEXPR.DOM,
-                     xlab = "total: Sc - Se parent (correlation change)", ylab = "dominance: hybrid - midparent, after the shared shift",
-                     main = "co-expression: inheritance"))
-  x <- CT[[spec$x]]; y <- CT[[spec$y]]; cls <- CT$class
-  ok <- is.finite(x) & is.finite(y) & !is.na(cls)
+## plot_coexpr_scatter: the two primary contrasts of every gene pair in one classification scheme (coexpr_two_test_class() rows: x_est, y_est, class), coloured
+## by class, the pairwise analogue of plot_cis_trans_class() (regulation: cis on x, trans on y) and plot_dom_class() (inheritance: X = H - Se on x, Y = H - Sc
+## on y; trans inheritance: He - Pe on x, Hc - Pc on y). Both axes share one symmetric range (unless lim is given).
+plot_coexpr_scatter <- function(CT, scheme = c("regulation", "inheritance", "trans_inh"), main = NULL, lim = NULL) {
+  scheme <- match.arg(scheme)
+  spec <- switch(scheme,
+    regulation  = list(levels = REG.CLASS, cols = COLOR.LIST.1, xlab = "cis: hybrid Sc - Se change in correlation", ylab = "trans: parents - hybrid (change in correlation)",
+                       main = "co-expression: cis vs trans"),
+    inheritance = list(levels = DOM.CLASS, cols = COLOR.LIST.2, xlab = "X: hybrid - Se parent (correlation)", ylab = "Y: hybrid - Sc parent (correlation)",
+                       main = "co-expression: inheritance"),
+    trans_inh   = list(levels = TDOM.CLASS, cols = COLOR.LIST.2T, xlab = "X: He - Se parent (correlation)", ylab = "Y: Hc - Sc parent (correlation)",
+                       main = "co-expression: trans inheritance"))
+  x <- CT$x_est; y <- CT$y_est; cls <- CT$class
+  ok <- is.finite(x) & is.finite(y) & cls %in% spec$levels
   if (is.null(main)) main <- spec$main
-  .se_scatter(x[ok], y = y[ok], xlab = spec$xlab, ylab = spec$ylab, main = main, lim = lim, pt_col = spec$cols[match(cls[ok], spec$levels)],
-              pt_cex = 0.4, legend_labels = spec$levels, legend_cols = spec$cols)
+  .se_scatter(x[ok], y = y[ok], xlab = spec$xlab, ylab = spec$ylab, main = main, lim = lim, pt_col = unname(spec$cols[match(cls[ok], spec$levels)]),
+              pt_cex = 0.4, legend_labels = spec$levels, legend_cols = unname(spec$cols))
 }
 
 ## Shared core for the two-seed bootstrap SE adequacy checks below.
@@ -1387,77 +1395,22 @@ coexpr_rank_check <- function(total_mat, k = 1) {
 ## return class as a plain character vector, so clean_reg() can relabel freely; the
 ## call site applies ordering with factor(x, levels = REG.CLASS / DOM.CLASS).
 
-## --- regulatory cis/trans of co-expression pairs, two-test scheme ----------------------------
-## Significance comes from the cis and trans q-values only (the parental total test is not used). Cis-only and trans-only pairs get Cis and Trans; pairs
-## significant in both get Cis + Trans when the effects share a sign and Opposing when they oppose. Pairs significant in neither are Conserved: the pair
-## contrasts carry no equivalence tests, so they are not split into Conserved and Inconclusive as genes are (classify_two_test()). COEXPR.REG.CLASS is in R/setup.R.
-
-classify_reg <- function(p_cis, p_trans, est_cis, est_trans, sig = 0.05, colors = COLOR.LIST.COEXPR.REG) {
-  n   <- length(p_cis)
-  cls <- character(n)
-  sgn <- sign(est_cis * est_trans)
-  cs  <- p_cis   < sig
-  ts  <- p_trans < sig
-  cls[!cs & !ts]            <- "Conserved"
-  cls[ cs & !ts]            <- "Cis"
-  cls[!cs &  ts]            <- "Trans"
-  cls[ cs &  ts & sgn >= 0] <- "Cis + Trans"
-  cls[ cs &  ts & sgn <  0] <- "Opposing"
-  ## A significant p-value with an NA point estimate leaves the sign undefined, so
-  ## the gene matches none of the five rules and is labelled Ambiguous.
-  cls[cls == ""] <- "Ambiguous"
-  ## A gene whose cis or trans contrast has no p-value (a dataset it needs is uninformative, or the contrast is undefined) cannot be classified;
-  ## its class is NA, which is different from Ambiguous.
-  cls[is.na(p_cis) | is.na(p_trans)] <- NA_character_
-  data.frame(class = cls,
-             color = colors[match(cls, COEXPR.REG.CLASS)],
-             stringsAsFactors = FALSE)
-}
-
-### Inheritance classification (Methods: Dominance, Trans dominance)
-## classify_dom: the inheritance class of every gene from the q-values of the reference contrast (q_ref: the total contrast for inheritance, the trans contrast
-## for trans dominance) and of the dominance contrast Delta_dom after the shared shift (q_dom), the sign of Delta_dom (est_dom) and the bootstrap distribution
-## of k = 2 Delta_dom / Delta_ref at -1, 0 and 1 (kcdf, a data frame with columns Fm1, F0, F1 = Pr(k <= c) and Gm1, G0, G1 = Pr(k < c), from .ratio_cdf()).
-##   neither significant        Conserved (for trans dominance: no detected trans divergence)
-##   reference only             Additive (for trans dominance: log-additive trans action)
-##   Delta_dom only             Overdominant (Delta_dom > 0) or Underdominant (Delta_dom < 0)
-##   both                       placed by the percentile interval of k at level 1 - sig N_sel / N_test, the false coverage-statement level for intervals
-##                              built on the N_sel genes both tests select among the N_test genes tested in the family (Benjamini and Yekutieli 2005,
-##                              https://doi.org/10.1198/016214504000001907), in this order: contains 1 and -1, Over/Underdominant by the sign of Delta_dom;
-##                              contains 0 (with one of +-1, or with neither), Unclassed; contains 1, Sc.Dominant; contains -1, Se.Dominant; entirely
-##                              beyond 1 or -1, Over/Underdominant by the sign of Delta_dom; entirely between 0 and 1, Sc.Partial; entirely between -1 and 0,
-##                              Se.Partial. An interval holding 0 and one parent's value meets two rules of the Methods (that parent dominant, and partially
-##                              dominant toward it), and one holding 0 but neither +-1 meets none, so such genes stay Unclassed and are reported with their
-##                              interval until the rules are settled.
-## k = 1 is the Sc parent (Pc), k = -1 the Se parent (Pe) and k = 0 the midparent. The interval [lo, hi] at level 1 - a contains c when F(c) >= a / 2 and
-## G(c) < 1 - a / 2; it lies above c when F(c) < a / 2 and below c when G(c) >= 1 - a / 2 (type 1 percentiles). A gene without both q-values is NA (not
-## classified, distinct from Ambiguous); a selected gene whose k distribution or sign of Delta_dom is undefined is Ambiguous. Returns the class vector with the
-## level a as attribute "fcr_level".
-classify_dom <- function(q_ref, q_dom, est_dom, kcdf, sig = 0.05) {
-  stopifnot(length(q_ref) == length(q_dom), length(est_dom) == length(q_ref), nrow(kcdf) == length(q_ref),
-            all(c("Fm1", "F0", "F1", "Gm1", "G0", "G1") %in% names(kcdf)))
-  tested <- !is.na(q_ref) & !is.na(q_dom)
-  rs <- tested & q_ref < sig; ds <- tested & q_dom < sig; both <- rs & ds
-  a <- if (any(tested)) sig * sum(both) / sum(tested) else NA_real_
-  od <- ifelse(est_dom > 0, "Overdominant", ifelse(est_dom < 0, "Underdominant", NA_character_))
-  cls <- rep(NA_character_, length(q_ref))
-  cls[tested & !rs & !ds] <- "Conserved"
-  cls[rs & !ds] <- "Additive"
-  cls[ds & !rs] <- od[ds & !rs]
-  if (any(both)) {
-    k <- kcdf[both, , drop = FALSE]
-    has <- function(Fc, Gc) Fc >= a / 2 & Gc < 1 - a / 2
-    c1 <- has(k$F1, k$G1); cm1 <- has(k$Fm1, k$Gm1); c0 <- has(k$F0, k$G0)
-    beyond <- k$F1 < a / 2 | k$Gm1 >= 1 - a / 2
-    in_c <- k$F0 < a / 2 & k$G1 >= 1 - a / 2; in_e <- k$Fm1 < a / 2 & k$G0 >= 1 - a / 2
-    ob <- od[both]
-    r <- ifelse(c1 & cm1, ob, ifelse(c0, "Unclassed", ifelse(c1, "Sc.Dominant", ifelse(cm1, "Se.Dominant",
-         ifelse(beyond, ob, ifelse(in_c, "Sc.Partial", ifelse(in_e, "Se.Partial", NA_character_)))))))
-    r[is.na(r)] <- "Ambiguous"
-    cls[both] <- r
-  }
-  attr(cls, "fcr_level") <- a
-  cls
+### Classes of co-expression pairs (Methods: Co-expression, Inference for pairs)
+## coexpr_two_test_class: the two-test classes of every pair in one scheme, the analogue of two_test_class() for genes: the primaries X and Y tested by the
+## sign test with BH across pairs, the equivalence tests against the pair margin (COEXPR.MARGIN; dom against half of it) and the split tests adjusted within
+## each branch, all by classify_two_test() with the labels of the genes (.TWO.TEST.LABELS). CB is the co-expression bootstrap (coexpr_part_table() rows per
+## contrast, each with est, p and pe). Returns one row per pair with the estimates of X and Y, the group, class, branch and split, and the descriptors of
+## the scheme (the share of X and the bounded ratio rho, as for genes).
+coexpr_two_test_class <- function(CB, scheme = names(.COEXPR.TWO.TEST), sig = 0.05) {
+  scheme <- match.arg(scheme)
+  cl <- .COEXPR.TWO.TEST[[scheme]]
+  stopifnot(all(cl %in% names(CB)), all(vapply(cl, function(k) all(c("est", "p", "pe") %in% names(CB[[k]])), logical(1))))
+  v <- function(k, col) CB[[cl[[k]]]][[col]]
+  r <- classify_two_test(p.adjust(v("x", "p"), "BH"), p.adjust(v("y", "p"), "BH"), v("x", "est"), v("y", "est"), v("x", "pe"), v("y", "pe"),
+                         v("s", "p"), v("s", "pe"), v("s", "est"), v("o", "p"), v("o", "pe"), v("o", "est"), .TWO.TEST.LABELS[[scheme]], sig)
+  X <- v("x", "est"); Y <- v("y", "est")
+  data.frame(gene_i = CB[[cl[["x"]]]]$gene_i, gene_j = CB[[cl[["x"]]]]$gene_j, scheme = scheme, x_est = X, y_est = Y, r,
+             share = 100 * abs(X) / (abs(X) + abs(Y)), rho = ifelse(X * Y >= 0, (X - Y) / (X + Y), (X + Y) / (X - Y)), stringsAsFactors = FALSE)
 }
 
 ## --- label cleaner for the relationship panels ------------------------
@@ -4154,7 +4107,7 @@ mdisp_trend_fit <- function(fit, span = 0.5, n_grid = 200) {
 ## +Inf for the upper, as in .boot_summary(). Returns the estimate, the 95% percentile interval, the number of replicates n, the number undefined n_undef, and
 ## at the three reference values c = -1 (Pe), 0 (midparent) and 1 (Pc) F(c) = Pr(k <= c) with undefined replicates counted (the lower tail) and
 ## G(c) = Pr(k < c) without them (the upper tail). The percentile interval at any level 1 - a then contains c when F(c) >= a / 2 and G(c) < 1 - a / 2, lies
-## above c when F(c) < a / 2 and below c when G(c) >= 1 - a / 2. For genes k is a descriptor; co-expression pairs are classed by it (classify_dom()).
+## above c when F(c) < a / 2 and below c when G(c) >= 1 - a / 2. k is a descriptor, for genes and for co-expression pairs alike.
 .ratio_cdf <- function(dom, ref, xd, xr) {
   out <- c(est = NA_real_, lo = NA_real_, hi = NA_real_, n = 0, n_undef = 0, Fm1 = NA_real_, F0 = NA_real_, F1 = NA_real_, Gm1 = NA_real_, G0 = NA_real_, G1 = NA_real_)
   k0 <- .ratio_k(dom, ref)
@@ -4608,32 +4561,39 @@ moment_flag_vec <- function(BURST.CONTRASTS, quantities, modes) {
 }
 
 ## coexpr_bootstrap_one: one bootstrap draw of the co-expression decomposition. draw (from make_coexpr_draws()) resamples the columns of each resid dataset;
-## the two alleles of a hybrid cell take the same index. The shared shift is the observed one (attr(resid, "dom_shift")), held fixed. Returns every part of
-## .COEXPR.PARTS at the upper-triangle pair positions.
+## the two alleles of a hybrid cell take the same index. The shared shift is the observed one (attr(resid, "dom_shift")), held fixed. Returns every contrast of
+## .COEXPR.TEST.PARTS at the upper-triangle pair positions.
 coexpr_bootstrap_one <- function(draw, resid) {
   stopifnot(!is.null(attr(resid, "dom_shift")))
   d <- coexpr_decompose(list(MIX.SC = resid$MIX.SC[, draw$SC], MIX.SE = resid$MIX.SE[, draw$SE], HYC.SC = resid$HYC.SC[, draw$HC], HYC.SE = resid$HYC.SE[, draw$HC],
                              HYT.SC = resid$HYT.SC[, draw$HT], HYT.SE = resid$HYT.SE[, draw$HT]), bins = attr(resid, "dom_bins"), shift = attr(resid, "dom_shift"))
-  up <- which(upper.tri(d$total))
-  lapply(setNames(.COEXPR.PARTS, .COEXPR.PARTS), function(nm) d[[nm]][up])
+  d <- .coexpr_split_parts(d); up <- which(upper.tri(d$total))
+  lapply(setNames(.COEXPR.TEST.PARTS, .COEXPR.TEST.PARTS), function(nm) d[[nm]][up])
 }
 
 ## coexpr_acc_new / coexpr_acc_fold: the streaming accumulator of the co-expression bootstrap. Holding every draw costs O(B x pairs) memory, and pairs grow
-## as p^2, so each chunk of draws is folded in and discarded: per part the running sum and sum of squares (the SD needs only these), and for the degrees of
-## dominance k = 2 dom / total and k_trans = 2 dom / trans (.ratio_k()) the number of replicates, the number undefined, and the counts at or below -1, 0 and 1
-## with undefined replicates included (lower tail) and below them without (upper tail), which place the k interval against the parents and the midparent
-## (classify_dom(), as .ratio_cdf() does for single genes).
+## as p^2, so each chunk of draws is folded in and discarded. Per contrast of .COEXPR.TEST.PARTS: the running sum and sum of squares (the SD needs only
+## these, over the defined replicates), and the counts the tests need: replicates at or below zero (le0) and at or above zero (ge0), which give the sign test
+## (sign_boot_p()), and at or beyond +margin (eqhi) and -margin (eqlo), which give the equivalence test (equiv_boot_p()); an undefined replicate counts in all
+## four, on the null side of both tests, as for genes. margin (COEXPR.MARGIN) applies to every contrast and its half to dom (X + Y = 2 dom). For the degrees
+## of dominance k = 2 dom / total and k_trans = 2 dom / trans (.ratio_k()), the descriptors: the number of replicates, the number undefined, and the counts at
+## or below -1, 0 and 1 with undefined replicates included (lower tail) and below them without (upper tail).
 coexpr_acc_new <- function(n_pairs) {
   z <- numeric(n_pairs)
-  sums <- unlist(lapply(.COEXPR.PARTS, function(nm) setNames(list(z, z), paste0(c("sum_", "sumsq_"), nm))), recursive = FALSE)
+  sums <- unlist(lapply(.COEXPR.TEST.PARTS, function(nm) setNames(rep(list(z), 7), paste0(c("sum_", "sumsq_", "ndef_", "le0_", "ge0_", "eqhi_", "eqlo_"), nm))),
+                 recursive = FALSE)
   cnt <- unlist(lapply(c("k", "kt"), function(pre) setNames(rep(list(z), 8), paste0(pre, "_", c("n", "undef", "Fm1", "F0", "F1", "Gm1", "G0", "G1")))), recursive = FALSE)
   c(list(n = 0L), sums, cnt)
 }
-coexpr_acc_fold <- function(acc, draws) {
+coexpr_acc_fold <- function(acc, draws, margin) {
+  stopifnot(is.numeric(margin), length(margin) == 1, is.finite(margin), margin > 0)
   acc$n <- acc$n + length(draws)
-  for (nm in .COEXPR.PARTS) {
-    m <- do.call(rbind, lapply(draws, `[[`, nm))
-    acc[[paste0("sum_", nm)]] <- acc[[paste0("sum_", nm)]] + colSums(m); acc[[paste0("sumsq_", nm)]] <- acc[[paste0("sumsq_", nm)]] + colSums(m^2)
+  for (nm in .COEXPR.TEST.PARTS) {
+    m <- do.call(rbind, lapply(draws, `[[`, nm)); u <- is.na(m); d <- margin * (if (nm == "dom") 0.5 else 1); m0 <- ifelse(u, 0, m)
+    acc[[paste0("sum_", nm)]] <- acc[[paste0("sum_", nm)]] + colSums(m0); acc[[paste0("sumsq_", nm)]] <- acc[[paste0("sumsq_", nm)]] + colSums(m0^2)
+    acc[[paste0("ndef_", nm)]] <- acc[[paste0("ndef_", nm)]] + colSums(!u)
+    acc[[paste0("le0_", nm)]] <- acc[[paste0("le0_", nm)]] + colSums(u | m <= 0); acc[[paste0("ge0_", nm)]] <- acc[[paste0("ge0_", nm)]] + colSums(u | m >= 0)
+    acc[[paste0("eqhi_", nm)]] <- acc[[paste0("eqhi_", nm)]] + colSums(u | m >= d); acc[[paste0("eqlo_", nm)]] <- acc[[paste0("eqlo_", nm)]] + colSums(u | m <= -d)
   }
   dm <- do.call(rbind, lapply(draws, `[[`, "dom"))
   for (pre in c("k", "kt")) {
@@ -4647,13 +4607,17 @@ coexpr_acc_fold <- function(acc, draws) {
   acc
 }
 
-## coexpr_part_table: estimate, bootstrap SE (from the running sums), z and two-sided normal p for decomposition nm, one row per gene pair.
+## coexpr_part_table: one row per gene pair for contrast nm: the point estimate, the bootstrap SE (the SD of the defined replicates, from the running sums),
+## the sign-test p-value from the null-side count (at or below zero for a positive estimate, at or above for a negative one, p = min(1, 2 (1 + n0) / (1 + B)))
+## and the equivalence p-value (1 + max(eqhi, eqlo)) / (1 + B) against the pair margin, as for genes.
 coexpr_part_table <- function(nm, point, acc, base) {
   up <- which(upper.tri(point[[nm]]))
-  est <- point[[nm]][up]
-  s   <- acc[[paste0("sum_", nm)]]; ss <- acc[[paste0("sumsq_", nm)]]
-  se  <- sqrt(pmax(0, (ss - s^2 / acc$n) / (acc$n - 1)))      # SD of the draws from the running sums
-  data.frame(base, est = est, se = se, z = est / se, p = 2 * pnorm(-abs(est / se)))
+  est <- point[[nm]][up]; B <- acc$n
+  s <- acc[[paste0("sum_", nm)]]; ss <- acc[[paste0("sumsq_", nm)]]; nd <- acc[[paste0("ndef_", nm)]]
+  se <- ifelse(nd > 1, sqrt(pmax(0, (ss - s^2 / nd) / (nd - 1))), NA_real_)
+  n0 <- ifelse(is.na(est), NA_real_, ifelse(est > 0, acc[[paste0("le0_", nm)]], ifelse(est < 0, acc[[paste0("ge0_", nm)]], B)))
+  data.frame(base, est = est, se = se, p = pmin(1, 2 * (1 + n0) / (1 + B)),
+             pe = ifelse(is.na(est), NA_real_, pmin(1, (1 + pmax(acc[[paste0("eqhi_", nm)]], acc[[paste0("eqlo_", nm)]])) / (1 + B))))
 }
 
 ## coexpr_k_table: the degree of dominance of every pair (pre "k": 2 dom / total; "kt": 2 dom / trans) from the point estimates, with the number of defined

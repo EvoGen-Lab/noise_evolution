@@ -812,7 +812,8 @@ CLASS.MARGIN <- local({
   res <- PILOT.SE$gene %in% PILOT.RESOLVED
   se_mu  <- median(sqrt(PILOT.SE$MIX.SC_logmu_se^2 + PILOT.SE$MIX.SE_logmu_se^2)[res], na.rm = TRUE)
   se_phi <- median(sqrt(PILOT.SE$MIX.SC_logdisp_se^2 + PILOT.SE$MIX.SE_logdisp_se^2)[res], na.rm = TRUE)
-  c(mean = CLASS.DELTA.PHI * se_mu / se_phi, disp = CLASS.DELTA.PHI, bsize = CLASS.DELTA.PHI, kbal = 2 * CLASS.DELTA.PHI, mdisp = CLASS.DELTA.PHI)
+  structure(c(mean = CLASS.DELTA.PHI * se_mu / se_phi, disp = CLASS.DELTA.PHI, bsize = CLASS.DELTA.PHI, kbal = 2 * CLASS.DELTA.PHI, mdisp = CLASS.DELTA.PHI),
+            se_phi = se_phi)            # the median SE of the parental log2 phi contrast, which also scales the co-expression margin (Section 4)
 })
 stopifnot(all(names(CLASS.MARGIN) == .CLASS.QUANTITIES), all(is.finite(CLASS.MARGIN) & CLASS.MARGIN > 0),
           "the mean margin must be below the dispersion margin, so the margins of burst size and kinetic balance can rest on their phi part" =
@@ -1723,7 +1724,7 @@ attr(RESID, "dom_bins") <- COEXPR.DOM.BINS
 # trans (the parental difference minus the allele difference of the trans cells), dom (the hybrid's average within-genome correlation in the trans cells against
 # the parental average, after the shared shift) and the inheritance contrasts inh_c and inh_e (each genome in the hybrid against its parent), with the decile
 # shifts ($shift), which every replicate then reuses (attr(RESID, "dom_shift")).
-COEXPR.POINT <- coexpr_decompose(RESID, shift = NULL)
+COEXPR.POINT <- .coexpr_split_parts(coexpr_decompose(RESID, shift = NULL))
 COEXPR.DOM.SHIFT <- COEXPR.POINT$shift
 attr(RESID, "dom_shift") <- COEXPR.DOM.SHIFT
 cat("Shared shift of the pair dominance contrast by decile of the pairs' log2 mu_H:\n"); print(round(COEXPR.DOM.SHIFT, 4))
@@ -1740,12 +1741,24 @@ RANK.CHECK$r2
 ## 4.2 Bootstrap for coexpression
 # Replicates at consecutive seeds with the same B; replicate 1 is reported and replicate 2 feeds the adequacy check in 4.4
 ## ---- Cluster round trip: Rscript coexpr_boot.R (job array, one task per replicate) ----
-## Reads coexpr_boot_inputs.rda and writes coexpr_boot_output_<k>of<K>.rda (CB: $total, $cis, $trans, $dom, $inh_c, $inh_e, $k, $kt, $shift, $lambda)
+## Reads coexpr_boot_inputs.rda and writes coexpr_boot_output_<k>of<K>.rda (CB: $total, $cis, $trans, $dom, $inh_c, $inh_e, $cmt, $par_sc, $par_se, each with est,
+## se, the sign-test p and the equivalence pe; $k, $kt, $shift, $lambda)
 ## for replicate k, resampled with DRAWS.COEXPR.REPS[[k]] (seed SEED.COEXPR + k - 1). Each CB must hold one row per
 ## pair of CO.GENES.
 DRAWS.COEXPR.REPS <- lapply(SEED.COEXPR + seq_len(N.BOOT.REP) - 1, function(seed)
   make_coexpr_draws(ncol(RESID$MIX.SC), ncol(RESID$MIX.SE), ncol(HYB.SC), N.COEXPR, seed, cis = SPLIT.IDX.DISP$c))
-save(RESID, COEXPR.POINT, DRAWS.COEXPR.REPS, file = file.path(INPUT.DIR, "coexpr_boot_inputs.rda"))
+# The margin of the pair equivalence tests, set as the mean margin of single genes is: the dispersion margin times the ratio of the median SEs, here of the
+# parental correlation difference (the large-sample SE of a correlation, (1 - r^2) / sqrt(n - 1), from the observed unshrunk parental correlations of every
+# pair) to that of the parental log2 phi contrast, so an equivalent pair contrast lies within the same multiple of its SE as an equivalent dispersion
+# contrast. It is fixed from point estimates before the bootstrap.
+COEXPR.MARGIN <- local({
+  rc <- cor(t(RESID$MIX.SC)); re <- cor(t(RESID$MIX.SE)); up <- upper.tri(rc)
+  se <- sqrt((1 - rc[up]^2)^2 / (ncol(RESID$MIX.SC) - 1) + (1 - re[up]^2)^2 / (ncol(RESID$MIX.SE) - 1))
+  CLASS.DELTA.PHI * median(se, na.rm = TRUE) / attr(CLASS.MARGIN, "se_phi")
+})
+stopifnot(is.finite(COEXPR.MARGIN), COEXPR.MARGIN > 0)
+cat(sprintf("Co-expression equivalence margin: %.4f (correlation difference)\n", COEXPR.MARGIN))
+save(RESID, COEXPR.POINT, DRAWS.COEXPR.REPS, COEXPR.MARGIN, file = file.path(INPUT.DIR, "coexpr_boot_inputs.rda"))
 CB.REPS <- load_replicates("coexpr_boot", "CB", N.BOOT.REP, expected = choose(length(CO.GENES), 2), size = function(cb) nrow(cb$total))
 CB <- CB.REPS[[1]]
 CB2 <- CB.REPS[[2]]
@@ -1807,28 +1820,23 @@ do.call(rbind, lapply(names(SEED.CHECK), seed_check_rows, checks = SEED.CHECK, c
 
 ## 4.5 Pair-level classification
 
-## Pair-level classification (Methods: Co-expression, Inference for pairs). Every contrast's p-values are BH-adjusted across all pairs within the contrast before
-## classifying. CB.CLASS gives the regulatory class of each pair from its cis and trans contrasts (classify_reg()). CB.DOM.CLASS gives its inheritance class from
-## the total contrast, the shifted dom and the bootstrap distribution of k = 2 dom / total, and CB.TDOM.CLASS its trans dominance from the trans contrast, dom
-## and k_trans, by the k-interval scheme (classify_dom(), classes COEXPR.DOM.CLASS). The pair contrasts carry no equivalence tests, so pairs keep these
-## schemes, and single genes use the two-test scheme with equivalence splits (Section 3).
-CB.Q <- lapply(setNames(.COEXPR.PARTS, .COEXPR.PARTS), function(nm) p.adjust(CB[[nm]]$p, "BH"))
-CB.CLASS <- data.frame(gene_i = CB$total$gene_i, gene_j = CB$total$gene_j,
-                       total_est = CB$total$est, total_padj = CB.Q$total, cis_est = CB$cis$est, cis_padj = CB.Q$cis, trans_est = CB$trans$est, trans_padj = CB.Q$trans,
-                       class = classify_reg(CB.Q$cis, CB.Q$trans, CB$cis$est, CB$trans$est, sig = 0.05)$class, stringsAsFactors = FALSE)
-CB.DOM.CLASS <- data.frame(gene_i = CB$dom$gene_i, gene_j = CB$dom$gene_j, total_est = CB$total$est, total_padj = CB.Q$total, dom_est = CB$dom$est, dom_padj = CB.Q$dom,
-                           k_est = CB$k$est, class = classify_dom(CB.Q$total, CB.Q$dom, CB$dom$est, CB$k, sig = 0.05), stringsAsFactors = FALSE)
-CB.TDOM.CLASS <- data.frame(gene_i = CB$dom$gene_i, gene_j = CB$dom$gene_j, trans_est = CB$trans$est, trans_padj = CB.Q$trans, dom_est = CB$dom$est, dom_padj = CB.Q$dom,
-                            k_trans_est = CB$kt$est, class = classify_dom(CB.Q$trans, CB.Q$dom, CB$dom$est, CB$kt, sig = 0.05), stringsAsFactors = FALSE)
+## Pair-level classification (Methods: Co-expression, Inference for pairs), the analogue of the gene classes (Section 3): in each scheme the primaries X and
+## Y are tested by the sign test with BH across pairs, and equivalence and split tests, adjusted within each branch, split the outcome with the labels of the
+## genes (coexpr_two_test_class(), classify_two_test()). CB.CLASS holds the regulatory classes, CB.DOM.CLASS the inheritance classes and CB.TDOM.CLASS the
+## trans inheritance classes, each with the share and bounded ratio of its scheme. CB.Q holds the genome-wide q-value of every pair contrast.
+CB.Q <- lapply(setNames(.COEXPR.TEST.PARTS, .COEXPR.TEST.PARTS), function(nm) p.adjust(CB[[nm]]$p, "BH"))
+CB.CLASS      <- coexpr_two_test_class(CB, "regulation")
+CB.DOM.CLASS  <- coexpr_two_test_class(CB, "inheritance")
+CB.TDOM.CLASS <- coexpr_two_test_class(CB, "trans_inh")
 
 fig_pdf("extra/S_coexpr_dom_class.pdf", 6, 11)
-par(mfrow = c(2, 1), mar = c(5, 4.5, 2, 1))
-plot_coexpr_scatter(CB.DOM.CLASS, "dominance")
-class_count_barplot(CB.DOM.CLASS$class, COEXPR.DOM.CLASS, COLOR.LIST.COEXPR.DOM, "Co-expression pair inheritance class", ylab = "# of pairs")
+par(mfrow = c(2, 1), mar = c(12, 4.5, 2, 1))
+plot_coexpr_scatter(CB.DOM.CLASS, "inheritance")
+class_count_barplot(CB.DOM.CLASS$class, DOM.CLASS, COLOR.LIST.2, "Co-expression pair inheritance class", ylab = "# of pairs")
 dev.off()
 
-table(factor(CB.DOM.CLASS$class, levels = c(COEXPR.DOM.CLASS, "Unclassed", "Ambiguous")))
-table(factor(CB.TDOM.CLASS$class, levels = c(COEXPR.DOM.CLASS, "Unclassed", "Ambiguous")))
+table(factor(CB.DOM.CLASS$class, levels = c(DOM.CLASS, "Ambiguous")))
+table(factor(CB.TDOM.CLASS$class, levels = c(TDOM.CLASS, "Ambiguous")))
 
 ## 4.6 Co-expression null: permutation (total, cis, trans) and within-genome reassignment (dom)
 
@@ -1865,8 +1873,9 @@ load(file.path(OUTPUT.DIR, "coexpr_perm_output.rda"))   # NULL.TOTAL.RANKS, NULL
 ## Figure 11: cis vs trans scatter above class counts
 fig_pdf("main/11_coexpr_cis_trans.pdf", 6, 11)
 par(mfrow = c(2, 1), mar = c(5, 4.5, 2, 1))
-plot_coexpr_scatter(CB.CLASS, "cis_trans")
-class_count_barplot(CB.CLASS$class, COEXPR.REG.CLASS, COLOR.LIST.COEXPR.REG, "co-expression pair regulatory class", ylab = "# of pairs")
+plot_coexpr_scatter(CB.CLASS, "regulation")
+par(mar = c(13, 4.5, 2, 1))
+class_count_barplot(CB.CLASS$class, REG.CLASS, COLOR.LIST.1, "co-expression pair regulatory class", ylab = "# of pairs")
 dev.off()
 
 MIN.EFFECTIVE.GENES <- 10
@@ -2163,7 +2172,7 @@ for (ax_mode in c("cis", "trans")) {
 }
 
 # Checkpoint
-save(RESID, COEXPR.DOM.BINS, COEXPR.DOM.SHIFT, COEXPR.POINT, CB, CB2, CB.Q, CB.CLASS, CB.DOM.CLASS, CB.TDOM.CLASS,
+save(RESID, COEXPR.DOM.BINS, COEXPR.DOM.SHIFT, COEXPR.POINT, COEXPR.MARGIN, CB, CB2, CB.Q, CB.CLASS, CB.DOM.CLASS, CB.TDOM.CLASS,
      RANK.CHECK.LIST, CANDIDATE.LIST, EXTRA.AXES.LIST, VALIDATED.LIST,
      AXIS1.CT, AXIS2.CT, DISP.BSIZE.OVERLAP.CO, AXIS1.ENRICH, NEG.TAIL.ENRICH,
      file = ckpt_path(4))

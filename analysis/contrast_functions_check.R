@@ -7,7 +7,7 @@
 ### the resampling of make_draws()), the shared shift (boot_contrasts_one(shift = ): the log2 dominance contrasts move by -Xi, -2 Xi of kappa reversed, cis and
 ### trans log2 unchanged, raw hybrid values divided by 2^Xi), the degree of dominance k and its distribution (.ratio_cdf()), the equivalence test
 ### (equiv_boot_p()), the cis minus trans contrast and the equivalence columns of boot_contrasts_one(margin = ), the staging rule (stage_unsettled()), the
-### two-test classes with their equivalence splits (classify_two_test(), two_test_class()) and the k-interval classes of co-expression pairs (classify_dom()).
+### two-test classes with their equivalence splits (classify_two_test(), two_test_class()), for genes and for co-expression pairs (coexpr_two_test_class()).
 ### Needs   : R/functions.R. Writes nothing; stops with an error when a check fails.
 ###############################################################
 suppressWarnings(suppressMessages(source("R/functions.R")))
@@ -316,26 +316,6 @@ rc <- .ratio_cdf(1, 2, c(1, 2, -1, 0, 3, NaN), c(2, 1, 1, 1, 0, 1))      # k = 1
 stopifnot(rc[["est"]] == 1, rc[["n"]] == 6, rc[["n_undef"]] == 2, rc[["F1"]] == 5 / 6, rc[["G1"]] == 2 / 6, rc[["F0"]] == 4 / 6, rc[["G0"]] == 1 / 6,
           rc[["Fm1"]] == 3 / 6, rc[["Gm1"]] == 1 / 6, is.na(.ratio_cdf(1, 0, 1:5, 1:5)[["est"]]))
 
-## ---- inheritance classes of co-expression pairs (k interval) ----
-## a family of 100 genes with 20 selected by both tests sets the interval level 1 - 0.05 * 20 / 100, so a = 0.01, a / 2 = 0.005
-cdf <- function(Fm1, F0, F1) data.frame(Fm1 = Fm1, F0 = F0, F1 = F1, Gm1 = Fm1, G0 = F0, G1 = F1)
-n <- 100; qr <- rep(0.5, n); qd <- rep(0.5, n); ed <- rep(1, n); kc <- cdf(rep(0.5, n), rep(0.5, n), rep(0.5, n))
-qr[1:30] <- 0.001; qd[c(1:20, 31:35)] <- 0.001; ed[31] <- -1
-set_k <- function(i, Fm1, F0, F1) { kc[i, ] <<- cdf(Fm1, F0, F1) }
-set_k(1, 0.001, 0.2, 0.6)   # contains 0 and 1, not -1: two rules of the Methods apply, Unclassed
-set_k(2, 0.001, 0.002, 0.6) # contains 1 only: Sc.Dominant
-set_k(3, 0.3, 0.9, 0.999)   # contains -1 and 0: two rules apply, Unclassed
-set_k(4, 0.3, 0.999, 0.9999) # contains -1 only: Se.Dominant
-set_k(5, 0, 0, 0.001)       # entirely beyond 1: Overdominant (Delta_dom > 0)
-set_k(6, 0, 0.001, 0.999)   # entirely between 0 and 1: Sc.Partial
-set_k(7, 0.4, 0.5, 0.6)     # contains -1, 0 and 1: by the sign of Delta_dom
-set_k(8, 0.001, 0.5, 0.999) # contains 0 only, within (-1, 1): no rule applies, Unclassed
-cls <- classify_dom(qr, qd, ed, kc)
-stopifnot(abs(attr(cls, "fcr_level") - 0.05 * 20 / 100) < 1e-15,
-          identical(cls[1:8], c("Unclassed", "Sc.Dominant", "Unclassed", "Se.Dominant", "Overdominant", "Sc.Partial", "Overdominant", "Unclassed")),
-          all(cls[21:30] == "Additive"), cls[31] == "Underdominant", all(cls[32:35] == "Overdominant"), all(cls[36:100] == "Conserved"))
-cls2 <- classify_dom(replace(qr, 1, NA), qd, ed, kc); stopifnot(is.na(cls2[1]))
-
 ## ---- co-expression (Methods: Co-expression) ----
 ## the contrasts of a pair's correlation follow the definitions on the cis and trans cells; the shared shift is the decile median of the observed dom, subtracted
 ## from dom and from both inheritance contrasts and held fixed in the replicates; the accumulator and the k tables match a direct computation; the bootstrap keeps
@@ -357,9 +337,24 @@ bz <- lapply(dz, coexpr_bootstrap_one, resid = RZ)
 d1 <- dz[[1]]; r1 <- coexpr_decompose(list(MIX.SC = RZ$MIX.SC[, d1$SC], MIX.SE = RZ$MIX.SE[, d1$SE], HYC.SC = RZ$HYC.SC[, d1$HC], HYC.SE = RZ$HYC.SE[, d1$HC],
                                            HYT.SC = RZ$HYT.SC[, d1$HT], HYT.SE = RZ$HYT.SE[, d1$HT]), bins = NULL)
 stopifnot(max(abs(bz[[1]]$dom - (r1$dom[upz] - cd$shift[binz]))) < 1e-12)
-acc <- coexpr_acc_fold(coexpr_acc_fold(coexpr_acc_new(length(upz)), bz[1:3]), bz[4:6])
-basez <- data.frame(gene_i = 1:length(upz))
-pt <- coexpr_part_table("dom", cd, acc, basez); kt <- coexpr_k_table("k", cd, acc, basez)
+MZ <- 0.05
+acc <- coexpr_acc_fold(coexpr_acc_fold(coexpr_acc_new(length(upz)), bz[1:3], MZ), bz[4:6], MZ)
+basez <- data.frame(gene_i = 1:length(upz)); cds <- .coexpr_split_parts(cd)
+pt <- coexpr_part_table("dom", cds, acc, basez); kt <- coexpr_k_table("k", cds, acc, basez)
+## the split parts: cis - trans and the hybrid against each parent, in the point estimate and in every replicate; the sign test and the equivalence test of a
+## pair contrast from the accumulator equal sign_boot_p() and equiv_boot_p() on its replicates (dom against half the margin)
+stopifnot(all(.COEXPR.TEST.PARTS %in% names(bz[[1]])), max(abs(cds$par_se - cds$par_sc - cds$total)) < 1e-12, max(abs(bz[[2]]$cmt - (bz[[2]]$cis - bz[[2]]$trans))) < 1e-12)
+for (nm in c("cis", "dom", "par_se")) {
+  tb <- coexpr_part_table(nm, cds, acc, basez); xr <- sapply(bz, `[[`, nm)
+  stopifnot(max(abs(tb$p - vapply(seq_len(nrow(xr)), function(r) sign_boot_p(xr[r, ], sign(tb$est[r])), numeric(1)))) < 1e-12,
+            max(abs(tb$pe - vapply(seq_len(nrow(xr)), function(r) equiv_boot_p(xr[r, ], MZ * (if (nm == "dom") 0.5 else 1)), numeric(1)))) < 1e-12)
+}
+## coexpr_two_test_class(): the gene classes for pairs; a pair whose cis differs and whose trans is equivalent is Cis: only
+mkp <- function(est, p, pe) data.frame(gene_i = c("a", "b"), gene_j = c("c", "d"), est = est, se = 0.1, p = p, pe = pe)
+CBZ <- list(cis = mkp(c(0.3, 0), c(0.001, 0.5), c(1, 0.001)), trans = mkp(c(0, 0), c(0.5, 0.5), c(0.001, 0.001)), cmt = mkp(c(0.3, 0), c(0.001, 1), c(1, 0.001)),
+            total = mkp(c(0.3, 0), c(0.001, 1), c(1, 0.001)))
+ctz <- coexpr_two_test_class(CBZ, "regulation")
+stopifnot(identical(ctz$class, c("Cis: only", "No difference: conserved")), identical(ctz$group, c("Cis", "No difference")), all(c("share", "rho") %in% names(ctz)))
 kd <- sapply(bz, function(b) .ratio_k(b$dom, b$total)); ud <- is.na(kd)
 stopifnot(acc$n == 6, max(abs(pt$se - apply(sapply(bz, `[[`, "dom"), 1, sd))) < 1e-10, all(kt$n == 6),
           max(abs(kt$F0 - rowMeans(ud | kd <= 0))) < 1e-12, max(abs(kt$G1 - rowMeans(!ud & kd < 1))) < 1e-12, max(abs(kt$est - .ratio_k(cd$dom[upz], cd$total[upz]))) < 1e-12)
