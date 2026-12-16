@@ -1,5 +1,5 @@
 #!/bin/sh -l
-# FILENAME:  gene_boot_stage.sbatch
+# FILENAME:  gene_boot_stage.sub
 #
 # Later stages of the staged bootstrap (Methods: Bootstrap tests of significance), one job array over gene blocks per stage:
 #   stage 3: 10,000 fresh replicates for the genes with a call-deciding test still unsettled after 1,000 (its Monte Carlo bound meets its BH cutoff band)

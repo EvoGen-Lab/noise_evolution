@@ -1,5 +1,5 @@
 #!/bin/sh -l
-# FILENAME:  coexpr_perm.sbatch
+# FILENAME:  coexpr_perm.sub
 
 #SBATCH --account=bphm
 #SBATCH --nodes=1
@@ -9,6 +9,7 @@
 #SBATCH --qos=normal
 #SBATCH --time=7:00:00
 #SBATCH --job-name coexpr_perm
+#SBATCH --output=coexpr_perm_%j.out
 
 module load r/4.5.2
 

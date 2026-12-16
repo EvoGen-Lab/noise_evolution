@@ -137,4 +137,7 @@ stopifnot(sc$disp_bsize_lo <= 0, sc$disp_bsize_hi >= 0, sc$mean_kbal_lo <= 0, sc
 cs <- cond_contrasts_one(genes[1], d0$expos, d0$mats, draws, ETAS, d0$state, shift = setNames(0.8, genes[1]))
 stopifnot(abs(cs$cadisp_mid_est - (cs$cdisp_mid_est - 0.8)) < 1e-12, abs(cs$dadisp_mid_est - cs$ddisp_mid_est) < 1e-12, !"cadisp_cis_est" %in% names(cs),
           "cardisp_cis_est" %in% names(cs))
+## a draw plan gives the same draws, hence the same output, as the list of draws drawn from it
+cp <- cond_contrasts_one(genes[1], d0$expos, d0$mats, make_draw_plan(c(MIX.SC = nP, MIX.SE = nP, HYB.COMB = nH), B, 3, splits), ETAS, d0$state)
+stopifnot(identical(cp, cc0[1, , drop = FALSE]))
 cat("state-conditioned checks passed\n")

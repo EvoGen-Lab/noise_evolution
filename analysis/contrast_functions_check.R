@@ -17,20 +17,20 @@ set.seed(11)
 ## equal per-genome rates give zero mean contrasts: each allele is offset by its own genome's library, so its fitted rate is per genome with no rescaling
 mu0 <- 3
 gmu <- setNames(as.list(rep(mu0, length(.CONTRAST.GROUPS))), .CONTRAST.GROUPS)
-for (md in .OUT_MODES) stopifnot(abs(.contrast_value(md, gmu, "MU")) < 1e-12)
+for (md in .OUT_MODES) stopifnot(abs(.contrast_value(md, gmu)) < 1e-12)
 ## dispersion contrasts: geometric means on the log2 scale, arithmetic on the raw scale; mid, par and inh use the trans cells
 ph <- list(MIX.SC = 0.2, MIX.SE = 0.4, HYT.SC = 0.1, HYT.SE = 0.3, HYC.SC = 0.25, HYC.SE = 0.5)
-stopifnot(abs(.contrast_value("mid", ph, "DISP") - (0.5 * log2(0.1 * 0.3) - 0.5 * log2(0.2 * 0.4))) < 1e-12,
+stopifnot(abs(.contrast_value("mid", ph) - (0.5 * log2(0.1 * 0.3) - 0.5 * log2(0.2 * 0.4))) < 1e-12,
           abs(.contrast_raw("mid", ph) - (0.5 * (0.1 + 0.3) - 0.5 * (0.2 + 0.4))) < 1e-12,
-          abs(.contrast_value("par_se", ph, "DISP") - (0.5 * log2(0.1 * 0.3) - log2(0.4))) < 1e-12,
-          abs(.contrast_value("inh_c", ph, "DISP") - log2(0.1 / 0.2)) < 1e-12, abs(.contrast_value("inh_e", ph, "DISP") - log2(0.3 / 0.4)) < 1e-12,
-          abs(.contrast_value("cis", ph, "DISP") - log2(0.25 / 0.5)) < 1e-12)
+          abs(.contrast_value("par_se", ph) - (0.5 * log2(0.1 * 0.3) - log2(0.4))) < 1e-12,
+          abs(.contrast_value("inh_c", ph) - log2(0.1 / 0.2)) < 1e-12, abs(.contrast_value("inh_e", ph) - log2(0.3 / 0.4)) < 1e-12,
+          abs(.contrast_value("cis", ph) - log2(0.25 / 0.5)) < 1e-12)
 ## the identities of Derived comparisons on the log2 scale: par = dom -+ total / 2, inh = dom -+ trans / 2
-v <- function(md) .contrast_value(md, ph, "DISP")
+v <- function(md) .contrast_value(md, ph)
 stopifnot(abs(v("par_sc") - (v("mid") - v("total") / 2)) < 1e-12, abs(v("par_se") - (v("mid") + v("total") / 2)) < 1e-12,
           abs(v("inh_c") - (v("mid") - v("trans") / 2)) < 1e-12, abs(v("inh_e") - (v("mid") + v("trans") / 2)) < 1e-12)
-stopifnot(.contrast_value("total", list(MIX.SC = 0, MIX.SE = 1), "DISP", zero_inf = TRUE) == -Inf,
-          is.na(.disp_contrasts("total", list(MIX.SC = 0, MIX.SE = 0), zero_inf = TRUE)[["log"]]))
+stopifnot(.contrast_value("total", list(MIX.SC = 0, MIX.SE = 1)) == -Inf,
+          is.na(.disp_contrasts("total", list(MIX.SC = 0, MIX.SE = 0))[["log"]]))
 ## no contrast uses the allele fits of all hybrid cells or the summed counts
 stopifnot(!any(c("HYB.SC", "HYB.SE", "HYB.COMB") %in% unlist(.MODES)), all(unlist(.MODES) %in% .CONTRAST.GROUPS))
 
@@ -113,7 +113,7 @@ fv1 <- fit_group_values(FITS[.CONTRAST.GROUPS], "g1")
 ## the p-value is the sign test on the bootstrap replicates, which for disp_total are the log2 ratios of the refitted parental dispersions, a failed refit as zero
 bt <- vapply(draws, function(d) { a <- .fit_one(M$MIX.SC["g1", d$MIX.SC], E$MIX.SC[d$MIX.SC]); b <- .fit_one(M$MIX.SE["g1", d$MIX.SE], E$MIX.SE[d$MIX.SE])
   f0 <- function(v) if (is.finite(v)) v else 0
-  .disp_contrasts("total", list(MIX.SC = f0(a[["disp"]]), MIX.SE = f0(b[["disp"]])), zero_inf = TRUE)[["log"]] }, numeric(1))
+  .disp_contrasts("total", list(MIX.SC = f0(a[["disp"]]), MIX.SE = f0(b[["disp"]])))[["log"]] }, numeric(1))
 stopifnot(abs(bo$disp_total_p[1] - sign_boot_p(bt, sign(bo$disp_total_est[1]))) < 1e-12)
 ## ---- equivalence tests and the cis minus trans contrast ----
 ## equiv_boot_p: n0 is the larger count beyond either bound, an infinite replicate beyond the bound of its side and an undefined one beyond both
@@ -382,5 +382,21 @@ b2 <- boot_contrasts_one("g1", E, FITS, M, draws, ET, gates = G2)
 stopifnot(is.na(b2$disp_cis_est), is.na(b2$bsize_cis_se), is.na(b2$kbal_trans_est), !is.na(b2$mean_cis_est), !is.na(b2$disp_trans_est),
           is.na(b2$disp_cis_p), is.na(b2$rtheta_cis_p), is.na(b2$kbal_trans_p), is.na(b2$rkbal_trans_p), !is.na(b2$rdisp_cis_p), !is.na(b2$disp_trans_p), !is.na(b2$bsize_trans_p))
 stopifnot(zero_fail_frac(c(0, 0.1, NA, 0.2)) == 0.5, zero_fail_frac(c(0.1, NaN)) == 0.5, zero_fail_frac(c(0.1, 0.2)) == 0, is.na(zero_fail_frac(numeric(0))))
+
+## a call with no classifiable gene returns one NA row per gene (no recycling over the labels)
+r0 <- classify_two_test(c(NA, NA, NA), rep(0.01, 3), rep(1, 3), rep(1, 3), rep(0.5, 3), rep(0.5, 3), rep(0.5, 3), rep(0.5, 3), rep(1, 3), rep(0.5, 3),
+                        rep(0.5, 3), rep(1, 3), .TWO.TEST.LABELS$regulation)
+stopifnot(nrow(r0) == 3, all(is.na(r0$class)), all(is.na(r0$group)))
+## kappa is undefined (NA, not NaN) when both classifications put every gene in one class
+ko <- class_identity_overlap(rep("Cis: only", 6), rep("Cis: only", 6), levels = c("Cis: only", "Cis"), nperm = 10)
+stopifnot(is.na(ko$kappa), is.na(ko$kappa_p), ko$concordance == 1)
+## the axes of a divergence matrix are oriented with their largest loading positive, whatever the sign LAPACK returns
+COLOR.GREY <- c(light = "grey85", mid = "grey70", dark = "grey30"); COLOR.ACCENT <- "grey20"    # stand-ins for the palette of R/setup.R
+local({
+  pdf(NULL); on.exit(dev.off())
+  dm <- crossprod(matrix(rnorm(300), 15)) - 4
+  rk <- coexpr_rank_check(dm, 2); rk2 <- coexpr_rank_check(dm, 2)
+  stopifnot(all(apply(rk$vectors, 2, function(v) v[which.max(abs(v))] > 0)), identical(rk$vectors, rk2$vectors))
+})
 
 cat("contrast function checks passed\n")

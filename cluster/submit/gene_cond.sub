@@ -1,5 +1,5 @@
 #!/bin/sh -l
-# FILENAME:  gene_cond.sbatch
+# FILENAME:  gene_cond.sub
 #
 # State-conditioned sensitivity as a job array over gene blocks: task k runs gene block k and writes gene_cond_output_<k>of<K>.rda. Resubmitting the
 # array recomputes only the blocks whose output file is missing. gene_cond.R checks that --array matches N.COND.ARRAY in its inputs (analysis.R Section 2.5).

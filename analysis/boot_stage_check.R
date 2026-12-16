@@ -129,6 +129,10 @@ for (g in grp) stopifnot(ba[[paste0("fs_", g, "_fit")]] + ba[[paste0("fs_", g, "
 bm <- boot_contrasts_one("g1", E, FITS, M, pl, ET, shift = SH, family = "mean"); bd <- boot_contrasts_one("g1", E, FITS, M, pl, ET, shift = SH, family = "disp")
 stopifnot(all(grepl("^mean_|^gene$|^n_boot$", names(bm))), isTRUE(all.equal(unlist(bm[-1]), unlist(ba[names(bm)][-1]))),
           isTRUE(all.equal(unlist(bd[-1]), unlist(ba[names(bd)][-1]))), !any(grepl("^mean_|^w|^cor_", names(bd))), all(boot_family_cols(names(ba), "disp") %in% names(bd)))
+## a gene absent from the shift (no finite log2 mu_H) has every shifted column NA, interval and tests included
+bx <- boot_contrasts_one("g1", E, FITS, M, pl, ET, shift = SH[-1])
+ax <- grep("^a(disp|rdisp|rtheta|bsize|rbsize|kbal|rkbal)_", names(bx), value = TRUE)
+stopifnot(length(ax) > 0, all(vapply(bx[ax], is.na, logical(1))), isTRUE(all.equal(unlist(bx[names(b0)][-1]), unlist(b0[-1]))))
 ## the dominance degree's interval: an undefined replicate is -Inf below and +Inf above
 rc <- .ratio_cdf(1, 2, c(1:38, NaN, NaN), rep(2, 40))
 stopifnot(rc[["lo"]] == -Inf, rc[["hi"]] == Inf, rc[["n_undef"]] == 2)

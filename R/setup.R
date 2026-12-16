@@ -16,7 +16,6 @@ renv::status()
 
 # here() anchors every path to the project root so that functions and data load correctly
 library(here)
-stopifnot(file.exists(here("R", "functions.R")))
 source(here("R", "functions.R"))
 
 # data/ holds everything read from disk. cluster_inputs and cluster_outputs
@@ -27,7 +26,7 @@ EXTERNAL.DIR <- here("data", "external")
 INPUT.DIR    <- here("data", "cluster_inputs")
 OUTPUT.DIR   <- here("data", "cluster_outputs")
 
-# results/ holds everything this script writes. checkpoints hold the
+# results/ holds everything the analysis scripts write. checkpoints hold the
 # section{N}_checkpoint.rda files, console holds a copy of what each section
 # prints to the R console (section{N}_console.txt), and tables holds .csv files.
 CHECKPOINT.DIR <- here("results", "checkpoints")
@@ -37,10 +36,8 @@ TABLE.DIR      <- here("results", "tables")
 # figures/ holds main text figures, extended data/supplement figures, and everything
 # else (diagnostic and exploratory plots)
 FIGURE.DIR <- here("figures")
-for (d in c(INPUT.DIR, OUTPUT.DIR, CHECKPOINT.DIR, CONSOLE.DIR, TABLE.DIR,
-            file.path(FIGURE.DIR, c("main", "extended", "extra")))) {
-  dir.create(d, recursive = TRUE, showWarnings = FALSE)
-}
+invisible(lapply(c(INPUT.DIR, OUTPUT.DIR, CHECKPOINT.DIR, CONSOLE.DIR, TABLE.DIR, file.path(FIGURE.DIR, c("main", "extended", "extra"))),
+                 dir.create, recursive = TRUE, showWarnings = FALSE))
 
 # Classes (Methods: Classification; classify_two_test() in R/functions.R), in the order of every figure and table. The group is what the two primary tests
 # establish; a resolved split adds a sub-label ("<group>: <sub-label>") and an unresolved split leaves the bare group name. The figures label bars by
@@ -71,8 +68,8 @@ COLOR.LIST.1 <- setNames(c("#D4D4CF", "#ECECE7", "#A3201E", "#D59A99", "#9AAFCB"
 COLOR.LIST.2 <- setNames(c("#D4D4CF", "#ECECE7", SPECIES.COLOR[["Sc"]], "#DDB1A7", "#A06F61", "#8C8C86", "#657B80", "#B8B8B2", "#A8BCC3", SPECIES.COLOR[["Se"]],
                            "#7A2E4E", "#9C4F70", "#552036", "#C3A0AF", "#D9A7BF", "#E3BDD0", "#BC829D", "#EDD7E2"), DOM.CLASS)
 COLOR.LIST.2T <- setNames(unname(COLOR.LIST.2), TDOM.CLASS)
-# Co-expression pairs: the group colours of the regulatory classes; partially dominant pairs take the colour of the dominant class toward the same parent.
-# Diverging heatmap ramp (warm = enriched, cool = depleted
+# Co-expression pairs take the gene classes and their colours (COLOR.LIST.1, COLOR.LIST.2).
+# Diverging heatmap ramp (warm = enriched, cool = depleted)
 COLOR.LIST.3 <- colorRampPalette(c("#70453F","#A2623A","#C8893A","#DDB264","#F7F7F7","#D6ABD6","#BB82C3","#9D57AA","#6F3C79"))(11)
 # Warm ramp with monotone lightness
 SEQ.ANCHORS <- c("#F6F1E4","#E8C77A","#C98A3A","#8A4A3A","#33384A")

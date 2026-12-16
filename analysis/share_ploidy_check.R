@@ -33,4 +33,12 @@ stopifnot(all(abs(pc$sigma_v - genes$sv) < 0.01), all(abs(pc$sigma_q - genes$sq)
 ## without the split variances the star estimators keep the split error, which raises sigma_q (Appendix D)
 pc0 <- ploidy_components(Yc, Ye, oc, oe, list(Hc = numeric(N), He = numeric(N), x = numeric(N)))
 stopifnot(all(pc0$sigma_q - pc$sigma_q > 0.005), all(abs(pc0$sigma_q - genes$sq) > abs(pc$sigma_q - genes$sq)))
+## within_between_decomp(): with no true between-cluster variance the between-cluster term is unbiased (mean within 4 SE of zero), because each cluster
+## mean's sampling noise is subtracted only in the share (1 - w_c) that does not cancel against the grand mean
+local({
+  G <- 1500; cl <- rep(1:2, each = 60); ex <- rgamma(120, 5, 5)
+  y <- matrix(rpois(G * 120, 5 * rgamma(G * 120, 1 / 0.3, 1 / 0.3) * rep(ex, each = G)), G, dimnames = list(paste0("g", 1:G), NULL))
+  vb <- within_between_decomp(y, ex, cl)$table$var_between
+  stopifnot(abs(mean(vb)) < 4 * sd(vb) / sqrt(G))
+})
 cat("split and ploidy checks passed\n")

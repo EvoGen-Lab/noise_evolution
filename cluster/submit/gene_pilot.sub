@@ -1,5 +1,5 @@
 #!/bin/sh -l
-# FILENAME:  gene_pilot.sbatch
+# FILENAME:  gene_pilot.sub
 
 #SBATCH --account=bphm
 #SBATCH --nodes=1
@@ -9,6 +9,7 @@
 #SBATCH --qos=normal
 #SBATCH --time=0:45:00
 #SBATCH --job-name gene_pilot
+#SBATCH --output=gene_pilot_%j.out
 
 module load r/4.5.2
 

@@ -43,4 +43,18 @@ stopifnot(f[["boundary"]] == 1 || f[["disp"]] > 0, is.finite(f[["disp_raw"]]))
 
 ## the NB wrapper keeps its three named outputs
 stopifnot(identical(names(.fit_one(rnbinom(50, mu = 3, size = 2), rep(1, 50))), c("mu", "disp", "theta")))
+
+## the matrix fitter: a cell with no exposure is left out together with its split variance, and each method gives the per-gene fit_dispersion() values
+mat <- rbind(g1 = rnbinom(80, mu = 3, size = 2), g2 = rnbinom(80, mu = 1, size = 5)); e <- rlnorm(80, 0, 0.3); e[5] <- 0; et <- runif(80, 0, 0.01)
+for (m in c("NB", "weighted")) {
+  fm <- fit_counts_offset(mat, e, eta = et, method = m)
+  stopifnot(all(is.finite(fm$DISP)), isTRUE(all.equal(fm$DISP, unname(sapply(1:2, function(i) fit_dispersion(mat[i, ], e, et, m)[["disp"]])))),
+            all(c("BOUNDARY", "CONVERGED", "DISP_APP", "HIT_RANGE") %in% names(fm)))
+}
+## the per-cell information above its grid (expected counts beyond 1e3) is the exact sum, not the grid edge scaled by M^2
+stopifnot(abs(nb_cell_info(1e4, 0.05) / .nb_info_exact(1e4, 0.05) - 1) < 1e-12, abs(nb_cell_info(50, 0.05) / .nb_info_exact(50, 0.05) - 1) < 0.01)
+## the split bias is the term the NB fit subtracts
+ee <- rlnorm(300, 0, 0.3); y <- rnbinom(300, mu = 4 * ee, size = 3); ets <- runif(300, 0, 0.02)
+f <- fit_dispersion(y, ee, ets, "NB"); M <- f[["mu"]] * ee
+stopifnot(abs(f[["split_bias"]] - split_bias(M, f[["disp_app"]], ets)) < 1e-12)
 cat("fit_dispersion checks passed\n")

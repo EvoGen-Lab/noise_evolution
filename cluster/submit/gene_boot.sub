@@ -1,11 +1,13 @@
 #!/bin/sh -l
-# FILENAME:  gene_boot.sbatch
+# FILENAME:  gene_boot.sub
 #
 # First stage of the staged bootstrap (Methods: Bootstrap tests of significance), 1,000 replicates per gene, unshifted, as a job
-# array: task k bootstraps seed replicate k (draw plan seed SEED.BOOT + k - 1) and writes gene_boot_output_<k>of<K>.rda. Replicate 1
+# array: task k bootstraps seed replicate k (its own draw plan, BOOT.PLANS$rep[[k]]) and writes gene_boot_output_<k>of<K>.rda. Replicate 1
 # is the first stage; the others check seed adequacy. Resubmitting the array recomputes only the replicates whose output file is
 # missing. gene_boot.R checks that --array matches the number of seed replicates in its inputs. Stage 2 is gene_boot_shift.sub,
-# stages 3 to 5 gene_boot_stage.sub.
+# stages 3 and 4 gene_boot_stage.sub.
+# Sizing: every gene refits 18 datasets with the NB and the moment estimators on 1,000 replicates (about 40 ms per replicate at 2,500 cells), so
+# about 4,500 genes take about 2.1 h on 24 cores; the limit leaves room above that estimate, which is not yet confirmed on the cluster.
 
 #SBATCH --account=bphm
 #SBATCH --nodes=1
@@ -13,7 +15,7 @@
 #SBATCH --partition=cpu
 #SBATCH --cpus-per-task=24
 #SBATCH --qos=normal
-#SBATCH --time=1:30:00
+#SBATCH --time=3:00:00
 #SBATCH --job-name gene_boot
 #SBATCH --array=1-2
 #SBATCH --output=gene_boot_%A_%a.out

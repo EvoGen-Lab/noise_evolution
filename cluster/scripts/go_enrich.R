@@ -29,18 +29,18 @@ NUM.CORES <- as.integer(Sys.getenv("SLURM_CPUS_PER_TASK", unset = detectCores())
 
 ## ---- Job list: rank-based runs first, since they take longest ----
 
-gse_jobs <- unlist(lapply(names(GO.INPUTS$GSE.LISTS), gse_job_set, ranks_lists = GO.INPUTS$GSE.LISTS), recursive = FALSE)
-JOBS <- c(gse_jobs,
+GSE.JOBS <- unlist(lapply(names(GO.INPUTS$GSE.LISTS), gse_job_set, ranks_lists = GO.INPUTS$GSE.LISTS), recursive = FALSE)
+JOBS <- c(GSE.JOBS,
           ora_jobs(GO.INPUTS$GO.SETS,         GO.INPUTS$GO.UNIVERSE,         "GO"),
           ora_jobs(GO.INPUTS$INTR.SETS,       GO.INPUTS$INTR.UNIVERSE,       "INTR"),
           ora_jobs(GO.INPUTS$INTR.SETS.CLEAN, GO.INPUTS$INTR.UNIVERSE.CLEAN, "INTR.CLEAN"))
 
-cat(sprintf("enrichment start: %d jobs (%d rank-based), %d cores\n", length(JOBS), length(gse_jobs), NUM.CORES)); flush.console()
-t0 <- Sys.time()
+cat(sprintf("enrichment start: %d jobs (%d rank-based), %d cores\n", length(JOBS), length(GSE.JOBS), NUM.CORES)); flush.console()
+T0 <- Sys.time()
 RES <- mclapply(seq_along(JOBS), go_enrich_job,
   mc.cores = NUM.CORES, mc.preschedule = FALSE, go_inputs = GO.INPUTS, jobs = JOBS, kegg_data = KEGG.DATA)
 names(RES) <- names(JOBS)
-cat(sprintf("enrichment done in %.1f min\n", as.numeric(difftime(Sys.time(), t0, units = "mins"))))
+cat(sprintf("enrichment done in %.1f min\n", as.numeric(difftime(Sys.time(), T0, units = "mins"))))
 
 ## ---- Unpack into the objects Section 8 reads ----
 

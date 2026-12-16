@@ -10,7 +10,8 @@
 ### cells and the Se parent's with the Se residuals, each pool is
 ### reassigned to parental and hybrid groups of the original sizes, and dom is recomputed with the decile-median adjustment applied to the draw itself.
 ###
-### Inputs  : coexpr_perm_inputs.rda  (RESID.AXIS, the axis residuals on the undivided hybrid cells, with its pair deciles attr "dom_bins", N.SC, N.SE, N.KEEP, DRAWS.PERM.COEXPR, DRAWS.DOM.COEXPR)
+### Inputs  : coexpr_perm_inputs.rda  (RESID.AXIS, the axis residuals on the undivided hybrid cells, with its pair deciles attr "dom_bins", N.SC, N.KEEP,
+###                                    DRAWS.PERM.COEXPR, DRAWS.DOM.COEXPR)
 ### Output  : coexpr_perm_output.rda  (NULL.TOTAL.RANKS, NULL.CIS.RANKS, NULL.TRANS.RANKS, NULL.DOM.RANKS: B x N.KEEP matrices, column k = the draw's
 ###                                    k-th largest-magnitude squared eigenvalue)
 ###############################################################
@@ -25,45 +26,22 @@ ARGS        <- commandArgs(trailingOnly = TRUE)
 INPUT.FILE  <- if (length(ARGS) >= 1) ARGS[1] else "coexpr_perm_inputs.rda"
 OUTPUT.FILE <- if (length(ARGS) >= 2) ARGS[2] else "coexpr_perm_output.rda"
 
-load(INPUT.FILE)     # RESID.AXIS, N.SC, N.SE, N.KEEP, DRAWS.PERM.COEXPR, DRAWS.DOM.COEXPR
+load(INPUT.FILE)     # RESID.AXIS, N.SC, N.KEEP, DRAWS.PERM.COEXPR, DRAWS.DOM.COEXPR
 stopifnot(length(DRAWS.PERM.COEXPR) == length(DRAWS.DOM.COEXPR), !is.null(attr(RESID.AXIS, "dom_bins")))
 
 NUM.CORES <- as.integer(Sys.getenv("SLURM_CPUS_PER_TASK", unset = detectCores()))
+CL <- makeCluster(NUM.CORES, type = "FORK")
 
-cl <- makeCluster(NUM.CORES, type = "FORK")
-
-WORKER.PIDS <- unlist(clusterEvalQ(cl, Sys.getpid()))
-cat(sprintf("requested %d cores, got %d worker PIDs: %s\n",
-            NUM.CORES, length(WORKER.PIDS), paste(WORKER.PIDS, collapse = ", ")))
+WORKER.PIDS <- unlist(clusterEvalQ(CL, Sys.getpid()))
+cat(sprintf("requested %d cores, got %d worker PIDs: %s\n", NUM.CORES, length(WORKER.PIDS), paste(WORKER.PIDS, collapse = ", ")))
+B <- length(DRAWS.PERM.COEXPR)
+cat(sprintf("coexpression null start: %d genes, B=%d, %d cores\n", nrow(RESID.AXIS$MIX.SC), B, NUM.CORES))
 flush.console()
+T0 <- Sys.time()
 
-## ---- chunk the draws so the master can report progress ----
-N.UPDATES  <- 40
-B          <- length(DRAWS.PERM.COEXPR)
-DRAWS      <- Map(list, perm = DRAWS.PERM.COEXPR, dom = DRAWS.DOM.COEXPR)
-CHUNK.SIZE <- max(NUM.CORES, ceiling(B / N.UPDATES))
-chunks     <- split(seq_len(B), ceiling(seq_len(B) / CHUNK.SIZE))
-
-cat(sprintf("coexpression null start: %d genes, B=%d, %d cores, %d chunks\n",
-            nrow(RESID.AXIS$MIX.SC), B, NUM.CORES, length(chunks)))
-flush.console()
-
-RESULTS <- vector("list", B)
-
-t0 <- Sys.time(); done <- 0
-for (k in seq_along(chunks)) {
-  ## One draw of the four null spectra (coexpr_perm_one()), for rank-matched testing of every candidate axis: observed rank k against the null's own rank k.
-  chunk.results <- parLapply(cl, DRAWS[chunks[[k]]], coexpr_perm_one, n_keep = N.KEEP, nSC = N.SC, resid = RESID.AXIS)
-  RESULTS[chunks[[k]]] <- chunk.results
-  rm(chunk.results); gc(FALSE)
-
-  done <- done + length(chunks[[k]])
-  el   <- as.numeric(difftime(Sys.time(), t0, units = "mins"))
-  eta  <- if (el > 0) (B - done) * (el / done) else NA_real_
-  cat(sprintf("[%s] %d / %d draws (%.1f%%)  elapsed %.1f min  eta %.1f min\n",
-              format(Sys.time(), "%H:%M:%S"), done, B, 100 * done / B, el, eta))
-  flush.console()
-}
+## One draw of the four null spectra (coexpr_perm_one()), for rank-matched testing of every candidate axis: observed rank k against the null's own rank k.
+RESULTS <- par_chunks(CL, Map(list, perm = DRAWS.PERM.COEXPR, dom = DRAWS.DOM.COEXPR), coexpr_perm_one, n_keep = N.KEEP, nSC = N.SC, resid = RESID.AXIS,
+                      unit = "draws")
 
 NULL.TOTAL.RANKS   <- do.call(rbind, lapply(RESULTS, `[[`, "total"))
 NULL.CIS.RANKS     <- do.call(rbind, lapply(RESULTS, `[[`, "cis"))
@@ -74,6 +52,6 @@ save(NULL.TOTAL.RANKS, NULL.CIS.RANKS, NULL.TRANS.RANKS, NULL.DOM.RANKS, file = 
 
 cat(sprintf("coexpression null done: %d draws x %d ranks in %.1f min\n",
             B, N.KEEP,
-            as.numeric(difftime(Sys.time(), t0, units = "mins"))))
+            as.numeric(difftime(Sys.time(), T0, units = "mins"))))
 
-stopCluster(cl)
+stopCluster(CL)

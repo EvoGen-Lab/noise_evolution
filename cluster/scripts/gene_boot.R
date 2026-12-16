@@ -5,8 +5,8 @@
 ### draw b of a plan is drawn from its own seed when it is used, so the jobs ship no index files and every gene of a stage sees the same draws.
 ###
 ### Stage 1 (job array over seed replicates, gene_boot.sub)
-###   Inputs  : gene_boot_inputs.rda (CONTRAST.MATS, CONTRAST.EXPOS, CONTRAST.FITS, GENES, N.BOOT, BOOT.PLANS: the draw plans of every stage, $rep holding one
-###             plan of N.BOOT draws per seed replicate; CONTRAST.ETAS: the split variance of every cell of every dataset, 0 for the parents, which every
+###   Inputs  : gene_boot_inputs.rda (CONTRAST.MATS, CONTRAST.EXPOS, CONTRAST.FITS, GENES, BOOT.PLANS: the draw plans of every stage, $rep holding one
+###             plan of 1,000 draws per seed replicate; CONTRAST.ETAS: the split variance of every cell of every dataset, 0 for the parents, which every
 ###             replicate reads for its resampled cells; GATES: the contrasts each gene's observed fits define; CLASS.MARGIN: the margin of the equivalence
 ###             tests of each classified quantity, which every stage applies, giving the _pe columns and the cis minus trans contrast _cmt; MDISP.TREND: the
 ###             group trends of log2 phi in log2 mu that give the mean-adjusted dispersion mdisp)
@@ -23,18 +23,17 @@
 ###   Output  : gene_boot_stage<s>_output_<k>of<K>.rda, holding BOOT.MEAN and BOOT.DISP (boot_contrasts_one(family = "mean" / "disp")) for gene block k of each
 ###             family, and STAGE.KEY.
 ###
-### Progress is printed by the master after each chunk of genes, so it lands in the job log even though the workers are forked.
+### Progress is printed by the master after each chunk of genes (par_chunks()), so it lands in the job log even though the workers are forked.
 ###############################################################
 
 library('parallel')
-library('MASS')          # glm.nb ships with base R; set lib= if your cluster needs it
 
 source("functions.R")
 STAGE <- as.integer(Sys.getenv("GENE_BOOT_STAGE", unset = "1"))
 stopifnot(STAGE %in% 1:4)
 write_pkg_versions(c("gene_boot", "gene_boot_shift", "gene_boot_stage3", "gene_boot_stage4")[STAGE])   # compared with renv.lock by check_pkg_versions()
 
-load("gene_boot_inputs.rda")     # GENES is the inference set (every gene for which at least one contrast is defined). CONTRAST.MATS, CONTRAST.EXPOS, CONTRAST.FITS, GENES, BOOT.PLANS, N.BOOT, CONTRAST.ETAS, GATES, CLASS.MARGIN, MDISP.TREND
+load("gene_boot_inputs.rda")     # GENES is the inference set (every gene for which at least one contrast is defined). CONTRAST.MATS, CONTRAST.EXPOS, CONTRAST.FITS, GENES, BOOT.PLANS, CONTRAST.ETAS, GATES, CLASS.MARGIN, MDISP.TREND
 stopifnot(is.numeric(CLASS.MARGIN), all(.CLASS.QUANTITIES %in% names(CLASS.MARGIN)), is.list(MDISP.TREND))
 SHIFT <- NULL
 if (STAGE >= 2) {
@@ -60,41 +59,33 @@ if (file.exists(OUT.FILE)) { cat(sprintf("%s already exists, nothing to do\n", O
 ## The work of this task: one entry per family, each a gene list, a draw plan and the arguments of boot_contrasts_one(). Stages 1 and 2 run every column
 ## ("all") with the moment estimator beside the NB fit; later stages refit one family at a time with the NB estimator alone (the moment columns and the
 ## mean-dispersion correlations stay those of the first stage).
-JOBS <- if (STAGE <= 2) list(all = list(genes = GENES, plan = BOOT.PLANS$rep[[ARRAY.ID]], family = "all", methods = c("NB", "weighted"))) else
-  lapply(setNames(names(STAGE.JOBS), names(STAGE.JOBS)), function(fam) { g <- STAGE.JOBS[[fam]]
-    list(genes = if (length(g)) g[cut(seq_along(g), N.ARRAY, labels = FALSE) == ARRAY.ID] else character(0), plan = BOOT.PLANS[[STAGE.PLAN]], family = fam, methods = "NB") })
+if (STAGE <= 2) {
+  JOBS <- list(all = list(genes = GENES, plan = BOOT.PLANS$rep[[ARRAY.ID]], family = "all", methods = c("NB", "weighted")))
+} else {
+  JOBS <- list()
+  for (fam in names(STAGE.JOBS)) {
+    g <- STAGE.JOBS[[fam]]                                       # this task's block of the family's genes (none when no gene continues)
+    BLOCK <- if (length(g)) g[cut(seq_along(g), N.ARRAY, labels = FALSE) == ARRAY.ID] else character(0)
+    JOBS[[fam]] <- list(genes = BLOCK, plan = BOOT.PLANS[[STAGE.PLAN]], family = fam, methods = "NB")
+  }
+}
 
 NUM.CORES <- as.integer(Sys.getenv("SLURM_CPUS_PER_TASK", unset = detectCores()))
-cl <- makeCluster(NUM.CORES, type = "FORK")
-clusterEvalQ(cl, library(MASS))
+CL <- makeCluster(NUM.CORES, type = "FORK")
 
 OUT <- list()
 for (fam in names(JOBS)) {
-  job <- JOBS[[fam]]
-  ## ---- chunk the genes so the master can report progress ----
-  N.UPDATES  <- 40                                              # roughly this many progress lines
-  CHUNK.SIZE <- max(NUM.CORES, ceiling(length(job$genes) / N.UPDATES))
-  chunks     <- split(job$genes, ceiling(seq_along(job$genes) / CHUNK.SIZE))
-  cat(sprintf("bootstrap start: stage %d, task %d of %d, family %s, %d genes, B=%d, %d cores, %d chunks\n",
-              STAGE, ARRAY.ID, N.ARRAY, fam, length(job$genes), job$plan$B, NUM.CORES, length(chunks)))
+  JOB <- JOBS[[fam]]; T0 <- Sys.time()
+  cat(sprintf("bootstrap start: stage %d, task %d of %d, family %s, %d genes, B=%d, %d cores\n",
+              STAGE, ARRAY.ID, N.ARRAY, fam, length(JOB$genes), JOB$plan$B, NUM.CORES))
   flush.console()
-  results <- vector("list", length(chunks))
-  t0 <- Sys.time(); done <- 0
-  for (k in seq_along(chunks)) {
-    ## One gene's paired bootstrap: refits the contrast groups of its family on each draw of the plan with the split variances of its cells, forms every
-    ## contrast per replicate, and returns the estimate, bootstrap SE, percentile interval and sign-test p-value of every contrast (with the shift from stage 2).
-    results[[k]] <- parLapply(cl, chunks[[k]], boot_contrasts_one, expos = CONTRAST.EXPOS, fits = CONTRAST.FITS, mats = CONTRAST.MATS, draws = job$plan,
-                              etas = CONTRAST.ETAS, gates = GATES, methods = job$methods, shift = SHIFT, family = job$family, margin = CLASS.MARGIN,
-                              trend = MDISP.TREND)
-    done <- done + length(chunks[[k]])
-    el   <- as.numeric(difftime(Sys.time(), t0, units = "mins"))
-    eta  <- if (el > 0) (length(job$genes) - done) * (el / done) else NA_real_
-    cat(sprintf("[%s] %d / %d genes (%.1f%%)  elapsed %.1f min  eta %.1f min\n",
-                format(Sys.time(), "%H:%M:%S"), done, length(job$genes), 100 * done / max(1, length(job$genes)), el, eta))
-    flush.console()
-  }
-  OUT[[fam]] <- if (length(results)) do.call(rbind, unlist(results, recursive = FALSE)) else NULL
-  cat(sprintf("family %s done: %d genes in %.1f min\n", fam, length(job$genes), as.numeric(difftime(Sys.time(), t0, units = "mins"))))
+  ## One gene's paired bootstrap: refits the contrast groups of its family on each draw of the plan with the split variances of its cells, forms every
+  ## contrast per replicate, and returns the estimate, bootstrap SE, percentile interval and sign-test p-value of every contrast (with the shift from stage 2).
+  RES <- par_chunks(CL, JOB$genes, boot_contrasts_one, expos = CONTRAST.EXPOS, fits = CONTRAST.FITS, mats = CONTRAST.MATS, draws = JOB$plan,
+                    etas = CONTRAST.ETAS, gates = GATES, methods = JOB$methods, shift = SHIFT, family = JOB$family, margin = CLASS.MARGIN,
+                    trend = MDISP.TREND, unit = "genes")
+  OUT[[fam]] <- if (length(RES)) do.call(rbind, RES) else NULL
+  cat(sprintf("family %s done: %d genes in %.1f min\n", fam, length(JOB$genes), as.numeric(difftime(Sys.time(), T0, units = "mins"))))
 }
 
 if (STAGE <= 2) {
@@ -106,4 +97,4 @@ if (STAGE <= 2) {
 }
 cat(sprintf("bootstrap done: stage %d, task %d of %d\n", STAGE, ARRAY.ID, N.ARRAY))
 
-stopCluster(cl)
+stopCluster(CL)
