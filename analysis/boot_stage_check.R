@@ -2,8 +2,8 @@
 ### boot_stage_check.R
 ### Local unit checks of the dispersion boundary, the zero-tolerant sign test, the contrast-level shared shift and the staged bootstrap (Methods: Estimating phi,
 ### Failed and zero refits, Hybrid noise shift, Bootstrap tests of significance, Dominance), run before any cluster job:
-###   boundary rule   on simulated Poisson and NB counts, phi from the zero rule plus the interior check is the maximum of the adjusted likelihood on a direct grid,
-###                   and a search that returns no finite maximum is restarted and still finds it
+###   boundary rule   on simulated Poisson and NB counts, phi from the comparison with the adjusted likelihood at zero is the maximum of the adjusted likelihood on a direct grid,
+###                   a search that returns no finite maximum is restarted and still finds it, and one that fails every restart is a failed fit
 ###   sign forms      wherever every fit is positive, the product-form side of zero of every log2 contrast (mean, phi, beta, kappa; alpha by reversal) equals
 ###                   the sign of the centered log2 contrast, for all eight modes and shifted or not; with zeros, a zero side gives the other side's sign
 ###                   and two zero sides an undefined replicate
@@ -36,6 +36,11 @@ optimize <- function(...) stop("no finite maximum")
 f1 <- fit_dispersion(y, e, 0, "NB")
 rm(optimize)
 stopifnot(f1[["restarted"]] == 1, f1[["converged"]] == 1, abs(log(f1[["disp"]] / f0[["disp"]])) < 1e-3)
+## a search that returns no finite maximum from the first search or any restart is a failed fit, whatever the counts
+optimize <- function(...) stop("no finite maximum"); optim <- function(...) stop("no finite maximum")
+f2 <- fit_dispersion(rpois(300, 3), e, 0, "NB")
+rm(optimize, optim)
+stopifnot(f2[["converged"]] == 0, is.na(f2[["disp"]]))
 
 ## ---- sign forms ----
 grp <- .CONTRAST.GROUPS

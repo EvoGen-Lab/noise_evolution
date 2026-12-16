@@ -29,7 +29,7 @@ cat(sprintf("Design pools: %s (Pc %d, Pe %d, hybrid %d cells; s-bar %.4f, sigma2
 rm(DESIGN.ENV)
 
 ##############################################################################
-## A2. Unit tests of the slope rule and of the optimizer (Methods: Estimating phi)
+## A2. Unit tests of the adjusted slope at zero and of the optimizer (Methods: Estimating phi)
 # (a) The adjusted slope at phi = 0 has the closed form 0.5 [sum (y - m)^2 - sum m + sum m^2 / sum m]; a forward finite difference of the adjusted
 # log-likelihood at phi = 1e-8 must agree with it in sign. The difference is taken on the stable form of the likelihood; the lgamma form that the fit
 # uses is differenced too, to report its rounding error at that phi. (b) The fitted phi must be the maximum of the adjusted likelihood: a 2000-point grid

@@ -607,9 +607,9 @@ WEIGHTED.TOL      <- 1e-8
 # observed value and the distribution it is compared against are measured identically. Counts follow y_i ~ NB(M_i, phi) with M_i = O_i mu: mu is a rate per
 # unit offset, phi the dispersion of Var(y_i) = M_i + phi M_i^2 (the noise; larger is noisier) and alpha = 1 / phi the NB size, which behaves as burst
 # frequency. Both methods take the ratio estimate mu = sum(y) / sum(O), free of phi.
-#   "NB": phi maximizes the Cox-Reid adjusted profile likelihood (.cr_loglik()) over log(phi) on the search range. phi = 0 (alpha = Inf) when the adjusted
-#     slope at zero, sum((y - M)^2) - sum(M) + sum(M^2) / sum(M), is not positive (with equal offsets, sum((y - m)^2) <= (N - 1) m) and no interior value of
-#     the adjusted likelihood exceeds its value at zero; a search that returns no finite maximum is restarted (Methods: Estimating phi).
+#   "NB": phi maximizes the Cox-Reid adjusted profile likelihood (.cr_loglik()) over log(phi) on the search range, and phi = 0 (alpha = Inf) when that
+#     maximum does not exceed the adjusted likelihood at zero by CR.INTERIOR.TOL, so the estimate is the maximum over phi >= 0; a search that returns no
+#     finite maximum is restarted, and recorded as failed when every restart fails (Methods: Estimating phi).
 #   "weighted": the weighted method of moments of Methods Appendix C, which uses only the first two moments of the counts. With p_i = O_i / sum(O),
 #     r_i = y_i - M_i, A_i = M_i (1 - p_i), B_i = M_i^2 (1 - 2 p_i) + p_i^2 sum(M^2) and h = sum(p^2), E[r_i^2] = A_i + phi B_i when mu is estimated from
 #     the same counts. The intermediate estimate phi-check = sum(w_i (r_i^2 - A_i)) / sum(w_i B_i) uses the plug-in B_i, whose expectation is
@@ -630,21 +630,21 @@ WEIGHTED.TOL      <- 1e-8
 #   disp_app (the fitted phi* before the split correction, 0 when the fit sits on the boundary), split_bias (the subtracted term, 0 without eta),
 #   disp_raw (the corrected phi before the truncation at zero, signed),
 #   boundary (1 when disp = 0, a valid Poisson-limit estimate), converged (NB: 1 unless the fit failed; weighted: 1 when the iteration met WEIGHTED.TOL), iter (weighted only),
-#   hit_range (1 when the NB maximum lies within 1e-3 of either end of the search range, NB only), interior (NB, set when the adjusted slope at zero is not
-#   positive: 1 when the interior check found a larger interior maximum, 0 when phi = 0 is the global maximum) and restarted (NB: 1 when the search was restarted).
+#   hit_range (1 when the NB maximum lies within 1e-3 of either end of the search range, NB only), interior (NB: 1 when the interior maximum exceeds the
+#   adjusted likelihood at zero, 0 when phi = 0 is the global maximum) and restarted (NB: 1 when the search was restarted).
 # The fit status of a group is failed (NA disp with counts present, or no counts), boundary (disp = 0, a zero from the rule or from truncation after the split
 # correction) or fitted (disp > 0).
 # NA mu and disp mean too few cells; mu = 0 and NA disp mean no counts; mu with NA disp is a failed fit.
 #
 # z (NB only) conditions the fit on cell state: one value per cell, or a cells x covariates matrix (Methods Appendix E: State-conditioned estimates). The mean is
 # then log-linear in z (.pois_loglinear()), mu is the rate at z = 0, phi maximizes the Cox-Reid likelihood adjusted for every mean parameter (.cr_loglik() with
-# the design matrix), and the boundary rule uses the adjusted slope at zero, sum((y - m)^2) - sum(m) + tr[(X' M X)^-1 X' M^2 X] with M = diag(m), which is the
-# rule above for an intercept alone. The output then also holds beta1, beta2, ... (the log mean per unit of each covariate) and mean_converged.
+# the design matrix), and the estimate at zero is decided by the same comparison with the adjusted likelihood at zero. The output then also holds beta1,
+# beta2, ... (the log mean per unit of each covariate) and mean_converged.
 #
 # cluster (NB only) gives the mean one level per cell cluster (Section 7.5: Cell-state clusters): one label per cell, and one dispersion phi_clust shared by
 # the clusters. The mean of cluster k is its ratio estimate sum_k(y) / sum_k(O), the solution of the Poisson score equations of an indicator design, so it is free
 # of phi as the ratio mean is; phi maximizes the Cox-Reid likelihood adjusted for all K cluster means (.cr_loglik() with the indicator design X, whose
-# information X' W X is diagonal with entries sum_k m_i / (1 + phi m_i)); the boundary rule, the interior check, the restarts and the split correction (with each
+# information X' W X is diagonal with entries sum_k m_i / (1 + phi m_i)); the comparison with phi = 0, the restarts and the split correction (with each
 # cell's own cluster mean in M_i) are those above. The cells of a cluster with no counts are left out: the cluster's mean is zero, its likelihood is one at
 # every phi, and it carries no information on phi. One cluster is the intercept-only design, so the fit is the plain fit. mu is still the ratio mean of all
 # cells, and the output adds n_clusters, the clusters with counts that entered the fit.
@@ -690,12 +690,11 @@ fit_dispersion <- function(counts, expo, eta = 0, method = c("NB", "weighted"), 
   }
   phi_app <- NA_real_
   if (method == "NB") {
-    slope0 <- if (is.null(X)) sum((y - mu_i)^2) - sum(mu_i) + sum(mu_i^2) / sum(mu_i)       # twice the adjusted slope at phi = 0
-              else sum((y - mu_i)^2) - sum(mu_i) + sum(diag(solve(crossprod(X, mu_i * X), crossprod(X, mu_i^2 * X))))
     ## The adjusted likelihood is maximized over log(phi) on the search range. When the search returns no finite maximum, it is restarted by bounded
     ## quasi-Newton steps from CR.RESTART.LOGPHI and from the moment estimate of Appendix C, and the best finite maximum is kept; a fit is failed only when
-    ## every restart fails too. A non-positive adjusted slope at zero makes phi = 0 a local maximum; the interior check keeps it only when no interior value
-    ## of the adjusted likelihood exceeds its value at zero (the Poisson log-likelihood minus 0.5 log sum M, .cr_loglik(0)), so phi = 0 is the global maximum.
+    ## every restart fails too. The estimate is then the larger of that maximum and the adjusted likelihood at zero (the Poisson log-likelihood minus
+    ## 0.5 log sum M, .cr_loglik(0)): phi = 0 stands unless the interior maximum exceeds it by CR.INTERIOR.TOL, so a zero estimate is the global maximum
+    ## over phi >= 0. A positive adjusted slope at zero always leaves an interior value above .cr_loglik(0), so this comparison alone sets the boundary.
     lrange <- LOG.PHI.RANGE
     ll <- .cr_loglik(y, mu_i, X)
     f_lp <- function(lp) ll(exp(lp))
@@ -710,12 +709,10 @@ fit_dispersion <- function(counts, expo, eta = 0, method = c("NB", "weighted"), 
       fits <- Filter(function(o) !is.null(o) && o$convergence == 0 && is.finite(o$value), fits)
       opt <- if (length(fits)) fits[[which.max(vapply(fits, `[[`, numeric(1), "value"))]] else NULL
     }
+    if (is.null(opt)) { out[["converged"]] <- 0; return(out) }                   # no finite maximum after every restart: a failed fit
     l0 <- ll(0)
-    if (slope0 <= 0) {
-      interior <- !is.null(opt) && opt$value > l0 + CR.INTERIOR.TOL * max(1, abs(l0))
-      out[["interior"]] <- as.numeric(interior)
-    } else interior <- TRUE
-    if (interior && is.null(opt)) { out[["converged"]] <- 0; return(out) }       # a positive slope at zero and no finite maximum: a failed fit
+    interior <- opt$value > l0 + CR.INTERIOR.TOL * max(1, abs(l0))
+    out[["interior"]] <- as.numeric(interior)
     out[["converged"]] <- 1
     if (interior) {
       phi_app <- exp(opt$par)

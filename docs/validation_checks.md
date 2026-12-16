@@ -335,6 +335,10 @@ Open points that remain (the partial-dominance rule, the n0 stopping rule, the l
 1. **Moment estimator flag.** The `w*` columns and their flag against the Cox-Reid 95% interval come from the first stage (1,000 replicates), not from each gene's final stage.
 2. **Interior check without a maximum.** When the slope at zero is not positive and neither the search nor any restart returns a finite maximum, phi = 0 is kept (the zero rule), not recorded as failed.
 
+## Zero estimate without the slope rule (Dec 16)
+
+`fit_dispersion()` no longer computes the adjusted slope at zero. The estimate is the larger of the interior maximum of the adjusted likelihood and `.cr_loglik(0)`: phi = 0 stands unless the interior maximum exceeds it by `CR.INTERIOR.TOL`. A positive slope at zero always leaves an interior value above `.cr_loglik(0)`, so the estimates match the previous rule except where a positive slope gives an interior gain below the tolerance, which now returns 0 instead of a tiny phi. A search with no finite maximum after every restart is now a failed fit whatever the slope, which settles open point 2 of the Nov 23 entry and matches the Methods (Estimating phi). The state-conditioned and cluster fits use the same comparison. `boot_stage_check.R` adds a check that a search failing every restart is recorded as failed. Not run here (no R in this environment).
+
 ## DOM2, MD1 and the mean and leak cells of P1 (Dec 16)
 
 Three simulation checks from the Notes for revision. Each was run end to end at reduced size on stand-in depths (Pc 1,000, Pe 1,000, hybrid 2,000 cells; no checkpoint here), and the two array checks also ran their INPUTS, array script and MERGE path on a tiny grid. The numbers below come from those reduced runs and are not results on the data.
