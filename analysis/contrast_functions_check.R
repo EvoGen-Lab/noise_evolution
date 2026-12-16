@@ -4,7 +4,7 @@
 ### and the per-genome hybrid (geometric means on the log2 scale, arithmetic on the raw scale; averages of the allele values for raw alpha, beta and kappa), the
 ### dominance and inheritance contrasts on the trans cells, the bootstrap sign test (sign_boot_p(): null side, ties, undefined replicates, p floor), a run of
 ### boot_contrasts_one() on 21 datasets with few draws (gate, p-values, the equality of the log2 and raw dispersion tests for total and cis, the moment flag,
-### the resampling of make_draws()), the shared shift (boot_contrasts_one(shift = ): the log2 dominance contrasts move by -log2 Xi, -2 log2 Xi of kappa reversed, cis and
+### the resampling of make_draws(), the mean-dispersion error correlations on shared cells mdcor_*), the shared shift (boot_contrasts_one(shift = ): the log2 dominance contrasts move by -log2 Xi, -2 log2 Xi of kappa reversed, cis and
 ### trans log2 unchanged, raw hybrid values divided by Xi), the degree of dominance k and its distribution (.ratio_cdf()), the equivalence test
 ### (equiv_boot_p()), the cis minus trans contrast and the equivalence columns of boot_contrasts_one(margin = ), the staging rule (stage_unsettled()), the
 ### two-test classes with their equivalence splits (classify_two_test(), two_test_class()), for genes and for co-expression pairs (coexpr_two_test_class()).
@@ -117,6 +117,22 @@ local({
   ## the narrowed interval flags every gene whose moment and Cox-Reid estimates differ, so the flag follows the final interval
   d <- abs(later$wdisp_total_est - later$disp_total_est) > 1e-6
   stopifnot(all(flags[[2]][d %in% TRUE]), !identical(flags[[1]], flags[[2]]))
+})
+## the mean-dispersion error correlations on shared cells (mdcor_*): per contrast group, log2 mu against log2 phi over the replicates, and per mode of
+## .MDCOR.MODES, the log2 mean contrast against the log2 dispersion contrast of the same partition, each from the refits of the replicates (a failed refit as
+## zero, which drops out on the log2 scale); the parental contrast is cor_total, and a later-stage family carries none of them
+local({
+  rf <- lapply(draws, function(d) {
+    f <- lapply(setNames(.CONTRAST.GROUPS, .CONTRAST.GROUPS), function(k) { i <- d[[.DRAW.KEY[[k]]]]; .fit_one(M[[k]]["g2", i], E[[k]][i], .eta_at(ET[[k]], i)) })
+    list(mu = lapply(f, function(x) unname(x[["mu"]])), phi = lapply(f, function(x) { v <- unname(x[["disp"]]); if (is.finite(v)) v else 0 }))
+  })
+  cf <- function(a, b) { ok <- is.finite(a) & is.finite(b); if (sum(ok) > 2) cor(a[ok], b[ok]) else NA_real_ }
+  mc <- lapply(rf, function(r) .mode_contrasts(r$mu, r$phi, .MDCOR.MODES))
+  for (k in c("MIX.SE", "HYT.SE.N", "HYC.SC.K")) stopifnot(isTRUE(all.equal(bo[[paste0("mdcor_", k)]][2], cf(log2(sapply(rf, function(r) r$mu[[k]])), log2(sapply(rf, function(r) r$phi[[k]]))))))
+  for (md in c("cis", "trans_n", "cis_k", "trans_z"))
+    stopifnot(isTRUE(all.equal(bo[[paste0("mdcor_", md)]][2], cf(sapply(mc, function(m) m[md, "mean"]), sapply(mc, function(m) m[md, "disp"])))))
+  stopifnot(all(paste0("mdcor_", c(.CONTRAST.GROUPS, .MDCOR.MODES)) %in% names(bo)), any(is.finite(unlist(bo[grep("^mdcor_", names(bo))]))),
+            !any(grepl("^mdcor_", names(boot_contrasts_one("g2", E, FITS, M, draws[1:4], ET, gates = GATES, family = "disp")))))
 })
 for (md in c("total", "cis")) stopifnot(isTRUE(all.equal(bo[[paste0("disp_", md, "_p")]], bo[[paste0("rdisp_", md, "_p")]])),
                                         isTRUE(all.equal(bo[[paste0("disp_", md, "_p")]], bo[[paste0("ralpha_", md, "_p")]])))

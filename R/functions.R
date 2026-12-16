@@ -39,10 +39,11 @@
 ###   4. NEGATIVE-BINOMIAL DISPERSION FIT (Section 2)
 ###     .cr_loglik() - The Cox-Reid adjusted profile log-likelihood of phi for one gene in one group.
 ###     .pois_loglinear() - The state-conditioned mean: Poisson score equations for a log mean linear in cell-state covariates.
-###     fit_dispersion() - The pipeline's dispersion estimator (Cox-Reid NB or weighted moments) with the split correction; optional state covariate.
+###     fit_dispersion() - The pipeline's dispersion estimator (Cox-Reid NB or weighted moments) with the split correction; optional state covariate or cluster means.
 ###     .fit_one() - fit_dispersion(method = "NB") reduced to c(mu, disp, alpha), the form of every bootstrap refit.
 ###     fit_counts_offset() - fit_dispersion() on every gene of a matrix (one core or a PSOCK cluster): DISP, MU and derived columns.
 ###     gene_fit_status() - The fit status of every gene of one dataset (positive, zero_boundary, failed, no_information, missing).
+###     var_ratio_gene() - The variance of the ratio mean over that of the NB maximum likelihood mean for one gene, between 1 and the offset cap.
 ###   5. CLUSTER ROUND TRIPS (every cluster job)
 ###     load_cluster_output() - Loads a cluster output, naming the script to run when the file is missing.
 ###     check_cluster_key() - Confirms that a cluster output was built from the inputs packaged in this session.
@@ -227,6 +228,7 @@
 ###     plot_cluster_marker_enrichment() - One pdf of the up and down marker enrichment of every cluster.
 ###   26. WITHIN- AND BETWEEN-CLUSTER NOISE (Section 7.5)
 ###     within_between_decomp() - Within- and between-cluster variance per gene, shot noise removed.
+###     cluster_phi_table() - Every gene's dispersion in one group without and with cluster means (one shared phi_clust), and the share the clusters explain.
 ###     plot_within_between_hist() - Distribution of the within/between ratio of one dataset.
 ###     plot_within_between_vs_quantity() - The within/between ratio against one burst quantity, with Spearman rho.
 ###     report_within_between_by_class() - The within/between ratio by class for two datasets, with ANOVA and Tukey tests.
@@ -638,7 +640,15 @@ WEIGHTED.TOL      <- 1e-8
 # then log-linear in z (.pois_loglinear()), mu is the rate at z = 0, phi maximizes the Cox-Reid likelihood adjusted for every mean parameter (.cr_loglik() with
 # the design matrix), and the boundary rule uses the adjusted slope at zero, sum((y - m)^2) - sum(m) + tr[(X' M X)^-1 X' M^2 X] with M = diag(m), which is the
 # rule above for an intercept alone. The output then also holds beta1, beta2, ... (the log mean per unit of each covariate) and mean_converged.
-fit_dispersion <- function(counts, expo, eta = 0, method = c("NB", "weighted"), z = NULL) {
+#
+# cluster (NB only) gives the mean one level per cell cluster (Section 7.5: Cell-state clusters): one label per cell, and one dispersion phi_clust shared by
+# the clusters. The mean of cluster k is its ratio estimate sum_k(y) / sum_k(O), the solution of the Poisson score equations of an indicator design, so it is free
+# of phi as the ratio mean is; phi maximizes the Cox-Reid likelihood adjusted for all K cluster means (.cr_loglik() with the indicator design X, whose
+# information X' W X is diagonal with entries sum_k m_i / (1 + phi m_i)); the boundary rule, the interior check, the restarts and the split correction (with each
+# cell's own cluster mean in M_i) are those above. The cells of a cluster with no counts are left out: the cluster's mean is zero, its likelihood is one at
+# every phi, and it carries no information on phi. One cluster is the intercept-only design, so the fit is the plain fit. mu is still the ratio mean of all
+# cells, and the output adds n_clusters, the clusters with counts that entered the fit.
+fit_dispersion <- function(counts, expo, eta = 0, method = c("NB", "weighted"), z = NULL, cluster = NULL) {
   method <- match.arg(method)
   stopifnot(is.numeric(eta), length(eta) %in% c(1, length(counts)), all(is.finite(eta)), all(eta >= 0))
   if (!is.null(z)) {
@@ -646,9 +656,14 @@ fit_dispersion <- function(counts, expo, eta = 0, method = c("NB", "weighted"), 
     z <- as.matrix(z)
     stopifnot(is.numeric(z), nrow(z) == length(counts), all(is.finite(z)))
   }
+  if (!is.null(cluster)) {
+    if (method != "NB" || !is.null(z)) stop("cluster means are supported by the NB estimator alone, without a state covariate")
+    stopifnot(length(cluster) == length(counts), !anyNA(cluster))
+  }
   out <- c(mu = NA_real_, disp = NA_real_, alpha = NA_real_, disp_app = NA_real_, split_bias = NA_real_, disp_raw = NA_real_,
            boundary = NA_real_, converged = NA_real_, iter = NA_real_, hit_range = NA_real_, interior = NA_real_, restarted = NA_real_)
   if (!is.null(z)) out <- c(out, setNames(rep(NA_real_, ncol(z)), paste0("beta", seq_len(ncol(z)))), mean_converged = NA_real_)
+  if (!is.null(cluster)) out <- c(out, n_clusters = NA_real_)
   keep <- is.finite(counts) & is.finite(expo) & expo > 0
   y <- counts[keep]; e <- expo[keep]; et <- if (length(eta) == 1) rep(eta, length(y)) else eta[keep]
   if (length(y) < 2) return(out)
@@ -659,6 +674,15 @@ fit_dispersion <- function(counts, expo, eta = 0, method = c("NB", "weighted"), 
 
   mu_i <- mu_hat * e
   X <- NULL
+  if (!is.null(cluster)) {
+    cl <- as.character(cluster[keep]); tot <- tapply(y, cl, sum)
+    on <- cl %in% names(tot)[tot > 0]                                  # cells of the clusters with counts
+    y <- y[on]; e <- e[on]; et <- et[on]; cl <- factor(cl[on])
+    out[["n_clusters"]] <- nlevels(cl)
+    if (length(y) < 2) return(out)
+    mu_i <- as.vector(tapply(y, cl, sum) / tapply(e, cl, sum))[as.integer(cl)] * e
+    if (nlevels(cl) > 1) X <- outer(as.integer(cl), seq_len(nlevels(cl)), "==") * 1   # the indicator design; one cluster keeps the intercept-only form
+  }
   if (!is.null(z)) {
     pl <- .pois_loglinear(y, e, z[keep, , drop = FALSE])
     mu_i <- pl$m; X <- pl$X; out[["mu"]] <- pl$mu0
@@ -788,6 +812,19 @@ gene_fit_status <- function(g, fits) {
   out[is.finite(fit$MEAN_CT) & fit$MEAN_CT == 0] <- "no_information"
   out[is.na(fit$MEAN_CT)] <- "missing"
   out
+}
+
+## var_ratio_gene: the cost of the ratio mean for gene g in one group (Methods: Estimating mu). The ratio estimate mu-hat = sum(y) / sum(O) has variance
+## sum M (1 + phi M) / (sum O)^2, and the NB maximum likelihood mean mu-tilde about mu^2 / sum(M / (1 + phi M)), so at the fitted M_i = O_i mu and phi
+##   Var(mu-hat) / Var(mu-tilde) = sum M (1 + phi M) sum M / (1 + phi M) / (sum M)^2,
+## at least one (Cauchy-Schwarz) and at most the cap N sum O^2 / (sum O)^2 = 1 + CV^2(O), the population CV of the group's offsets (the two sums run in the
+## same direction in M). expo holds the group's offsets and fit its per-gene table (MU, DISP; the split-corrected phi for a hybrid allele). NA when the gene
+## has no positive mean or no fitted phi; 1 at phi = 0.
+var_ratio_gene <- function(g, expo, fit) {
+  stopifnot(is.numeric(expo), all(is.finite(expo) & expo > 0), all(c("MU", "DISP") %in% names(fit)), length(g) == 1)
+  M <- fit[g, "MU"] * expo; phi <- fit[g, "DISP"]
+  if (!is.finite(phi) || !is.finite(fit[g, "MU"]) || fit[g, "MU"] <= 0) return(NA_real_)
+  sum(M * (1 + phi * M)) * sum(M / (1 + phi * M)) / sum(M)^2
 }
 
 ## ============================================================
@@ -1370,6 +1407,11 @@ mdisp_trend_fit <- function(fit, span = 0.5, n_grid = 200) {
 ## 10. PER-GENE BOOTSTRAP OF CONTRASTS (Section 2.3, gene_boot.R)
 ## ============================================================
 
+## .MDCOR.MODES: the contrasts whose mean and dispersion errors boot_contrasts_one() correlates on shared cells (mdcor_<mode>): cis and trans in the mean
+## (chi_mu), dispersion (chi_phi, _n), kinetic balance (chi_kappa, _k) and burst size (chi_beta, _z) partitions, each mode's mean and dispersion fitted on the
+## same cells. The parental contrast (total) uses the parents alone in every partition, and its correlation is cor_total.
+.MDCOR.MODES <- c("cis", "trans", "cis_n", "trans_n", "cis_k", "trans_k", "cis_z", "trans_z")
+
 ## .eta_at: the split variances of the cells ix of a fit: eta itself when it is one value for every cell (0 for a parent), eta[ix] otherwise.
 .eta_at <- function(eta, ix) if (length(eta) > 1) eta[ix] else eta
 
@@ -1425,6 +1467,10 @@ fit_group_values <- function(fits, g) list(mu = lapply(fits, function(f) f[g, "M
 ## the shared shift. Delta_dom (mid) is tested against half the margin, so that X + Y = 2 Delta_dom gets the margin, as X - Y and every other split do.
 ## family (the staged bootstrap) picks the columns returned: "all" every column, "mean" the mean contrasts alone (refitting the means only, with the ratio
 ## estimate), "disp" the dispersion family (boot_family_cols()); n_boot records the number of replicates.
+## mdcor_* (family "all" only, so they come from the first stage, as cor_<mode> do) are the correlations over the replicates of the mean and dispersion
+## errors fitted on the same cells (Methods Appendix F: zero for disjoint cells or a gamma expression factor, not otherwise): mdcor_<dataset> of log2 mu
+## and log2 phi of each contrast group, and mdcor_<mode> of the log2 mean and log2 dispersion contrasts of the cis and trans modes of each partition
+## (.MDCOR.MODES: the mean partition, then _n, _k and _z). The parental contrast is cor_total. Replicates with a zero or failed phi are left out.
 boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, methods = "NB", shift = NULL, family = c("all", "mean", "disp"), margin = NULL,
                                trend = NULL) {
   family <- match.arg(family)
@@ -1445,6 +1491,10 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
   D <- matrix(NA_real_, B, length(cn), dimnames = list(NULL, cn)); SG <- D; DW <- if (do_w) D; DA <- if (!is.null(log2_xi) && fit_disp) D; SA <- DA
   CS <- matrix(NA_real_, B, length(.CLASS.QUANTITIES), dimnames = list(NULL, .CLASS.QUANTITIES))
   MD <- matrix(NA_real_, B, length(mnames), dimnames = list(NULL, mnames)); MS <- MD
+  ## GM, GP: log2 mu and log2 phi of every contrast group; CM, CP: the log2 mean and dispersion contrasts of .MDCOR.MODES, each pair from one partition's cells
+  do_c <- family == "all"
+  GM <- if (do_c) matrix(NA_real_, B, length(grp_all), dimnames = list(NULL, grp_all)); GP <- GM
+  CM <- if (do_c) matrix(NA_real_, B, length(.MDCOR.MODES), dimnames = list(NULL, .MDCOR.MODES)); CP <- CM
   fs <- matrix(0L, length(grp_all), 3, dimnames = list(grp_all, c("fit", "bnd", "fail")))
   nas <- setNames(as.list(rep(NA_real_, length(grp_all))), grp_all)
   for (b in seq_len(B)) {
@@ -1457,6 +1507,10 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
       ph <- vapply(f, function(x) unname(x[["disp"]]), numeric(1))
       fs[, "fit"] <- fs[, "fit"] + (ph > 0 & is.finite(ph)); fs[, "bnd"] <- fs[, "bnd"] + (ph == 0 & is.finite(ph)); fs[, "fail"] <- fs[, "fail"] + !is.finite(ph)
       gv.bf <- as.list(ifelse(is.finite(ph), ph, 0))                    # a failed refit counts as a zero dispersion
+      if (do_c) {
+        GM[b, ] <- log2(unlist(gv.mu)[grp_all]); GP[b, ] <- log2(unlist(gv.bf)[grp_all])
+        mc <- .mode_contrasts(gv.mu, gv.bf, .MDCOR.MODES); CM[b, ] <- mc[, "mean"]; CP[b, ] <- mc[, "disp"]
+      }
     } else {
       gv.mu <- lapply(setNames(grp_all, grp_all), function(grp) { ix <- d[[.DRAW.KEY[[grp]]]]; .ratio_mean(mats[[grp]][g, ix], expos[[grp]][ix]) })
       gv.bf <- nas
@@ -1505,7 +1559,7 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
   ## both inheritance schemes, so it is tested against half the margin.
   dlt <- function(q, md) if (is.null(margin) || !q %in% names(margin) || !md %in% c("total", "cis", "trans", .DOM.MODES)) NULL else
     unname(margin[[q]]) * (if (md == "mid") 0.5 else 1)
-  cor_fin <- function(x, y) { ok <- is.finite(x) & is.finite(y); if (sum(ok) > 2) cor(x[ok], y[ok]) else NA_real_ }
+  cor_fin <- function(x, y) { ok <- is.finite(x) & is.finite(y); if (sum(ok) > 2 && sd(x[ok]) > 0 && sd(y[ok]) > 0) cor(x[ok], y[ok]) else NA_real_ }
   for (md in .OUT_MODES) {
     for (q in names(.NB.QUANTITIES)) {
       nm <- paste0(q, "_", md); inf <- .NB.QUANTITIES[[q]]
@@ -1522,6 +1576,10 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
   }
   out$cor_par_mean <- cor_fin(D[, "mean_par_sc"], D[, "mean_par_se"])
   out$cor_par_disp <- cor_fin(D[, "disp_par_sc"], D[, "disp_par_se"])
+  if (do_c) {
+    for (grp in grp_all) out[[paste0("mdcor_", grp)]] <- cor_fin(GM[, grp], GP[, grp])
+    for (md in .MDCOR.MODES) out[[paste0("mdcor_", md)]] <- cor_fin(CM[, md], CP[, md])
+  }
   if (fit_disp) for (grp in grp_all) for (s in colnames(fs)) out[[paste0("fs_", grp, "_", s)]] <- fs[grp, s]
   out <- apply_gate(out, if (is.null(gates)) NULL else gates[g, ])
   ## cis minus trans of the classified quantities, from the gated cis and trans: defined when both are. Its replicate values are the differences of the cis and
@@ -1960,13 +2018,13 @@ cond_contrasts_one <- function(g, expos, mats, draws, etas, state, gates = NULL,
 ## omega = sigma2_q / (sigma2_v + sigma2_q):
 ##   Lambda     = -log2(1 - 2 c_share (1 - c_share) omega)   the fall in log2 phi when the two alleles are summed (0 when both variances are 0),
 ##   Lambda_raw = 2 c_share (1 - c_share) sigma2_q           the same fall on the raw scale.
-## Returns a data frame, one row per gene, of c_share, sigma_v and sigma_q (the variances sigma2_v and sigma2_q), omega, Lambda, Lambda_raw and good (both allele means positive); genes that are not good
+## Returns a data frame, one row per gene, of c_share, sigma2_v and sigma2_q (the extrinsic and intrinsic variances), omega, Lambda, Lambda_raw and good (both allele means positive); genes that are not good
 ## have NA components. Genes are processed in blocks so the scaled-count matrices stay small.
 ploidy_components <- function(yc, ye, oc, oe, eta, block = 500) {
   stopifnot(identical(dim(yc), dim(ye)), ncol(yc) == length(oc), length(oc) == length(oe), all(oc > 0), all(oe > 0),
             all(c("Hc", "He", "x") %in% names(eta)), length(eta$Hc) == length(oc))
   n_g <- nrow(yc)
-  nm <- c("c_share", "sigma_v", "sigma_q", "omega", "Lambda", "Lambda_raw")
+  nm <- c("c_share", "sigma2_v", "sigma2_q", "omega", "Lambda", "Lambda_raw")
   out <- matrix(NA_real_, n_g, length(nm), dimnames = list(rownames(yc), nm))
   f_c <- 1 + 3 * mean(eta$Hc); f_e <- 1 + 3 * mean(eta$He); f_x <- 1 + mean(eta$x)
   for (rows in split(seq_len(n_g), ceiling(seq_len(n_g) / block))) {
@@ -3750,8 +3808,10 @@ score_promoters_nupop <- function(seqs, occ_list, window = PROM.WINDOW) {
 
 ## architecture_noise_check: tests whether a promoter feature associates with a species' own dispersion phi at fixed mean, log(DISP) ~ feature + log(MU)
 ## over the genes of one fit (a SPLIT.FITS data frame, Section 6.2). score is a numeric vector of one feature (tata_score, polyat_len or occ_score) named by
-## gene. Published work (Newman 2006, Blake 2006, Hornung 2012, Carey 2013) predicts a positive coefficient: TATA-containing and long poly(dA:dT) promoters
-## are noisier. r2_partial is the R-squared the feature adds to the model with log(MU) alone, the size of the association, which p cannot give at thousands
+## gene. Published experiments predict the sign of the coefficient: positive for the TATA score and for occupancy (larger bursts in TATA-containing
+## promoters and in promoters lacking a nucleosome-free region; Hornung et al. 2012, https://doi.org/10.1101/gr.139378.112) and negative for the
+## poly(dA:dT) length (nucleosome-disfavoring sequences lower noise at a given mean; Dadiani et al. 2013, https://doi.org/10.1101/gr.149096.112;
+## Sharon et al. 2014, https://doi.org/10.1101/gr.168773.113). r2_partial is the R-squared the feature adds to the model with log(MU) alone, the size of the association, which p cannot give at thousands
 ## of genes. The response and covariate columns of the result name the two fit columns.
 architecture_noise_check <- function(fit, score, feature) {
   ## Confirms the two fit columns and the feature score are numeric before
@@ -3778,10 +3838,10 @@ architecture_noise_check <- function(fit, score, feature) {
              r2_partial = summary(m_full)$r.squared - summary(m_reduced)$r.squared)
 }
 
-## Predicted sign of each tested quantity's cis contrast relative to the promoter shift delta (Se - Sc), the one
-## prespecified direction the concordance tests use. disp is the primary test: a higher TATA score or a longer
-## poly(dA:dT) tract goes with higher DISP, the noisier allele (Section 6.2), and disp_cis_est = log2(DISP_Sc) - log2(DISP_Se),
-## so sign(delta) should equal -sign(disp_cis_est) (-1). bsize is read from the identity log BSIZE = log MU + log DISP:
+## Predicted sign of each tested quantity's cis contrast relative to the noise-oriented promoter shift (ARCH$<feature>_noise_delta, positive when the
+## Se promoter carries the value tied to higher noise: a higher TATA score, a shorter poly(dA:dT) tract, a higher occupancy; Section 6.3), the one
+## prespecified direction the concordance tests use. disp is the primary test: disp_cis_est = log2(DISP_Sc) - log2(DISP_Se) is negative when the Se
+## allele is noisier, so sign(delta) should equal -sign(disp_cis_est) (-1). bsize is read from the identity log BSIZE = log MU + log DISP:
 ## a feature that raises DISP at fixed mean moves log BSIZE the same way, so sign(delta) should equal
 ## -sign(bsize_cis_est) (-1). The bsize test follows from the disp prediction and the mean contrast enters it, so
 ## it is a secondary check that carries no independent mechanism. kbal has no independent prediction and is not tested.
@@ -3798,15 +3858,15 @@ architecture_noise_check <- function(fit, score, feature) {
 .concordant <- function(delta, est, quantity) sign(delta) == .PROMOTER_PREDICTED_SIGN[[quantity]] * sign(est)
 
 ## Tests whether the direction of each promoter feature's between-species
-## shift matches the direction predicted from the per-species relationship
-## in NOISE.VALIDATE (Section 6.2): a higher TATA score or longer
-## poly(dA:dT) tract goes with higher DISP (burstier, noisier expression).
-## disp_cis_est = log2(DISP_Sc) - log2(DISP_Se), so a negative value means
-## Se has the higher DISP and is the noisier allele, and the prediction is
-## that Se carries the larger feature value, delta (Se - Sc) > 0. A gene is
+## shift matches the direction published experiments predict: a higher TATA score,
+## a shorter poly(dA:dT) tract or a higher occupancy goes with higher DISP (Section 6.3).
+## delta is the noise-oriented shift (ARCH$<feature>_noise_delta), positive when the Se
+## promoter carries the value tied to higher noise. disp_cis_est = log2(DISP_Sc) - log2(DISP_Se),
+## so a negative value means Se has the higher DISP and is the noisier allele, and the prediction is
+## that delta > 0. A gene is
 ## concordant when sign(delta) == .PROMOTER_PREDICTED_SIGN[[quantity]] *
 ## sign(<quantity>_cis_est). disp is the primary, prespecified test, with predicted sign -1 (the
-## noisier allele carries the larger feature value). For quantity "bsize" the predicted sign is
+## noisier allele carries the feature value tied to higher noise). For quantity "bsize" the predicted sign is
 ## also -1 (log BSIZE = log MU + log DISP), so concordance there asks whether delta has the sign
 ## opposite to bsize_cis_est; it is a secondary test that follows from the disp prediction (see
 ## .PROMOTER_PREDICTED_SIGN). kbal is not tested. The result carries the
@@ -3835,7 +3895,7 @@ promoter_direction_test <- function(contrasts, arch, reg_class, quantity = c("di
                frac_concordant = if (n > 0) n_conc / n else NA_real_,
                p = bt$p.value)
   }
-  features <- c("TATA" = "tata_delta", "poly(dA:dT)" = "polyat_delta", "nucleosome occupancy (NuPoP)" = "occ_access_delta")
+  features <- c("TATA" = "tata_noise_delta", "poly(dA:dT)" = "polyat_noise_delta", "nucleosome occupancy (NuPoP)" = "occ_noise_delta")
   do.call(rbind, lapply(names(features), function(f) cbind(feature = f, one_feature(arch[[features[[f]]]]))))
 }
 
@@ -3917,7 +3977,7 @@ plot_concordance_by_magnitude <- function(cb, main = NULL) {
 ## its |delta| is at or above the arch_frac quantile of |delta| over all
 ## genes (arch_frac = 0.90 keeps roughly the top 10%). Each feature's
 ## cutoff is computed on its own values, so the tables differ in size, and
-## integer-valued polyat_delta can keep more than 10% through ties.
+## integer-valued polyat_noise_delta can keep more than 10% through ties.
 ##
 ## contrasts (BURST.CONTRASTS), pr (PR), arch (ARCH) and reg_class must share one gene order
 ## (true for BURST.CONTRASTS, PR and the REG.VEC entries by
@@ -3940,17 +4000,17 @@ promoter_noise_candidates <- function(contrasts, pr, arch, reg_class, quantity =
 
   ## One table per promoter feature. delta names the shift that gates membership (at or above the arch_frac quantile of |delta| over all genes, computed on
   ## that feature's own values) and sets `concordant`; cols are the raw species values and deltas that precede it. occ_score_sc/_se are NuPoP's own
-  ## occupancy scale (a 0-1 probability that a base is nucleosome-covered), kept beside occ_access_delta so a candidate can be checked against the occupancy
-  ## track; concordant uses occ_access_delta, the sign convention of the whole section.
+  ## occupancy scale (a 0-1 probability that a base is nucleosome-covered), kept beside occ_delta so a candidate can be checked against the occupancy
+  ## track; concordant uses the noise-oriented shift <feature>_noise_delta, the sign convention of the whole section.
   feature_spec <- list(
-    tata   = list(delta = "tata_delta",
+    tata   = list(delta = "tata_noise_delta",
                   cols = c("tata_score_sc", "tata_score_se", "tata_pos_sc", "tata_pos_se",
-                           "tata_motif_sc", "tata_motif_se", "tata_delta", "tata_pos_delta")),
-    polyat = list(delta = "polyat_delta",
+                           "tata_motif_sc", "tata_motif_se", "tata_delta", "tata_pos_delta", "tata_noise_delta")),
+    polyat = list(delta = "polyat_noise_delta",
                   cols = c("polyat_len_sc", "polyat_len_se", "polyat_pos_sc", "polyat_pos_se",
-                           "polyat_tract_sc", "polyat_tract_se", "polyat_delta", "polyat_pos_delta")),
-    occ    = list(delta = "occ_access_delta",
-                  cols = c("occ_score_sc", "occ_score_se", "occ_delta", "occ_access_delta")))
+                           "polyat_tract_sc", "polyat_tract_se", "polyat_delta", "polyat_pos_delta", "polyat_noise_delta")),
+    occ    = list(delta = "occ_noise_delta",
+                  cols = c("occ_score_sc", "occ_score_se", "occ_delta", "occ_noise_delta")))
   prom_cols <- c("prom_len_sc", "prom_len_se", "prom_extended_sc", "prom_extended_se")
   missing_cols <- setdiff(c(unlist(lapply(feature_spec, `[[`, "cols"), use.names = FALSE), prom_cols), names(arch))
   if (length(missing_cols) > 0)
@@ -4382,6 +4442,26 @@ within_between_decomp <- function(mat, expo, clusters, min_cells = 2) {
                         ratio_within_between = ratio, row.names = NULL),
     cluster_n = data.frame(cluster = names(n_all), n_cells = as.integer(n_all), used = !(names(n_all) %in% small), row.names = NULL)
   )
+}
+
+## cluster_phi_table: every gene's dispersion in one group fitted twice on the same cells with the pipeline's estimator, with one mean for all cells (phi) and
+## with one mean per cell cluster and a shared dispersion (phi_clust, fit_dispersion(cluster = )), so the two differ only by the clusters' mean differences.
+## With an expression factor that is a cluster level c_k times a within-cluster factor of variance phi_clust, phi = (1 + Var c)(1 + phi_clust) - 1, and
+## share = 1 - phi_clust / phi is the part of phi the cluster means carry. mat is genes x cells, expo the cells' offsets, cluster one label per cell and eta
+## the cells' split variances (0 for a parent), so a hybrid allele carries the split correction in both fits. share is NA when phi is not positive or
+## phi_clust failed, 1 when phi_clust is 0, and below 0 when the cluster means explain less than the K - 1 extra mean parameters cost the adjusted likelihood.
+## Returns one row per gene: gene, phi, phi_clust, n_clusters (clusters with counts) and share.
+cluster_phi_table <- function(mat, expo, cluster, eta = 0) {
+  stopifnot(ncol(mat) == length(expo), is.numeric(expo), all(is.finite(expo) & expo > 0), length(cluster) == ncol(mat), !anyNA(cluster),
+            is.numeric(eta), length(eta) %in% c(1, ncol(mat)), all(is.finite(eta) & eta >= 0))
+  f <- vapply(seq_len(nrow(mat)), function(i) {
+    y <- as.numeric(mat[i, ])
+    b <- fit_dispersion(y, expo, eta, "NB", cluster = cluster)
+    c(phi = fit_dispersion(y, expo, eta, "NB")[["disp"]], phi_clust = b[["disp"]], n_clusters = b[["n_clusters"]])
+  }, numeric(3))
+  ok <- is.finite(f["phi", ]) & f["phi", ] > 0 & is.finite(f["phi_clust", ])
+  data.frame(gene = rownames(mat), phi = f["phi", ], phi_clust = f["phi_clust", ], n_clusters = f["n_clusters", ],
+             share = ifelse(ok, 1 - f["phi_clust", ] / f["phi", ], NA_real_), row.names = NULL)
 }
 
 ## Genome-wide distribution of within_between_decomp()'s ratio for one

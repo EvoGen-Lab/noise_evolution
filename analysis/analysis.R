@@ -660,6 +660,32 @@ SPLIT.FITS <- local({
 
 NCELLS <- vapply(SPLIT.FIT.MATS, ncol, integer(1))
 
+## The cost of the ratio mean (Methods: Estimating mu). Every group's mean is the ratio estimate mu-hat = sum(y) / sum(O), free of phi. Its variance exceeds
+## that of the NB maximum likelihood mean by a factor between 1 and the cap 1 + CV^2(O) = N sum O^2 / (sum O)^2 (CV the population CV of the group's offsets),
+## the factor at which mu-hat is as precise as the NB mean would be with N_eff = (sum O)^2 / sum O^2 cells. OFFSET.CAP gives the CV and the cap of each group
+## (the parents on their offsets L / D, each hybrid allele on its allele offsets L_Hc / D or L_He / D, all cells) and the quartiles of each gene's realized ratio
+## (var_ratio_gene() at its fitted mu and phi, the split-corrected phi for an allele) over the genes with a positive mean and a fitted phi; VAR.RATIO holds the
+## per-gene ratios. A ratio sits near 1 when phi M is small (low expression or phi near zero) and approaches the cap as phi M grows.
+VAR.RATIO <- local({
+  grp <- c(Pc = "MIX.SC", Pe = "MIX.SE", Hc = "HYB.SC", He = "HYB.SE")
+  g <- rownames(SPLIT.FITS$MIX.SC)
+  data.frame(gene = g, sapply(grp, function(k) vapply(g, var_ratio_gene, numeric(1), expo = SPLIT.FIT.EXPOS[[k]], fit = SPLIT.FITS[[k]])), row.names = NULL)
+})
+OFFSET.CAP <- local({
+  rows <- list(); grp <- c(Pc = "MIX.SC", Pe = "MIX.SE", Hc = "HYB.SC", He = "HYB.SE")
+  for (nm in names(grp)) {
+    gr <- grp[[nm]]; e <- SPLIT.FIT.EXPOS[[gr]]; r <- VAR.RATIO[[nm]]
+    cv <- sqrt(mean((e - mean(e))^2)) / mean(e)
+    stopifnot("the realized variance ratio lies between 1 and the offset cap" = all(r[is.finite(r)] >= 1 - 1e-9 & r[is.finite(r)] <= (1 + cv^2) * (1 + 1e-9)))
+    rows[[nm]] <- data.frame(group = nm, dataset = gr, cells = length(e), cv_offset = cv, cap = 1 + cv^2, n_eff = sum(e)^2 / sum(e^2), genes = sum(is.finite(r)),
+                             ratio_q25 = quantile(r, 0.25, na.rm = TRUE, names = FALSE), ratio_median = median(r, na.rm = TRUE),
+                             ratio_q75 = quantile(r, 0.75, na.rm = TRUE, names = FALSE), ratio_max = max(r, na.rm = TRUE), row.names = NULL)
+  }
+  do.call(rbind, rows)
+})
+cat("Offset caps 1 + CV^2(O) and realized variance ratios of the ratio mean over the NB mean, by group:\n"); print(OFFSET.CAP, digits = 3, row.names = FALSE)
+write.csv(OFFSET.CAP, file.path(TABLE.DIR, "offset_caps.csv"), row.names = FALSE)
+
 ## 2.3 Per-gene contrasts, bootstrap SEs, intervals and sign tests
 
 ## Information floors of the 21 datasets. They are the Section 1 floors applied to each dataset: a raw mean count above the relative abundance
@@ -978,6 +1004,33 @@ FIT.STATUS.COUNTS <- local({
 cat("Fit status by dataset (observed genes; bootstrap refits summed over genes and replicates):\n"); print(FIT.STATUS.COUNTS, row.names = FALSE)
 write.csv(FIT.STATUS.COUNTS, file.path(TABLE.DIR, "fit_status_counts.csv"), row.names = FALSE)
 
+## Correlation of the mean and dispersion errors on shared cells (Methods Appendix F). Fitted on the same cells, the errors of mu and phi are uncorrelated only
+## when the counts follow the NB (a gamma expression factor); disjoint cells leave them uncorrelated whatever the factor. The stage-1 job records, per gene,
+## the correlation over its replicates of log2 mu and log2 phi in every contrast group (mdcor_<dataset>) and of the log2 mean and log2 dispersion contrasts
+## of cis and trans in each partition, the mean (chi_mu), dispersion (chi_phi), kinetic balance (chi_kappa) and burst size (chi_beta) partitions
+## (mdcor_<mode>, .MDCOR.MODES), each pair fitted on the same cells; the parental contrast is cor_total, the same in every partition. MD.COR.SUMMARY gives
+## their quartiles across genes, one row per group (unit Pc, Pe, Hc, He with its cells and partition) and per contrast (unit total, cis, trans). Kinetic balance and burst size fit the mean and dispersion of each group on the same cells, so a correlation away from zero
+## enters the variance of their contrasts, which the bootstrap SEs carry.
+MD.COR.SUMMARY <- local({
+  bc <- BURST.CONTRASTS.INFER; ds <- .CONTRAST.GROUPS; md <- c("total", .MDCOR.MODES)
+  part <- c(none = "mean", N = "dispersion", K = "kinetic balance", Z = "burst size", n = "dispersion", k = "kinetic balance", z = "burst size")
+  dsx <- ifelse(grepl("\\.[NKZ]$", ds), sub(".*\\.", "", ds), "none"); mdx <- ifelse(grepl("_[nkz]$", md), sub(".*_", "", md), "none")
+  spec <- rbind(
+    data.frame(level = "group", item = ds, column = paste0("mdcor_", ds),
+               unit = ifelse(ds == "MIX.SC", "Pc", ifelse(ds == "MIX.SE", "Pe", ifelse(grepl("\\.SC", ds), "Hc", "He"))),
+               cells = ifelse(startsWith(ds, "MIX"), "all parental", ifelse(startsWith(ds, "HYC"), "cis", "trans")),
+               partition = ifelse(startsWith(ds, "MIX"), "parents", unname(part[dsx]))),
+    data.frame(level = "contrast", item = md, column = ifelse(md == "total", "cor_total", paste0("mdcor_", md)), unit = sub("_[nkz]$", "", md),
+               cells = ifelse(md == "total", "all parental", ifelse(startsWith(md, "cis"), "cis", "parents and trans")),
+               partition = ifelse(md == "total", "parents", unname(part[mdx]))))
+  stopifnot("the gene_boot.R stage-1 output lacks the mdcor_* columns; rerun stage 1 with the current R/functions.R" = all(spec$column %in% names(bc)))
+  spec$genes <- vapply(spec$column, function(k) sum(is.finite(bc[[k]])), integer(1))
+  q <- t(vapply(spec$column, function(k) quantile(bc[[k]], c(0.25, 0.5, 0.75), na.rm = TRUE, names = FALSE), numeric(3)))
+  data.frame(spec, q25 = q[, 1], median = q[, 2], q75 = q[, 3], row.names = NULL)
+})
+cat("Correlation of the mean and dispersion errors over the bootstrap replicates, on shared cells (quartiles across genes):\n"); print(MD.COR.SUMMARY, digits = 3, row.names = FALSE)
+write.csv(MD.COR.SUMMARY, file.path(TABLE.DIR, "mean_disp_error_correlation.csv"), row.names = FALSE)
+
 ## The shared shift reported by its median within equal-count deciles of log2 mu_H (all genes with a finite log2 mu_H), with the calibrator count and the median
 ## Delta_dom(log2 phi) of the calibrators before and after the shift in each decile, and the calibrator count and median shift under the non-significance rule
 ## (DOM.SHIFT.NONSIG), so the deciles where the equivalent calibrators are few show how far the two lines differ; and per mode the median Delta_dom and the significant calls before and after.
@@ -1227,12 +1280,12 @@ PLOIDY.SHIFT     <- setNames(PLOIDY.COMP$Lambda, rownames(PLOIDY.COMP))[GENES]
 PLOIDY.SHIFT.RAW <- setNames(PLOIDY.COMP$Lambda_raw, rownames(PLOIDY.COMP))[GENES]
 cat(sprintf("Ploidy shift: median Lambda %.3f (log2), median Lambda_raw %.4f\n", median(PLOIDY.COMP$Lambda, na.rm = TRUE), median(PLOIDY.COMP$Lambda_raw, na.rm = TRUE)))
 
-# Appendix D quantities, reported only: per gene the Hc share of the summed count (c_share, the document's c), the split-corrected extrinsic and intrinsic variances (sigma_v, sigma_q),
+# Appendix D quantities, reported only: per gene the Hc share of the summed count (c_share, the document's c), the split-corrected extrinsic and intrinsic variances (sigma2_v, sigma2_q),
 # the intrinsic share omega, the log2 and raw ploidy shifts (Lambda, Lambda_raw) and the dispersion of the summed counts phi_sum (fitted without a split
 # correction). ROUTE.CHECK compares the per-genome hybrid dispersion that every dominance contrast uses (the geometric mean of the two split-corrected allele
 # dispersions) with the route through the summed counts (log2 phi_sum + Lambda) on the matched set: their Spearman correlation and the median and spread of their
 # log2 difference. PHI.MU.COR is the Spearman correlation of phi with the fitted mean across the genes with an informative mean and phi > 0 in each dataset.
-APPENDIX.D <- data.frame(gene = rownames(PLOIDY.COMP), PLOIDY.COMP[, c("c_share", "sigma_v", "sigma_q", "omega", "Lambda", "Lambda_raw")],
+APPENDIX.D <- data.frame(gene = rownames(PLOIDY.COMP), PLOIDY.COMP[, c("c_share", "sigma2_v", "sigma2_q", "omega", "Lambda", "Lambda_raw")],
                          phi_sum = SPLIT.FITS$HYB.COMB[rownames(PLOIDY.COMP), "DISP"], row.names = NULL)
 cat("Appendix D quantities (medians over genes with both allele means positive):\n")
 print(round(sapply(APPENDIX.D[PLOIDY.COMP$good, -1], median, na.rm = TRUE), 5))
@@ -1294,7 +1347,7 @@ save(GENES, GENE.TABLE, SPLIT.FITS, SPLIT.FITS.W, SPLIT.FIT.ETAS, CONTRAST.FITS,
      STATE.MEMBERS, COND.CONTRASTS, PLOIDY.COMP,
      ANALYSIS.STATUS, ANALYSIS.COUNTS, FIT.COUNTS, EXCLUDED.COUNTS, GENE.SET.SIZES, SPLIT.OFFSET, PARTITION.REPORT, PILOT.LOGPHI.SE, PILOT.PRECISION,
      DOM.SHIFT.COEF, DOM.SHIFT.DECILES, DOM.ADJ.SUMMARY, BOOT.STAGE.COUNTS, FIT.STATUS.COUNTS, STATE.SCORE.SUMMARY, STATE.FLAG.SUMMARY, STATE.FLAGGED,
-     WEIGHT.CHECK, ALLELE.DISP, APPENDIX.D, ROUTE.CHECK, PHI.MU.COR, PLOIDY.CHECK, DROPOUT.AIC,
+     WEIGHT.CHECK, ALLELE.DISP, APPENDIX.D, ROUTE.CHECK, PHI.MU.COR, PLOIDY.CHECK, DROPOUT.AIC, OFFSET.CAP, VAR.RATIO, MD.COR.SUMMARY,
      file = ckpt_path(2))
 
 console_start(3)
@@ -2156,7 +2209,7 @@ OMEGA.DEPTH <- local({
   sv <- sq <- 0
   for (i in split(seq_along(DEPTH.CELL), q)) {
     pc <- ploidy_components(HYB.SC[INTR.SAMP, i, drop = FALSE], HYB.SE[INTR.SAMP, i, drop = FALSE], EXPO.HYB.SC[i], EXPO.HYB.SE[i], lapply(SPLIT.ETA, `[`, i))
-    sv <- sv + length(i) * pc$sigma_v; sq <- sq + length(i) * pc$sigma_q
+    sv <- sv + length(i) * pc$sigma2_v; sq <- sq + length(i) * pc$sigma2_q
   }
   data.frame(gene = INTR.SAMP, omega = INTR.REL.CHECK$omega, omega_depth = ifelse(sv + sq > 0, sq / (sv + sq), NA_real_), row.names = NULL)
 })
@@ -2171,7 +2224,7 @@ cat("omega within depth quintiles minus omega on all hybrid cells:\n"); print(su
 ## 5.3 Per-gene fractions
 # omega of every gene whose attenuation reaches INTR.REL.FLOOR (GENES.NOISE). omega is 0 when no intrinsic variance is measurable and 1 when the alleles
 # share none; it is NA for genes without positive allele means or with neither variance. NOISE.DECOMP holds the genes of GENES.NOISE with a defined omega,
-# with sigma_v, sigma_q and the attenuation, and is what the class summaries and the GO sets of Section 8.7 read. INTR.FRAC is omega aligned to
+# with sigma2_v, sigma2_q and the attenuation, and is what the class summaries and the GO sets of Section 8.7 read. INTR.FRAC is omega aligned to
 # BURST.CONTRASTS (NA outside GENES.NOISE), the vector Figure 8 draws.
 INTR.REL.FLOOR <- 0.10
 ATTN.FULL <- sqrt(RHO.HYB.SC[GENES] * RHO.HYB.SE[GENES])
@@ -2179,7 +2232,7 @@ GENES.NOISE <- GENES[(ATTN.FULL >= INTR.REL.FLOOR) %in% TRUE]
 
 NOISE.DECOMP <- local({
   pc <- PLOIDY.COMP[match(GENES.NOISE, rownames(PLOIDY.COMP)), ]
-  d  <- data.frame(gene = GENES.NOISE, sigma_v = pc$sigma_v, sigma_q = pc$sigma_q, omega = pc$omega, attn = unname(ATTN.FULL[GENES.NOISE]), row.names = NULL)
+  d  <- data.frame(gene = GENES.NOISE, sigma2_v = pc$sigma2_v, sigma2_q = pc$sigma2_q, omega = pc$omega, attn = unname(ATTN.FULL[GENES.NOISE]), row.names = NULL)
   d[is.finite(d$omega), ]
 })
 INTR.FRAC <- setNames(NOISE.DECOMP$omega[match(BURST.CONTRASTS$gene, NOISE.DECOMP$gene)], BURST.CONTRASTS$gene)
@@ -2318,15 +2371,20 @@ NOISE.VALIDATE <- rbind(
   cbind(species = "Se", parameter = "disp", architecture_noise_check(SPLIT.FITS$HYC.SE.N, TATA.SE,      "TATA score")),
   cbind(species = "Se", parameter = "disp", architecture_noise_check(SPLIT.FITS$HYC.SE.N, POLYAT.SE,    "poly(dA:dT) length")),
   cbind(species = "Se", parameter = "disp", architecture_noise_check(SPLIT.FITS$HYC.SE.N, OCC.SE.SCORE, "nucleosome occupancy (NuPoP)")))
+## The sign of each coefficient that published experiments predict (architecture_noise_check()), beside the estimate
+NOISE.VALIDATE$predicted_sign <- c("TATA score" = 1, "poly(dA:dT) length" = -1, "nucleosome occupancy (NuPoP)" = 1)[NOISE.VALIDATE$feature]
 print(NOISE.VALIDATE)
 
 ## 6.3 Between-species divergence in architecture
 
 # Per-gene promoter divergence (Se minus Sc) in each feature and in the position of its best match (bp upstream of the ATG), merged on gene identity (genes in
 # both score tables, aligned to BURST.CONTRASTS). A large score or length shift with a small position shift points to a substitution at about the same site; a
-# large position shift with a small score shift to an indel moving a similar element, or a jump to a different site. occ_access_delta flips the occupancy
-# shift so that a positive value is a more open promoter for all three features (a higher TATA score, a longer poly(dA:dT) tract, a lower occupancy); the
-# direction tests, concordance bins and candidate tables (6.4, 6.5) use it.
+# large position shift with a small score shift to an indel moving a similar element, or a jump to a different site. Each feature also gets a
+# noise-oriented shift (<feature>_noise_delta), positive when the Se promoter carries the value that published experiments tie to higher noise at a
+# given mean: a higher TATA score (larger bursts; Hornung et al. 2012, https://doi.org/10.1101/gr.139378.112), a shorter poly(dA:dT) tract
+# (nucleosome-disfavoring sequences lower noise through more frequent bursts; Dadiani et al. 2013, https://doi.org/10.1101/gr.149096.112; Sharon et al.
+# 2014, https://doi.org/10.1101/gr.168773.113) and a higher nucleosome occupancy (larger bursts in promoters lacking a nucleosome-free region; Hornung
+# et al. 2012). The direction tests, concordance bins and candidate tables (6.4, 6.5) read these shifts.
 ARCH <- local({
   m <- merge(SCORE.SC, SCORE.SE, by = "gene", suffixes = c("_sc", "_se"))
   m$tata_delta        <- m$tata_score_se - m$tata_score_sc
@@ -2334,17 +2392,19 @@ ARCH <- local({
   m$polyat_delta      <- m$polyat_len_se - m$polyat_len_sc
   m$polyat_pos_delta  <- m$polyat_pos_se - m$polyat_pos_sc
   m$occ_delta         <- m$occ_score_se  - m$occ_score_sc
-  m$occ_access_delta  <- -m$occ_delta
+  m$tata_noise_delta   <- m$tata_delta
+  m$polyat_noise_delta <- -m$polyat_delta
+  m$occ_noise_delta    <- m$occ_delta
   m
 })
 ARCH <- ARCH[match(BURST.CONTRASTS$gene, ARCH$gene), ]
 
 ## 6.4 Directional concordance: does the promoter shift point the right way? (dispersion primary, burst size secondary)
-# Tests whether the allele with the stronger promoter feature carries the predicted noise
-# direction, across all three features (promoter_direction_test()). Dispersion is the
-# primary, prespecified test: sign(delta) = -sign(disp_cis_est), since a stronger TATA box or
-# longer poly(dA:dT) tract goes with higher DISP (Section 6.2). Burst size is the secondary test,
-# sign(delta) = -sign(bsize_cis_est), from log BSIZE = log MU + log DISP: a feature
+# Tests whether the allele whose promoter carries the feature value predicted to raise noise (a higher TATA score, a shorter
+# poly(dA:dT) tract, a higher occupancy; Section 6.3) is the noisier one, across all three features (promoter_direction_test()).
+# Dispersion is the primary, prespecified test: sign(noise delta) = -sign(disp_cis_est), since disp_cis_est = log2 DISP_Sc - log2 DISP_Se
+# is negative when the Se allele is noisier. Burst size is the secondary test,
+# sign(noise delta) = -sign(bsize_cis_est), from log BSIZE = log MU + log DISP: a feature
 # raising DISP at fixed mean moves BSIZE the same way. The bsize test follows from the
 # disp prediction and is read with the mean contrast in mind. Frequency-size balance (kbal) has no independent
 # prediction and is not tested (.PROMOTER_PREDICTED_SIGN).
@@ -2355,7 +2415,7 @@ print(PROM.DIRECTION.TEST.BSIZE)
 
 # Does concordance rise toward the largest promoter shifts? Bins the same gene set by |delta| magnitude and checks whether concordance rises from the smallest
 # bin toward the largest, for dispersion (primary) and burst size (predicted sign flipped). CONCORD.BINS holds one table per feature and quantity.
-PROM.FEATURES <- c(tata = "tata_delta", polyat = "polyat_delta", occ = "occ_access_delta")
+PROM.FEATURES <- c(tata = "tata_noise_delta", polyat = "polyat_noise_delta", occ = "occ_noise_delta")
 PROM.FEATURE.LABELS <- c(tata = "TATA score", polyat = "poly(dA:dT) length", occ = "nucleosome occupancy (NuPoP)")
 CONCORD.BINS <- list()
 for (q in c("disp", "bsize")) for (f in names(PROM.FEATURES))
@@ -2609,7 +2669,7 @@ cat(sprintf("%d / %d hybrid cells (%.1f%%) fall in a consistent cluster pair\n",
 ## 7.5 Within/between-cluster noise partitioning
 # Partitions each gene's variance into within- and between-cluster components using each parent's own final clustering (WB, one decomposition per parent),
 # relates the within/between ratio to burst kinetics (log2 mu, log2 phi and log2 burst size mu phi of the parent's fit), compares the ratio between species,
-# and relates it to the regulatory and inheritance classification.
+# and relates it to the regulatory and inheritance classification. It then refits each gene's dispersion with the cluster means in the NB mean (CLUSTER.PHI).
 WB <- list()
 for (k in c("MIX.SC", "MIX.SE")) {
   lab <- DS.LABELS[[k]]
@@ -2675,6 +2735,69 @@ for (kind in c("REG", "DOM"))
       CLASS.LEVELS[[kind]], CLASS.COLORS[[kind]], "Sc parent", "Se parent",
       sprintf("%s class (%s)", c(REG = "regulatory", DOM = "inheritance")[[kind]], QUANTITY.LABEL[[q]]),
       file.path(FIGURE.DIR, sprintf("extra/S_within_between_by_%s_%s_class.pdf", tolower(kind), q)))
+
+## Cell-state clusters in the NB mean. Each gene of the matched set is fitted in each group twice on the same cells with the pipeline's estimator: with one
+## mean (phi, the fit every contrast uses) and with one mean per cluster of the group's final clustering and one shared dispersion phi_clust
+## (cluster_phi_table(), fit_dispersion(cluster = ): ratio means within each cluster, the Cox-Reid adjustment for all the cluster means, the split correction
+## for a hybrid allele). If the expression factor is a cluster level c times a within-cluster factor, phi = (1 + Var c)(1 + phi_clust) - 1, and
+## share = 1 - phi_clust / phi is the part of phi that the clusters' mean differences carry. It bounds the part of phi due to the discrete states the clusters
+## resolve: clusters found on the same counts also absorb some of their noise, which raises the share, and state variation within a cluster stays in phi_clust.
+## The groups are the four single datasets of Section 7, each holding each cell once, so every cluster counts whole cells (cluster_cell_counts()). A hybrid
+## allele is fitted with its own allele view's clusters and, as a second labelling, with the clusters of the other allele view of the same cells, which are
+## found without the allele's own counts. For a hybrid allele phi = sigma2_v + sigma2_q (Appendix D), and under that model the clusters of the other genome
+## follow the allele only through the shared factor v, so the part of phi they carry lies within sigma2_v. CLUSTER.PHI holds every gene, group and labelling;
+## CLUSTER.PHI.SUMMARY the quartiles of the share per group and labelling, with the genes whose phi_clust is 0 (the clusters carry all of phi);
+## CLUSTER.PHI.BY.CLASS the quartiles within each group of the regulatory and inheritance classes of the dispersion (REG.GVEC, DOM.GVEC).
+CLUSTER.PHI <- local({
+  grp <- c(Pc = "MIX.SC", Pe = "MIX.SE", Hc = "HYB.SC", He = "HYB.SE"); other <- c(Hc = "HYB.SE", He = "HYB.SC")
+  rows <- list()
+  for (nm in names(grp)) for (src in c("own", if (nm %in% names(other)) "other allele")) {
+    k <- grp[[nm]]; d <- if (src == "own") k else other[[nm]]; cells <- colnames(CONTRAST.MATS[[k]])
+    lab <- as.character(Idents(YSC[[d]])[cells])
+    stopifnot("every cell of the group carries a label of the final clustering" = !anyNA(lab))
+    n_cl <- cluster_cell_counts(lab, cells)
+    cat(sprintf("%s, clusters of %s: %d clusters, %d to %d cells\n", DS.LABELS[[k]], DS.LABELS[[d]], length(n_cl), min(n_cl), max(n_cl)))
+    tab <- cluster_phi_table(CONTRAST.MATS[[k]], CONTRAST.EXPOS[[k]], lab, SPLIT.FIT.ETAS[[k]])
+    stopifnot("the one-mean fit repeats the Section 2 fit" = isTRUE(all.equal(tab$phi, CONTRAST.FITS[[k]][tab$gene, "DISP"], check.attributes = FALSE)))
+    rows[[length(rows) + 1]] <- data.frame(group = nm, dataset = k, clusters_from = src, clustering = d, clusters = length(n_cl), min_cluster_cells = min(n_cl),
+                                           tab, row.names = NULL)
+  }
+  do.call(rbind, rows)
+})
+CLUSTER.PHI.SUMMARY <- local({
+  key <- paste(CLUSTER.PHI$group, CLUSTER.PHI$clusters_from); rows <- list()
+  for (k in unique(key)) {
+    x <- CLUSTER.PHI[key == k, ]; s <- x$share
+    rows[[k]] <- data.frame(x[1, c("group", "dataset", "clusters_from", "clustering", "clusters", "min_cluster_cells")], genes = sum(is.finite(s)),
+                            share_q25 = quantile(s, 0.25, na.rm = TRUE, names = FALSE), share_median = median(s, na.rm = TRUE),
+                            share_q75 = quantile(s, 0.75, na.rm = TRUE, names = FALSE), phi_clust_zero = sum(x$phi_clust[is.finite(s)] == 0),
+                            share_negative = sum(s < 0, na.rm = TRUE), median_phi = median(x$phi[is.finite(s)]), median_phi_clust = median(x$phi_clust[is.finite(s)]),
+                            row.names = NULL)
+  }
+  do.call(rbind, rows)
+})
+CLUSTER.PHI.BY.CLASS <- local({
+  key <- paste(CLUSTER.PHI$group, CLUSTER.PHI$clusters_from); rows <- list()
+  for (sc in c("regulation", "inheritance")) {
+    cls <- setNames((if (sc == "regulation") REG.GVEC else DOM.GVEC)[["disp"]], BURST.CONTRASTS$gene)
+    lev <- if (sc == "regulation") REG.GROUP else DOM.GROUP
+    for (k in unique(key)) {
+      x <- CLUSTER.PHI[key == k, ]; cg <- unname(cls[x$gene])
+      for (lv in c(lev, setdiff(sort(unique(cg[!is.na(cg)])), lev))) {
+        s <- x$share[cg %in% lv]
+        rows[[length(rows) + 1]] <- data.frame(group = x$group[1], clusters_from = x$clusters_from[1], scheme = sc, class = lv, genes = sum(is.finite(s)),
+                                               share_q25 = quantile(s, 0.25, na.rm = TRUE, names = FALSE), share_median = median(s, na.rm = TRUE),
+                                               share_q75 = quantile(s, 0.75, na.rm = TRUE, names = FALSE), row.names = NULL)
+      }
+    }
+  }
+  do.call(rbind, rows)
+})
+cat("Share of phi carried by the cluster means, 1 - phi_clust / phi, by group and clustering:\n"); print(CLUSTER.PHI.SUMMARY, digits = 3, row.names = FALSE)
+cat("The same by dispersion class group:\n"); print(CLUSTER.PHI.BY.CLASS, digits = 3, row.names = FALSE)
+write.csv(CLUSTER.PHI, file.path(TABLE.DIR, "cluster_phi_genes.csv"), row.names = FALSE)
+write.csv(CLUSTER.PHI.SUMMARY, file.path(TABLE.DIR, "cluster_phi_summary.csv"), row.names = FALSE)
+write.csv(CLUSTER.PHI.BY.CLASS, file.path(TABLE.DIR, "cluster_phi_by_class.csv"), row.names = FALSE)
 
 ## 7.6 Cell-state scores: cell cycle, metabolism and the derepression and stress program
 # Scores every cell on the four cell-cycle waves (CELL.CYCLE.CANDIDATES: G1/S, the histone genes of S, G2/M, M/G1; the first 10 markers of each present
@@ -2786,6 +2909,7 @@ dev.off()
 # Checkpoint
 save(CC.AXIS, MET.STATE, MET.SCORE, COV.DIAG, CC.SHARED.PARENT, CC.SHARED.GENOME, COMP.BOUND.PARENT, COMP.BOUND.TRANS,
      STATE.MODULE.SETS, STATE.Z.CELLS, STATE.CLUSTER.TABLE, STATE.PC.COR, STATE.PROGRAM.FREQ, PROGRAM.Z, WB.VS.PROGRAM,
+     CLUSTER.PHI, CLUSTER.PHI.SUMMARY, CLUSTER.PHI.BY.CLASS,
      file = ckpt_path(7))
 
 console_start(8)

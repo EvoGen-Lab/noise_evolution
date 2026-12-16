@@ -3,9 +3,9 @@
 ### Local simulation check of split_eta() and ploidy_components() against the model of Methods Appendix D with the library split of Library split correction.
 ### Hybrid cells have a latent transcriptome share s_i, a hybrid library L_H (small, so the split error is visible) and an observed Sc library
 ### L_Hc ~ Binomial(L_H, s_i); each allele is offset by its own library over D. Each gene has per-genome rates, a shared extrinsic deviation v (variance
-### sigma_v) and private intrinsic deviations q_c, q_e (variance sigma_q), all shifted exponentials with mean zero; counts are Poisson. With the split variances
-### of split_eta() the corrected estimators recover sigma_v, sigma_q, c_share and the ploidy shifts Lambda and Lambda_raw; without them (eta = 0, the star
-### estimators) sigma_q is biased upward, as Appendix D derives.
+### sigma2_v) and private intrinsic deviations q_c, q_e (variance sigma2_q), all shifted exponentials with mean zero; counts are Poisson. With the split variances
+### of split_eta() the corrected estimators recover sigma2_v, sigma2_q, c_share and the ploidy shifts Lambda and Lambda_raw; without them (eta = 0, the star
+### estimators) sigma2_q is biased upward, as Appendix D derives.
 ### Needs   : R/functions.R. Writes nothing; stops with an error when a check fails.
 ###############################################################
 suppressWarnings(suppressMessages(source("R/functions.R")))
@@ -28,11 +28,11 @@ for (g in seq_len(nrow(genes))) {
 }
 tr <- do.call(rbind, truth)
 pc <- ploidy_components(Yc, Ye, oc, oe, eta)
-stopifnot(all(abs(pc$sigma_v - genes$sv) < 0.01), all(abs(pc$sigma_q - genes$sq) < 0.01), all(abs(pc$c_share - tr[, "c_share"]) < 0.002),
+stopifnot(all(abs(pc$sigma2_v - genes$sv) < 0.01), all(abs(pc$sigma2_q - genes$sq) < 0.01), all(abs(pc$c_share - tr[, "c_share"]) < 0.002),
           all(abs(pc$Lambda - tr[, "Lambda"]) < 0.02), all(abs(pc$Lambda_raw - tr[, "Lambda_raw"]) < 0.01), all(pc$good))
-## without the split variances the star estimators keep the split error, which raises sigma_q (Appendix D)
+## without the split variances the star estimators keep the split error, which raises sigma2_q (Appendix D)
 pc0 <- ploidy_components(Yc, Ye, oc, oe, list(Hc = numeric(N), He = numeric(N), x = numeric(N)))
-stopifnot(all(pc0$sigma_q - pc$sigma_q > 0.005), all(abs(pc0$sigma_q - genes$sq) > abs(pc$sigma_q - genes$sq)))
+stopifnot(all(pc0$sigma2_q - pc$sigma2_q > 0.005), all(abs(pc0$sigma2_q - genes$sq) > abs(pc$sigma2_q - genes$sq)))
 ## within_between_decomp(): with no true between-cluster variance the between-cluster term is unbiased (mean within 4 SE of zero), because each cluster
 ## mean's sampling noise is subtracted only in the share (1 - w_c) that does not cancel against the grand mean
 local({

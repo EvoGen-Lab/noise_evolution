@@ -10,7 +10,8 @@
 ###             replicate reads for its resampled cells; GATES: the contrasts each gene's observed fits define; CLASS.MARGIN: the margin of the equivalence
 ###             tests of each classified quantity, which every stage applies, giving the _pe columns and the cis minus trans contrast _cmt; MDISP.TREND: the
 ###             group trends of log2 phi in log2 mu that give the mean-adjusted dispersion mdisp)
-###   Output  : gene_boot_output_<k>of<K>.rda for array task k of K, holding BOOT.CONTRASTS (one row per gene) for seed replicate k, unshifted, 1,000 replicates.
+###   Output  : gene_boot_output_<k>of<K>.rda for array task k of K, holding BOOT.CONTRASTS (one row per gene) for seed replicate k, unshifted, 1,000 replicates,
+###             with the correlations of the mean and dispersion errors on shared cells (mdcor_<dataset>, mdcor_<mode>) read from the same replicates.
 ###             Replicate 1 is the first stage; the others check seed adequacy. analysis.R picks the calibrators from the stage-1 BH q-values of the log2 total
 ###             and trans dispersion contrasts and fits the shared shift log2 Xi once.
 ### Stage 2 (one task, gene_boot_shift.sub; after analysis.R has written gene_shift_inputs.rda)
@@ -58,7 +59,7 @@ if (file.exists(OUT.FILE)) { cat(sprintf("%s already exists, nothing to do\n", O
 
 ## The work of this task: one entry per family, each a gene list, a draw plan and the arguments of boot_contrasts_one(). Stages 1 and 2 run every column
 ## ("all") with the moment estimator beside the NB fit; later stages refit one family at a time with the NB estimator alone (the moment columns and the
-## mean-dispersion correlations stay those of the first stage).
+## mean-dispersion correlations cor_* and mdcor_* stay those of the first stage).
 if (STAGE <= 2) {
   JOBS <- list(all = list(genes = GENES, plan = BOOT.PLANS$rep[[ARRAY.ID]], family = "all", methods = c("NB", "weighted")))
 } else {
