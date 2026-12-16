@@ -1516,10 +1516,12 @@ classify_two_test <- function(qx, qy, ex, ey, pex, pey, ps, pes, es, po, peo, eo
 }
 
 ## two_test_class: classify_two_test() for one quantity and scheme, aligned to BURST.CONTRASTS rows: the q-values of X and Y from PR (matched by gene), every
-## other input from BURST.CONTRASTS. Adds the descriptors of the scheme from the estimates, never tested: for regulation the share of cis,
-## pct_cis = 100 |cis| / (|cis| + |trans|), and the cis ratio k_R = (cis - trans) / total (1 all cis, -1 all trans, 0 equal; Methods: Ratio descriptors); the
-## degree of dominance k = 2 Delta_dom / total (1 at Pc, -1 at Pe, 0 at the midparent) for inheritance; k_trans = 2 Delta_dom / trans for trans inheritance.
-## A missing column stops with a message naming it.
+## other input from BURST.CONTRASTS. Adds the two descriptors of the scheme from the estimates of X and Y, never tested (Methods: Descriptors): the share,
+## 100 |X| / (|X| + |Y|), and the ratio of the other diagonal to the total, both functions of the direction of (X, Y) alone. Regulation: pct_cis (% cis) and
+## k_cis = (cis - trans) / (cis + trans) (1 all cis, -1 all trans, 0 equal). Inheritance: pct_sc (% Sc, the position of the hybrid from Se, 0, to Sc, 100)
+## and k_dom = (X + Y) / (X - Y) = 2 Delta_dom / total, the degree of dominance (1 at Sc, -1 at Se, 0 at the midparent). Trans inheritance: pct_sc_trans and
+## k_dom_trans = 2 Delta_dom / trans. Given the quadrant the class fixes, each descriptor determines the other: share = (1 + ratio) / 2 where the parts add
+## to the total and (1 + ratio) / (2 ratio) where they oppose. A missing column stops with a message naming it.
 two_test_class <- function(BURST.CONTRASTS, PR, quantity = .CLASS.QUANTITIES, scheme = names(.TWO.TEST.LABELS), sig = 0.05) {
   quantity <- match.arg(quantity); scheme <- match.arg(scheme)
   cols <- .two_test_cols(quantity, scheme)
@@ -1530,10 +1532,11 @@ two_test_class <- function(BURST.CONTRASTS, PR, quantity = .CLASS.QUANTITIES, sc
   v <- function(k, s) BURST.CONTRASTS[[paste0(cols[[k]], "_", s)]]
   r <- classify_two_test(PR[[paste0(cols[["x"]], "_q")]][i], PR[[paste0(cols[["y"]], "_q")]][i], v("x", "est"), v("y", "est"), v("x", "pe"), v("y", "pe"),
                          v("s", "p"), v("s", "pe"), v("s", "est"), v("o", "p"), v("o", "pe"), v("o", "est"), .TWO.TEST.LABELS[[scheme]], sig)
-  ## Every scheme returns the four descriptor columns, NA where they do not apply, so the tables of all schemes bind into one.
-  na <- rep(NA_real_, nrow(BURST.CONTRASTS)); reg <- scheme == "regulation"
-  d <- list(pct_cis = if (reg) 100 * abs(v("x", "est")) / (abs(v("x", "est")) + abs(v("y", "est"))) else na, k_R = if (reg) v("s", "est") / v("o", "est") else na,
-            k = if (scheme == "inheritance") 2 * v("o", "est") / v("s", "est") else na, k_trans = if (scheme == "trans_inh") 2 * v("o", "est") / v("s", "est") else na)
+  ## Every scheme returns all six descriptor columns, NA where they do not apply, so the tables of all schemes bind into one.
+  X <- v("x", "est"); Y <- v("y", "est"); na <- rep(NA_real_, nrow(BURST.CONTRASTS))
+  pct <- 100 * abs(X) / (abs(X) + abs(Y)); ratio <- if (scheme == "regulation") (X - Y) / (X + Y) else (X + Y) / (X - Y)
+  nm <- switch(scheme, regulation = c("pct_cis", "k_cis"), inheritance = c("pct_sc", "k_dom"), trans_inh = c("pct_sc_trans", "k_dom_trans"))
+  d <- setNames(rep(list(na), 6), c("pct_cis", "k_cis", "pct_sc", "k_dom", "pct_sc_trans", "k_dom_trans")); d[[nm[1]]] <- pct; d[[nm[2]]] <- ratio
   data.frame(gene = BURST.CONTRASTS$gene, quantity = quantity, scheme = scheme, r, d, stringsAsFactors = FALSE, check.names = FALSE)
 }
 

@@ -1281,7 +1281,8 @@ set.seed(SEED.SECTION + 3)
 # (Cis: trans unresolved); a gene that differs in both is split by X - Y (cis - trans, the total, or the trans contrast) when the two share a sign and by X + Y (the
 # total, or Delta_dom) when they oppose (classify_two_test()). Each split test is adjusted by BH over the genes of its branch. REG.VEC, DOM.VEC and TDOM.VEC
 # hold the classes, with every split (REG.CLASS, DOM.CLASS, TDOM.CLASS, the order and colours of every figure); CLASS.TABLE$group keeps the group of the two
-# primary tests. The share of cis (pct_cis), the cis ratio (k_R) and the degrees of dominance (k, k_trans) are descriptors only.
+# primary tests. The descriptors, never tested, are each scheme's share and ratio: pct_cis and k_cis (regulation), pct_sc and k_dom (inheritance),
+# pct_sc_trans and k_dom_trans (trans inheritance).
 # REG.VEC$kbal classifies kbal (= -mean - 2 disp, the log2 of theta / b), the rotated quantity that
 # replaces a direct disp-vs-bsize comparison everywhere one would
 # otherwise be tempted below: disp and bsize are not independent

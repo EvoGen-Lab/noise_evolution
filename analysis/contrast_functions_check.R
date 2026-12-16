@@ -191,7 +191,7 @@ stopifnot(identical(nb(0.04), rep("No difference: conserved", 3)), identical(nb(
 bc2 <- boot_contrasts_one("g1", E, FITS, M, draws, ET, gates = GATES, shift = SHM, margin = MG); bc2 <- rbind(bc2, transform(bc2, gene = "g2"))
 pr2 <- data.frame(gene = bc2$gene, bc2[grep("_p$", names(bc2))], check.names = FALSE); names(pr2) <- sub("_p$", "_q", names(pr2))
 tc <- two_test_class(bc2, pr2, "disp", "inheritance")
-stopifnot(nrow(tc) == 2, all(tc$group %in% c(DOM.GROUP, NA)), isTRUE(all.equal(tc$k, 2 * bc2$adisp_mid_est / bc2$disp_total_est)),
+stopifnot(nrow(tc) == 2, all(tc$group %in% c(DOM.GROUP, NA)), isTRUE(all.equal(tc$k_dom, 2 * bc2$adisp_mid_est / bc2$disp_total_est)),
           inherits(try(two_test_class(bc2[!grepl("_pe$", names(bc2))], pr2, "disp", "inheritance"), silent = TRUE), "try-error"))
 ## the staging rule on a family of 60 genes at 1,000 replicates: with every p-value at 1 nothing continues; a gene whose cis and trans tests do not differ
 ## (the neither branch) and whose cis equivalence test sits at n0 = 1 is near its BH cutoff and continues in the dispersion family alone
@@ -208,7 +208,14 @@ so$adisp_par_se_p[1:30] <- so$adisp_par_sc_p[1:30] <- 2 / 100001; so$adisp_par_s
 so$disp_total_pe[3] <- 0.002
 stopifnot(identical(stage_unsettled(so, "disp", 0.001), "s3"))
 tr2 <- two_test_class(bc2, pr2, "disp", "regulation")
-stopifnot(isTRUE(all.equal(tr2$k_R, bc2$disp_cmt_est / bc2$disp_total_est)), all(tr2$pct_cis >= 0 & tr2$pct_cis <= 100, na.rm = TRUE))
+stopifnot(isTRUE(all.equal(tr2$k_cis, (bc2$disp_cis_est - bc2$disp_trans_est) / (bc2$disp_cis_est + bc2$disp_trans_est))), all(tr2$pct_cis >= 0 & tr2$pct_cis <= 100, na.rm = TRUE))
+## the share and the ratio determine each other within the quadrant: share = (1 + ratio) / 2 where the parts add to the total, (1 + ratio) / (2 ratio) where
+## they oppose, in every scheme (the inheritance identity checked on the same table)
+for (t2 in list(list(tr2, "pct_cis", "k_cis", sign(bc2$disp_cis_est * bc2$disp_trans_est) > 0), list(tc, "pct_sc", "k_dom", sign(bc2$adisp_par_se_est * bc2$adisp_par_sc_est) < 0))) {
+  s2 <- t2[[1]][[t2[[2]]]] / 100; r2 <- t2[[1]][[t2[[3]]]]
+  stopifnot(isTRUE(all.equal(s2, ifelse(t2[[4]], (1 + r2) / 2, (1 + r2) / (2 * r2)))))
+}
+stopifnot(all(c("pct_cis", "k_cis", "pct_sc", "k_dom", "pct_sc_trans", "k_dom_trans") %in% names(tc)))
 
 ## percentile intervals: an undefined replicate counts as -Inf for the lower percentile and +Inf for the upper
 bs <- .boot_summary(c(NaN, NaN, 1:38)); bs2 <- .boot_summary(c(rep(NaN, 2), 1:118))
