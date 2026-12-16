@@ -470,11 +470,13 @@ HYB.SE   <- HYB.SE[, HYB.ORD]
 HYB.COMB <- HYB.SC + HYB.SE
 
 # Per-cell offsets of the negative binomial fits are direct library-size factors (Methods: Library split correction). L is a library size (UMI count) and
-# D = DEPTH.REF the median parental library size, so a fitted mean is the expected count of a cell at depth D. Each parent uses L / D. Each hybrid allele is
+# D = DEPTH.REF the median library size over all cells, parental and hybrid (a hybrid cell's library is L_H, both genomes), so a fitted mean is the
+# expected count of a cell at depth D. D is one constant shared by every group, so it sets only the units of mu and cancels in every log2 contrast and
+# in every dispersion. Each parent uses L / D. Each hybrid allele is
 # offset by the library of its own genome, L_Hc / D or L_He / D, so its fitted mean is a per-genome rate on the parents' scale with no rescaling, and the
 # genome-wide Sc:Se balance s-bar enters no contrast. The summed counts HYB.COMB, fitted for reporting only, take the whole hybrid library L_H / D.
-DEPTH.REF   <- median(c(colSums(MIX.SC), colSums(MIX.SE)))
 LIB.HYB     <- colSums(HYB.SC) + colSums(HYB.SE)
+DEPTH.REF   <- median(c(colSums(MIX.SC), colSums(MIX.SE), LIB.HYB))
 EXPO.MIX.SC <- colSums(MIX.SC) / DEPTH.REF
 EXPO.MIX.SE <- colSums(MIX.SE) / DEPTH.REF
 EXPO.HYB    <- LIB.HYB / DEPTH.REF

@@ -703,7 +703,7 @@ make_draws <- function(ncells, B, seed = 1, splits) {
 ## with cis and the cis and trans errors stay uncorrelated by design (Methods: Notes, hybrid cells for Delta_dom).
 ##
 ## THE HYBRID ALLELES
-## Every offset is a direct library-size factor (analysis.R Section 2): a parent's offset is its library over the median parental library D, and each hybrid
+## Every offset is a direct library-size factor (analysis.R Section 2): a parent's offset is its library over D, the median library of all cells, and each hybrid
 ## allele's offset is the library of its own genome over D, L_Hc / D and L_He / D (Methods: Library split correction). A fitted allele mean is then a per-genome
 ## rate on the parents' scale with no rescaling, and the allele dispersions carry the split correction (fit_dispersion(eta)). No fit of the summed counts enters
 ## a contrast; HYB.COMB and the allele fits of all hybrid cells (HYB.SC, HYB.SE) are fitted for reporting and for the expression covariate log2 mu_H only.
