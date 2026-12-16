@@ -1446,19 +1446,17 @@ dom_col <- function(q, md) if (md %in% .SHIFT.QUANTITIES[[q]]) paste0("a", q, "_
 ## X or Y has no q-value is not classified (NA); one whose X and Y both differ but whose signs are undefined is Ambiguous.
 
 ## .TWO.TEST.LABELS: the class of every outcome (<branch>_<split>: eq equivalent, u unresolved, x and y toward X and Y), by scheme. A class is
-## "<group>: <sub-label>", and its group is the text before the colon. In regulation the groups follow the primary tests (Cis, Trans, Cis + trans,
-## Opposing); in inheritance they follow the direction of the hybrid, so every class in which the hybrid leans toward Sc sits under "Sc dominant" with its
-## degree of dominance as the sub-label: complete (the hybrid equals Sc), partial (it differs from both parents and lies closer to Sc), or complete or partial
-## (it differs from Se and is neither shown equal to nor shown different from Sc). An open split is "inconclusive", as when neither primary differs.
-## Over- and underdominance take no split: the hybrid lies beyond both parents ("%OU", Overdominant when X > 0, the hybrid above both, else Underdominant),
-## and whether the parents differ is the total (or trans) test of the regulation scheme. Inheritance and trans inheritance share their labels. Sc is the Pc
-## parent and Se the Pe parent; in trans inheritance the classes describe the hybrid trans environment (Sc dominant: it acts as that of Pc).
+## "<group>: <sub-label>" or a bare group, and its group is the text before the colon. In regulation the groups follow the primary tests and an open split
+## is "inconclusive", as when neither primary differs. Inheritance follows the classic two-test classes of dominance, with the equivalence tests used only
+## where they separate conserved from inconclusive: a hybrid that differs from one parent only takes the other parent's dominance (Sc: dominant), one between
+## the parents takes partial dominance toward a parent when Delta_dom differs from zero (Sc: partial) and is additive otherwise, and one beyond both parents
+## is Overdominant (X > 0, "%OU") or Underdominant; whether the parents differ is the total (or trans) test of the regulation scheme. Inheritance and trans
+## inheritance share their labels. Sc is the Pc parent and Se the Pe parent; in trans inheritance the classes describe the hybrid trans environment
+## (Sc: dominant means it acts as that of Pc).
 .TWO.TEST.LABELS <- local({
-  inh <- c(neither_eq = "No difference: conserved", neither_u = "No difference: inconclusive", x_eq = "Sc dominant: complete",
-           x_u = "Sc dominant: complete or partial", y_eq = "Se dominant: complete", y_u = "Se dominant: complete or partial",
-           same_eq = "%OU", same_x = "%OU", same_y = "%OU", same_u = "%OU",
-           opposite_eq = "Between parents: additive", opposite_x = "Sc dominant: partial", opposite_y = "Se dominant: partial",
-           opposite_u = "Between parents: inconclusive")
+  inh <- c(neither_eq = "No difference: conserved", neither_u = "No difference: inconclusive", x_eq = "Sc: dominant", x_u = "Sc: dominant",
+           y_eq = "Se: dominant", y_u = "Se: dominant", same_eq = "%OU", same_x = "%OU", same_y = "%OU", same_u = "%OU",
+           opposite_eq = "Additive", opposite_x = "Sc: partial", opposite_y = "Se: partial", opposite_u = "Additive")
   list(regulation = c(neither_eq = "No difference: conserved", neither_u = "No difference: inconclusive", x_eq = "Cis: only", x_u = "Cis: trans inconclusive",
                       y_eq = "Trans: only", y_u = "Trans: cis inconclusive", same_eq = "Cis + trans: equal", same_x = "Cis + trans: cis",
                       same_y = "Cis + trans: trans", same_u = "Cis + trans: inconclusive", opposite_eq = "Opposing: compensatory",

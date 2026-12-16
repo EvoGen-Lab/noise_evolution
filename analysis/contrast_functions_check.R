@@ -172,11 +172,10 @@ stopifnot(identical(r$class, c("No difference: conserved", "No difference: incon
           identical(r$group[!is.na(r$class)], sub(": .*$", "", r$class[!is.na(r$class)])),
           all(r$group %in% c(REG.GROUP, NA)), all(r$class %in% c(REG.CLASS, NA)), all(.CIS_CLASSES %in% REG.CLASS), all(.TRANS_CLASSES %in% REG.CLASS))
 ri <- with(tt, classify_two_test(qx, qy, ex, ey, pex, pey, ps, pes, es, po, peo, eo, .TWO.TEST.LABELS$inheritance))
-stopifnot(identical(ri$class, c("No difference: conserved", "No difference: inconclusive", "Sc dominant: complete", "Sc dominant: complete or partial",
-                                "Se dominant: complete", "Se dominant: complete or partial", "Overdominant", "Overdominant", "Overdominant", "Underdominant",
-                                "Between parents: additive", "Se dominant: partial", "Between parents: inconclusive", "Overdominant", NA)),
-          identical(ri$group, c("No difference", "No difference", "Sc dominant", "Sc dominant", "Se dominant", "Se dominant", rep("Overdominant", 3), "Underdominant",
-                                "Between parents", "Se dominant", "Between parents", "Overdominant", NA)),
+stopifnot(identical(ri$class, c("No difference: conserved", "No difference: inconclusive", "Sc: dominant", "Sc: dominant", "Se: dominant", "Se: dominant",
+                                "Overdominant", "Overdominant", "Overdominant", "Underdominant", "Additive", "Se: partial", "Additive", "Overdominant", NA)),
+          identical(ri$group, c("No difference", "No difference", "Sc", "Sc", "Se", "Se", rep("Overdominant", 3), "Underdominant", "Additive", "Se", "Additive",
+                                "Overdominant", NA)),
           identical(ri$group[!is.na(ri$class)], sub(": .*$", "", ri$class[!is.na(ri$class)])), identical(.TWO.TEST.LABELS$inheritance, .TWO.TEST.LABELS$trans_inh),
           all(ri$group %in% c(DOM.GROUP, NA)), all(ri$class %in% c(DOM.CLASS, NA)))
 rt <- with(tt, classify_two_test(qx, qy, ex, ey, pex, pey, ps, pes, es, po, peo, eo, .TWO.TEST.LABELS$trans_inh))
