@@ -11,7 +11,10 @@
 ### Every (dataset, resolution, replicate) is one job, so all cores
 ### stay busy across datasets of very different size. Resamples were
 ### drawn locally, which makes the result independent of core count
-### and job order.
+### and job order. The resampling unit is the cell: a replicate takes
+### every column of each drawn cell (CSTAB.INPUTS$data[[d]]$cell_cols),
+### so the two allele views of a hybrid cell in HYBRID and MERGE are
+### drawn together.
 ###############################################################
 
 suppressPackageStartupMessages({

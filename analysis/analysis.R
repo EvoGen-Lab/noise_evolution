@@ -2398,6 +2398,11 @@ set.seed(SEED.SECTION + 7)
 # no two samples share a column name once combined. GROUP.ID gives the columns of MERGE that hold each sample's cells (parents first, then the hybrid's Sc and
 # Se allele views). The seven datasets (single samples, then the combined sets) share one pipeline below; YSC, HVG, PCS, RES.SWEEP and BOOT hold their Seurat
 # object, variable-feature elbow, retained PCs, resolution sweep and bootstrap-validated clustering, each as a list named by dataset.
+# A hybrid cell enters HYBRID and MERGE twice, as its Sc allele view (HYBSC_<barcode>) and its Se allele view (HYBSE_<barcode>). Both views are clustered as
+# columns, so each allele's expression places it, but the two views are one cell: cluster sizes, cell counts and the n of every test count whole cells, and
+# the stability bootstrap resamples whole cells. CELL.ID names the cell of every column of MERGE (HYB_<barcode> for both views of a hybrid cell, the column
+# name for a parental cell, which enters once), DS.CELL.ID the cell of every column of each dataset (each single dataset holds each cell once), and HYB.PAIR
+# the MERGE columns of the two views of each hybrid cell, paired by barcode.
 DS.NAMES   <- c("MIX.SC", "MIX.SE", "HYB.SC", "HYB.SE", "PARENT", "HYBRID", "MERGE")
 DS.LABELS  <- c(MIX.SC = "Sc parent", MIX.SE = "Se parent", HYB.SC = "Hybrid, Sc allele", HYB.SE = "Hybrid, Se allele",
                 PARENT = "Both parents combined", HYBRID = "Hybrid combined", MERGE = "All four merged")
@@ -2406,6 +2411,12 @@ HYBRID <- cbind(`colnames<-`(HYB.SC, paste0("HYBSC_", colnames(HYB.SC))), `colna
 MERGE  <- cbind(PARENT, HYBRID)
 GROUP.ID <- split(seq_len(ncol(MERGE)), factor(rep(c("SC.PAR", "SE.PAR", "SC.HYB", "SE.HYB"), c(ncol(MIX.SC), ncol(MIX.SE), ncol(HYB.SC), ncol(HYB.SE))),
                                               levels = c("SC.PAR", "SE.PAR", "SC.HYB", "SE.HYB")))
+CELL.ID <- setNames(sub("^HYBS[CE]_", "HYB_", colnames(MERGE)), colnames(MERGE))
+DS.CELL.ID <- lapply(setNames(DS.NAMES, DS.NAMES), function(d) if (d %in% c("PARENT", "HYBRID", "MERGE")) unname(CELL.ID[colnames(get(d))]) else colnames(get(d)))
+HYB.PAIR <- data.frame(cell = unname(CELL.ID[GROUP.ID$SC.HYB]), sc = GROUP.ID$SC.HYB, se = GROUP.ID$SE.HYB[match(CELL.ID[GROUP.ID$SC.HYB], CELL.ID[GROUP.ID$SE.HYB])])
+stopifnot("every hybrid cell has both allele views" = identical(sort(colnames(HYB.SC)), sort(colnames(HYB.SE))) && !anyNA(HYB.PAIR$se),
+          "HYBRID and MERGE hold each hybrid cell twice and each parental cell once" =
+            length(unique(DS.CELL.ID$HYBRID)) == ncol(HYB.SC) && length(unique(DS.CELL.ID$MERGE)) == ncol(MIX.SC) + ncol(MIX.SE) + ncol(HYB.SC))
 # Each count matrix becomes a Seurat object from a sparse matrix with dash-delimited feature names (to_seurat_counts()).
 YSC <- lapply(setNames(DS.NAMES, DS.NAMES), function(d) CreateSeuratObject(counts = to_seurat_counts(get(d))))
 
@@ -2413,7 +2424,9 @@ YSC <- lapply(setNames(DS.NAMES, DS.NAMES), function(d) CreateSeuratObject(count
 # Log-normalize each dataset, select variable features by a
 # data-driven elbow on the ranked standardized-variance curve, scale,
 # and run PCA. MIN.CLUSTER.CELLS is the minimum number of cells any
-# cluster may contain in the resolution sweep and bootstrap steps that follow.
+# cluster may contain in the resolution sweep and in the cluster sizes of 7.4,
+# counted as whole cells (cluster_cell_counts()): the two allele views of a hybrid cell
+# in one cluster are one cell.
 MIN.CLUSTER.CELLS <- 50
 
 PREP <- lapply(setNames(DS.NAMES, DS.NAMES), function(d) prepare_dataset(YSC[[d]], d, rownames(YSC$MERGE), FIGURE.DIR))
@@ -2444,9 +2457,11 @@ dev.off()
 # silhouette (sweep_cluster_resolution()), checks bootstrap stability
 # against the sweep's highest-silhouette plateau
 # (cluster_stability.R on the cluster), and keeps whichever candidate
-# has the higher bootstrap mean ARI as the final clustering.
+# has the higher bootstrap mean ARI as the final clustering. The size floor
+# counts the whole cells of each cluster (DS.CELL.ID); the silhouette and the
+# ARI score the partition of the clustered columns, both allele views included.
 RES.SWEEP <- lapply(setNames(DS.NAMES, DS.NAMES), cluster_dataset, ysc = YSC, pcs = PCS, labels = DS.LABELS,
-                    min_cells = MIN.CLUSTER.CELLS, figure_dir = FIGURE.DIR)
+                    min_cells = MIN.CLUSTER.CELLS, figure_dir = FIGURE.DIR, cell_ids = DS.CELL.ID)
 YSC <- lapply(RES.SWEEP, `[[`, "obj")
 
 ## ---- Cluster execution of the stability bootstrap (Section 7.3) ----
@@ -2458,22 +2473,25 @@ YSC <- lapply(RES.SWEEP, `[[`, "obj")
 ## PCA / Neighbors / Clusters at the same nfeatures, dims, resolution and metric as the original fit, so the comparison isolates sampling variation. The
 ## resampled clustering is compared with the original labels of the same resampled cells (in draw order) by adjusted Rand index: a high mean ARI means the
 ## partition is reproducible rather than a boundary Louvain draws through continuous variation; a low or widely spread ARI marks the practical resolution limit
-## for the dataset's cell count. Every resample is drawn up front, one matrix per dataset, from one seeded stream (boot_resample_matrix()), before any Seurat
-## call, so each replicate is an independent resample, and the same matrix serves every candidate resolution of a dataset, so the comparison is paired.
+## for the dataset's cell count. The resampling unit is the cell (DS.CELL.ID): a drawn hybrid cell brings both of its allele views in HYBRID and MERGE, so
+## the two views, which share the cell's state and its library, never enter a replicate apart, and each parental cell is drawn once as
+## before. Every resample is drawn up front, one matrix of cell draws per dataset, from one seeded stream (boot_resample_matrix()), before any Seurat call,
+## so each replicate is an independent resample, and the same matrix serves every candidate resolution of a dataset, so the comparison is paired; the job
+## expands each drawn cell to its columns (stability_dataset_inputs()$cell_cols) without drawing.
 ## cluster_stability.R picks each dataset's final resolution by bootstrap mean ARI and runs the Section 7.4 marker enrichment on the four single datasets at
 ## that resolution, with the offline KEGG snapshot of Section 4.8 (KEGG.DATA).
 N.CLUSTER.BOOT <- 500; SEED.CLUSTER.BOOT <- 1
 CSTAB.INPUTS <- local({
-  counts <- setNames(mget(DS.NAMES), DS.NAMES)
+  counts <- setNames(mget(DS.NAMES, inherits = TRUE), DS.NAMES)   # the count matrices live in the global environment, outside this local()
   nfeatures <- sapply(HVG, `[[`, "n_features")
   metric <- "manhattan"
   ds <- names(RES.SWEEP)
   tasks <- do.call(rbind, lapply(ds, stability_task_rows, sweeps = RES.SWEEP))
   tasks$task <- sprintf("%s@%.2f", tasks$dataset, tasks$res)
   ref <- setNames(lapply(seq_len(nrow(tasks)), function(k) Idents(FindClusters(RES.SWEEP[[tasks$dataset[k]]]$obj, resolution = tasks$res[k], verbose = FALSE))), tasks$task)
-  data <- setNames(lapply(ds, stability_dataset_inputs, counts = counts, dims_n = PCS, metric = metric, nfeatures = nfeatures, sweeps = RES.SWEEP), ds)
-  idx <- setNames(lapply(ds, boot_resample_matrix, B = N.CLUSTER.BOOT, counts = counts, seed = SEED.CLUSTER.BOOT), ds)
-  key <- list(tasks = tasks, cells = lapply(counts, colnames), B = N.CLUSTER.BOOT, seed = SEED.CLUSTER.BOOT)
+  data <- setNames(lapply(ds, stability_dataset_inputs, counts = counts, cell_ids = DS.CELL.ID, dims_n = PCS, metric = metric, nfeatures = nfeatures, sweeps = RES.SWEEP), ds)
+  idx <- setNames(lapply(ds, boot_resample_matrix, B = N.CLUSTER.BOOT, cell_ids = DS.CELL.ID, seed = SEED.CLUSTER.BOOT), ds)
+  key <- list(tasks = tasks, cells = lapply(counts, colnames), cell_id = DS.CELL.ID[ds], B = N.CLUSTER.BOOT, seed = SEED.CLUSTER.BOOT)
   list(tasks = tasks, ref = ref, data = data, idx = idx, key = key)
 })
 MARKER.DS <- c("MIX.SC", "MIX.SE", "HYB.SC", "HYB.SE")
@@ -2525,9 +2543,11 @@ dev.off()
 # enrichment (what distinguishes each cluster from the rest of its own dataset, by marker gene GO/KEGG enrichment) uses each dataset's own final clustering.
 # The consistency checks compare the clusters of the hybrid allele views with those of their parents, and of the two allele views with each other.
 YSC.IDENTS <- as.integer(as.character(Idents(YSC$MERGE)))
+stopifnot(identical(Cells(YSC$MERGE), colnames(MERGE)))
 
-## Cluster ids holding at least MIN.CLUSTER.CELLS of each dataset's cells
-BIG.CLUSTERS <- lapply(GROUP.ID, function(id) { tab <- table(YSC.IDENTS[id]); as.integer(names(tab)[tab >= MIN.CLUSTER.CELLS]) })
+## Cluster ids holding at least MIN.CLUSTER.CELLS cells of each sample, counted as whole cells (cluster_cell_counts()); each sample's columns hold each of
+## its cells once, the hybrid's Sc and Se views each holding every hybrid cell
+BIG.CLUSTERS <- lapply(GROUP.ID, function(id) { tab <- cluster_cell_counts(YSC.IDENTS[id], CELL.ID[id]); as.integer(names(tab)[tab >= MIN.CLUSTER.CELLS]) })
 cat(sprintf("Clusters with at least %d cells, by dataset:\n", MIN.CLUSTER.CELLS))
 cat("Sc parent:", BIG.CLUSTERS$SC.PAR, "\nSe parent:", BIG.CLUSTERS$SE.PAR, "\nHybrid Sc allele:", BIG.CLUSTERS$SC.HYB, "\nHybrid Se allele:", BIG.CLUSTERS$SE.HYB, "\n")
 
@@ -2569,8 +2589,9 @@ SC.PAR.VS.SE.COR <- local({
 dev.off()
 
 # Consistent pairing between the Sc-allele and Se-allele hybrid clusters: for each Sc-hybrid cluster, the Se-hybrid cluster the same cells most often carry,
-# kept as a pair only if that agreement runs both ways.
-HYB.CROSSTAB <- table(Sc = YSC.IDENTS[GROUP.ID$SC.HYB], Se = YSC.IDENTS[GROUP.ID$SE.HYB])
+# kept as a pair only if that agreement runs both ways. The two views of each cell are paired by barcode (HYB.PAIR), so the crosstab counts each hybrid
+# cell once.
+HYB.CROSSTAB <- table(Sc = YSC.IDENTS[HYB.PAIR$sc], Se = YSC.IDENTS[HYB.PAIR$se])
 CONSISTENT.PAIRS <- local({
   sc_best_se <- apply(HYB.CROSSTAB, 1, function(row) as.integer(names(which.max(row))))
   se_best_sc <- apply(HYB.CROSSTAB, 2, function(col) as.integer(names(which.max(col))))
@@ -2581,9 +2602,9 @@ cat(sprintf("%d mutually-consistent hybrid cluster pair(s) found. Sc-by-Se hybri
 print(HYB.CROSSTAB)
 print(CONSISTENT.PAIRS)
 
-HYBRID.CONSISTENT.CLUSTER.CELLS <- which(mapply(function(sc, se) any(CONSISTENT.PAIRS$sc == sc & CONSISTENT.PAIRS$se == se), YSC.IDENTS[GROUP.ID$SC.HYB], YSC.IDENTS[GROUP.ID$SE.HYB]))
-cat(sprintf("%d / %d hybrid cells (%.1f%%) fall in a consistent cluster pair\n", length(HYBRID.CONSISTENT.CLUSTER.CELLS), length(GROUP.ID$SC.HYB),
-            100 * length(HYBRID.CONSISTENT.CLUSTER.CELLS) / length(GROUP.ID$SC.HYB)))
+HYBRID.CONSISTENT.CLUSTER.CELLS <- HYB.PAIR$cell[mapply(function(sc, se) any(CONSISTENT.PAIRS$sc == sc & CONSISTENT.PAIRS$se == se), YSC.IDENTS[HYB.PAIR$sc], YSC.IDENTS[HYB.PAIR$se])]
+cat(sprintf("%d / %d hybrid cells (%.1f%%) fall in a consistent cluster pair\n", length(HYBRID.CONSISTENT.CLUSTER.CELLS), nrow(HYB.PAIR),
+            100 * length(HYBRID.CONSISTENT.CLUSTER.CELLS) / nrow(HYB.PAIR)))
 
 ## 7.5 Within/between-cluster noise partitioning
 # Partitions each gene's variance into within- and between-cluster components using each parent's own final clustering (WB, one decomposition per parent),
@@ -2692,7 +2713,9 @@ for (k in COV.DS) { cat(sprintf("%s: Spearman correlation of PCs 1 to 5 with the
 
 ## How often each culture enters the program (z above STATE.PROGRAM.Z), with Fisher tests between groups. The parents share one culture and the hybrid
 ## grew in another, so a parent against hybrid difference is a culture-confounded phenotype, not a hybrid effect (Methods Appendix E). Its effect on the
-## contrasts is in STATE.FLAG.SUMMARY (Section 2.5).
+## contrasts is in STATE.FLAG.SUMMARY (Section 2.5). The hybrid's n is its whole cells, one row of STATE.Z.CELLS$HYB.SC each (both allele views of a cell
+## carry the same scores, so HYB.SE adds no cells).
+stopifnot(nrow(STATE.Z.CELLS$HYB.SC) == length(unique(DS.CELL.ID$HYBRID)))
 STATE.PROGRAM.FREQ <- local({
   hi <- c(Pc = sum(STATE.Z.CELLS$MIX.SC[, "Program"] > STATE.PROGRAM.Z), Pe = sum(STATE.Z.CELLS$MIX.SE[, "Program"] > STATE.PROGRAM.Z), H = sum(STATE.Z.CELLS$HYB.SC[, "Program"] > STATE.PROGRAM.Z))
   n  <- c(Pc = nrow(STATE.Z.CELLS$MIX.SC), Pe = nrow(STATE.Z.CELLS$MIX.SE), H = nrow(STATE.Z.CELLS$HYB.SC))

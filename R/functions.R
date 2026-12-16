@@ -209,12 +209,13 @@
 ###     hvg_elbow() - Data-driven number of variable features from the elbow of the standardized-variance curve.
 ###     plot_hvg_elbow() - Diagnostic plot of hvg_elbow().
 ###     elbow_pcs() - The number of PCs to retain from the elbow of the PC standard-deviation shares.
+###     cluster_cell_counts() - Whole cells per cluster, the two allele views of a hybrid cell counted once.
 ###     cluster_dataset() - Resolution sweep, plot and log line for one dataset.
 ###     sweep_cluster_resolution() - Coarsest resolution with near-maximal silhouette, under a minimum cluster size.
 ###     plot_resolution_sweep() - Diagnostic plot of sweep_cluster_resolution().
 ###     stability_task_rows() - The candidate resolutions of one dataset for the stability bootstrap.
-###     stability_dataset_inputs() - The counts and fit settings the stability job reuses for one dataset.
-###     boot_resample_matrix() - Every bootstrap resample of one dataset, drawn up front.
+###     stability_dataset_inputs() - The counts, the columns of each cell and the fit settings the stability job reuses for one dataset.
+###     boot_resample_matrix() - Every bootstrap resample of one dataset's cells, drawn up front.
 ###     diet_for_markers() - A Seurat object reduced to the counts and data layers FindMarkers needs.
 ###     bootstrap_ari_job() - One stability replicate: reclustering of resampled cells and its ARI (cluster_stability.R).
 ###     assemble_cluster_stability() - The ARI summary per candidate resolution, the final resolution and the relabelled object.
@@ -4045,11 +4046,21 @@ elbow_pcs <- function(obj) {
   list(pct = pct, cumu = cumsum(pct), pcs = max(which(drop > 0.05), 0) + 1)
 }
 
+## cluster_cell_counts: the number of whole cells in each cluster. cell_id names the cell of every clustered column (DS.CELL.ID, Section 7.1), so the two
+## allele views of a hybrid cell count once in a cluster that holds both and once in each of two clusters that hold one each; a cluster's count is then the
+## number of independent cells behind it. For a dataset that holds each cell once it equals table(clusters). Returns a table named by cluster.
+cluster_cell_counts <- function(clusters, cell_id) {
+  stopifnot(length(clusters) == length(cell_id), !anyNA(clusters), !anyNA(cell_id))
+  cl <- factor(clusters)
+  table(cl[!duplicated(cbind(as.integer(cl), match(cell_id, unique(cell_id))))])
+}
+
 ## cluster_dataset: resolution sweep for dataset d on its retained PCs (pcs[[d]]), the sweep plot, and a log
-## line naming the chosen resolution (labels[[d]] is the dataset's readable name). Returns the
-## sweep_cluster_resolution() result, whose obj carries the chosen clustering.
-cluster_dataset <- function(d, ysc, pcs, labels, min_cells, figure_dir) {
-  sweep <- sweep_cluster_resolution(ysc[[d]], dims = 1:pcs[[d]], min_cells = min_cells)
+## line naming the chosen resolution (labels[[d]] is the dataset's readable name). cell_ids[[d]] names the
+## cell of every column, so the size floor counts whole cells. Returns the sweep_cluster_resolution() result,
+## whose obj carries the chosen clustering.
+cluster_dataset <- function(d, ysc, pcs, labels, min_cells, figure_dir, cell_ids) {
+  sweep <- sweep_cluster_resolution(ysc[[d]], dims = 1:pcs[[d]], min_cells = min_cells, cell_id = cell_ids[[d]])
   plot_resolution_sweep(sweep, d, figure_dir)
   cat(sprintf("%s: chosen resolution = %.2f, %d clusters, mean silhouette = %.3f\n",
               labels[[d]], sweep$chosen_res, sweep$chosen_n_clusters, sweep$chosen_sil))
@@ -4059,7 +4070,9 @@ cluster_dataset <- function(d, ysc, pcs, labels, min_cells, figure_dir) {
 ## sweep_cluster_resolution: chooses the Louvain resolution for one dataset.
 ## At each resolution in res_grid it clusters obj on the given PCs, skips
 ## any resolution that gives a single cluster or a cluster below min_cells
-## (the size floor is applied before silhouette is consulted), and scores
+## whole cells (cluster_cell_counts() on cell_id, one id per column, so the
+## two allele views of a hybrid cell count once; the size floor is applied
+## before silhouette is consulted), and scores
 ## the rest by mean silhouette width (cluster::silhouette) on the same
 ## PCA-space distance used for clustering. It returns the COARSEST
 ## resolution whose silhouette is within tol of the maximum: silhouette
@@ -4069,7 +4082,8 @@ cluster_dataset <- function(d, ysc, pcs, labels, min_cells, figure_dir) {
 ## Returns chosen_res, chosen_sil, chosen_n_clusters, obj (the clustered
 ## Seurat object at that resolution, reusable without reclustering), grid
 ## (one row per resolution, for plotting) and min_cells.
-sweep_cluster_resolution <- function(obj, dims, res_grid = seq(0.05, 1, by = 0.05), min_cells = 50, tol = 0.02, metric = "manhattan") {
+sweep_cluster_resolution <- function(obj, dims, res_grid = seq(0.05, 1, by = 0.05), min_cells = 50, tol = 0.02, metric = "manhattan", cell_id = colnames(obj)) {
+  stopifnot(length(cell_id) == ncol(obj), is.numeric(min_cells), length(min_cells) == 1)
   emb <- Embeddings(obj, "pca")[, dims, drop = FALSE]
   d   <- dist(emb, method = metric)
   obj <- FindNeighbors(obj, reduction = "pca", dims = dims, annoy.metric = metric, verbose = FALSE)
@@ -4077,7 +4091,7 @@ sweep_cluster_resolution <- function(obj, dims, res_grid = seq(0.05, 1, by = 0.0
   grid <- lapply(res_grid, function(r) {
     o2    <- FindClusters(obj, resolution = r, verbose = FALSE)
     cl    <- Idents(o2)
-    sizes <- table(cl)
+    sizes <- cluster_cell_counts(cl, cell_id)
     # A single-cluster result passes the size floor but leaves silhouette
     # undefined (no second cluster to compare against), so it is excluded
     # together with results that break min_cells.
@@ -4134,20 +4148,27 @@ stability_task_rows <- function(d, sweeps) {
              stringsAsFactors = FALSE)
 }
 
-## stability_dataset_inputs: the counts of dataset d as Seurat reads them (to_seurat_counts(): sparse, dash-delimited feature names) and the fit settings
-## (nfeatures, dims_n, metric) the cluster job reuses for it.
-stability_dataset_inputs <- function(d, counts, dims_n, metric, nfeatures, sweeps) {
-  stopifnot(ncol(counts[[d]]) == ncol(sweeps[[d]]$obj))
-  list(counts = to_seurat_counts(counts[[d]]), nfeatures = nfeatures[[d]], dims_n = dims_n[[d]], metric = metric)
+## stability_dataset_inputs: the counts of dataset d as Seurat reads them (to_seurat_counts(): sparse, dash-delimited feature names), the columns of each
+## cell (cell_cols, one entry per cell in order of first appearance in cell_ids[[d]], the order boot_resample_matrix() draws from: both allele views of a
+## hybrid cell in HYBRID and MERGE, one column for every other cell) and the fit settings (nfeatures, dims_n, metric) the cluster job reuses for it.
+stability_dataset_inputs <- function(d, counts, cell_ids, dims_n, metric, nfeatures, sweeps) {
+  ids <- cell_ids[[d]]
+  stopifnot(ncol(counts[[d]]) == ncol(sweeps[[d]]$obj), length(ids) == ncol(counts[[d]]), !anyNA(ids))
+  list(counts = to_seurat_counts(counts[[d]]), cell_cols = unname(split(seq_along(ids), factor(ids, levels = unique(ids)))),
+       nfeatures = nfeatures[[d]], dims_n = dims_n[[d]], metric = metric)
 }
 
 ## boot_resample_matrix: draws every bootstrap resample of dataset d up front, one column per replicate,
-## from a single seeded stream. Fixing the draws before any Seurat call runs keeps each replicate an
-## independent resample, because RunPCA() reseeds the global RNG (seed.use = 42) inside every replicate.
-## The same matrix serves every candidate resolution of a dataset, so the resolution comparison is paired
-## on identical draws.
-boot_resample_matrix <- function(d, counts, B, seed) {
-  n <- ncol(counts[[d]])
+## from a single seeded stream. The unit is the cell, not the column: the matrix holds indices into the
+## cells of cell_ids[[d]] (in order of first appearance), n cells drawn with replacement per replicate, and
+## the job takes every column of each drawn cell (stability_dataset_inputs()$cell_cols), so both allele
+## views of a hybrid cell enter a replicate together, as often as the cell is drawn. A dataset whose
+## columns are its cells (the parents, each single dataset) gets the same draws as a column resample.
+## Fixing the draws before any Seurat call runs keeps each replicate an independent resample, because
+## RunPCA() reseeds the global RNG (seed.use = 42) inside every replicate. The same matrix serves every
+## candidate resolution of a dataset, so the resolution comparison is paired on identical draws.
+boot_resample_matrix <- function(d, cell_ids, B, seed) {
+  n <- length(unique(cell_ids[[d]]))
   with_local_seed(seed, matrix(replicate(B, sample.int(n, n, replace = TRUE)), nrow = n))
 }
 
@@ -4155,15 +4176,16 @@ boot_resample_matrix <- function(d, counts, B, seed) {
 diet_for_markers <- function(obj) DietSeurat(obj, layers = c("counts", "data"))
 
 ## bootstrap_ari_job: one bootstrap replicate (job j of the tasks x replicates table). It resamples the cells of the dataset (counts already in
-## Seurat form, stability_dataset_inputs()) by the job's index vector, reruns Normalize/HVG/Scale/PCA/Neighbors/Clusters at the original settings, and scores the adjusted Rand index against the reference
-## clusters on the same resampled cells. A failed replicate returns NA and the job log names it.
+## Seurat form, stability_dataset_inputs()) by the job's column of cell draws, each drawn cell bringing all of its columns (both allele views of a hybrid
+## cell), reruns Normalize/HVG/Scale/PCA/Neighbors/Clusters at the original settings, and scores the adjusted Rand index against the reference
+## clusters on the same resampled columns. A failed replicate returns NA and the job log names it.
 bootstrap_ari_job <- function(j, inputs, jobs, tasks) {
   tk  <- tasks[jobs$k[j], ]
   d   <- inputs$data[[tk$dataset]]
   tryCatch({
-    idx <- inputs$idx[[tk$dataset]][, jobs$b[j]]
+    idx <- unlist(d$cell_cols[inputs$idx[[tk$dataset]][, jobs$b[j]]], use.names = FALSE)   # the columns of every drawn cell, in draw order
     boot_counts <- d$counts[, idx]
-    colnames(boot_counts) <- make.unique(colnames(d$counts)[idx])                # a resampled cell appears once per draw
+    colnames(boot_counts) <- make.unique(colnames(d$counts)[idx])                # a resampled column appears once per draw of its cell
     boot_obj <- CreateSeuratObject(counts = boot_counts)
     boot_obj <- NormalizeData(boot_obj, normalization.method = "LogNormalize", scale.factor = 10000, verbose = FALSE)
     boot_obj <- FindVariableFeatures(boot_obj, selection.method = "vst", nfeatures = d$nfeatures, verbose = FALSE)

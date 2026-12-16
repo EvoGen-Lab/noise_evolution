@@ -8,7 +8,7 @@ Status of the revisions below in `analysis/analysis.R`: item 1 is implemented (7
 `CELL.CYCLE.CANDIDATES`, with the depth-aware z of `module_z()`). Item 3 is implemented (7.6 reports the program frequency of each culture, `STATE.PROGRAM.FREQ`, and 7.8 states that its parent against hybrid comparisons compare cultures). Item 4
 is implemented except its last comparison: the clusters are named by state (`STATE.CLUSTER.TABLE`), 7.4 states the two-culture caveat, and 7.5 compares the
 between-cluster share of variance with the program slope |tau| (`WB.VS.PROGRAM`) rather than with the conditioned change in dispersion. Item 2 is open:
-7.7 still runs its own covariate-noise association for the program. Item 5 is Methods text.
+7.7 still runs its own covariate-noise association for the program. Item 5 is Methods text. Item 6 is implemented.
 
 ## What changed in the premises
 
@@ -37,9 +37,29 @@ between-cluster share of variance with the program slope |tau| (`WB.VS.PROGRAM`)
    state. In Pc, check whether a cluster follows the program gradient of PC1. Add the two-culture caveat to the 7.4 consistency of hybrid allele clusters with
    parental clusters. Compare the 7.5 between-cluster share of variance with the change in dispersion under conditioning (`COND.CONTRASTS`, `d disp`), since
    both measure the variance that cell states explain.
+6. **Cells and allele views (decided: option A).** A hybrid cell enters `HYBRID` and `MERGE` twice, as its Sc and its Se allele view (`HYBSC_<barcode>`,
+   `HYBSE_<barcode>`). Both views stay columns for clustering, so each allele's expression places it, but the two views are one cell. 7.1 builds the cell of
+   every column once (`CELL.ID`, `DS.CELL.ID`) and pairs the views by barcode (`HYB.PAIR`). Every place in Section 7 where columns of `HYBRID` or `MERGE` are
+   counted, tested or resampled, and what it does now:
+   - 7.3 resolution sweep, floor `MIN.CLUSTER.CELLS`: counts whole cells per cluster (`cluster_cell_counts()`, `sweep_cluster_resolution(cell_id = )`); the
+     grid's `min_size` is in cells. A hybrid cluster of 45 cells (90 columns) no longer passes a floor of 50.
+   - 7.3 stability bootstrap (`boot_resample_matrix()`, `stability_dataset_inputs()`, `bootstrap_ari_job()`, `cluster_stability.R`): draws cells, every
+     index drawn locally before any Seurat call; a drawn hybrid cell brings both views, as often as it is drawn. Parents and the single datasets get the
+     same draws as before. The key (`CSTAB.KEY`) carries `cell_id`, so an output from column resampling stops at `check_cluster_key()`.
+   - 7.3 silhouette and bootstrap ARI: kept on columns. They score the partition of the clustered points, both views included, and are no test n.
+   - 7.2 variable features, scaling and PCA, 7.3 UMAP: on columns, the clustering itself.
+   - 7.4 `BIG.CLUSTERS`: whole cells per sample (`cluster_cell_counts()`); each sample's columns already held each cell once, so the clusters are unchanged.
+   - 7.4 hybrid crosstab, consistent pairs and the share of hybrid cells in a consistent pair: pair the views by barcode (`HYB.PAIR`), one count per cell;
+     `HYBRID.CONSISTENT.CLUSTER.CELLS` now holds cell ids.
+   - 7.4 pseudobulk correlations: one view per cell within each sample, n = genes; unchanged.
+   - 7.6 program frequency and Fisher tests (`STATE.PROGRAM.FREQ`): the hybrid n is its cells, one row of `STATE.Z.CELLS$HYB.SC` each (asserted); unchanged.
+   - 7.5 (parents only), 7.6 scores and cluster tables, 7.7 diagnostics and 7.8 composition bounds run on the single datasets, each cell once; unchanged.
+   7.3 also reads the count matrices with `mget(DS.NAMES, inherits = TRUE)`, since the matrices live outside the `local()` block that packages the inputs.
 5. **Methods main text.** Add one paragraph to the main Methods stating the two-culture design and which contrasts it affects, with the pointer sentence to
    Appendix E.
 
 ## Reruns that the revision would need
 
 Section 7 only (local), and `cluster_stability.R` only if 7.3 changes its inputs. Checkpoint 7 would gain the ST1-style labels if 7.6 adopts them.
+Item 6 changes the inputs of 7.3 (cell resampling, the cell-count floor and the key), so it needs Section 7 from 7.1 and a resubmission of
+`cluster_stability.R` (`cluster_stability.sub`); Section 8 reads nothing from Section 7 and is unaffected.
