@@ -879,8 +879,21 @@ fig_pdf <- function(path, width, height, useDingbats = FALSE) {
 }
 
 ## class_count_barplot: number of genes (or pairs, via ylab) in each class of cls, bars colored by class.
+## With levels written "<group>: <sub-label>" (the two-test classes), each bar is labelled by its sub-label and each run of bars of one group by the group
+## name beneath them, over a rule that spans the run (broken onto one word per line when it is wider than its bars); other levels are labelled as they are.
 class_count_barplot <- function(cls, levels, cols, main, ylab = "# of genes") {
-  barplot(table(factor(cls, levels = levels)), col = cols, las = 2, ylab = ylab, border = NA, main = main)
+  tab <- table(factor(cls, levels = levels))
+  if (!all(grepl(": ", levels, fixed = TRUE))) return(invisible(barplot(tab, col = cols, las = 2, ylab = ylab, border = NA, main = main)))
+  grp <- sub(": .*$", "", levels); lab <- sub("^[^:]*: ", "", levels)
+  bp <- barplot(tab, col = cols, las = 2, ylab = ylab, border = NA, main = main, names.arg = lab)
+  line <- max(strwidth(lab, units = "inches", cex = par("cex.axis"))) / par("csi") + 1.3
+  r <- rle(grp); end <- cumsum(r$lengths); start <- end - r$lengths + 1
+  for (k in seq_along(r$values)) {
+    axis(1, at = c(bp[start[k]] - 0.4, bp[end[k]] + 0.4), labels = FALSE, line = line, tck = 0)
+    g <- r$values[k]; if (strwidth(g, units = "user", cex = 0.75) > bp[end[k]] - bp[start[k]] + 0.8) g <- gsub(" ", "\n", g, fixed = TRUE)
+    mtext(g, side = 1, line = line + 0.3, at = mean(bp[start[k]:end[k]]), cex = 0.75, padj = 1)
+  }
+  invisible(bp)
 }
 
 ## class_overlap_triptych: figure of three class-overlap heatmaps, mean class (rows) against dispersion,
@@ -1421,7 +1434,7 @@ dom_col <- function(q, md) if (md %in% .SHIFT.QUANTITIES[[q]]) paste0("a", q, "_
 ## The contrasts of the hybrid with the parents are those after the shared shift (dom_col()), which cancels in X - Y. The margin applies to each contrast as it is
 ## written: Delta_dom, not 2 Delta_dom. Outcomes:
 ##   neither differs     Conserved when X and Y are both equivalent to zero, Inconclusive otherwise
-##   X only              the X class when Y is equivalent to zero, the X class unresolved otherwise (Y may still differ by more than the margin)
+##   X only              the X class when Y is equivalent to zero, the X class with Y inconclusive otherwise (Y may still differ by more than the margin)
 ##   Y only              the mirror
 ##   both, one sign      split by X - Y: equivalent, different (toward X when X - Y has the sign of X), or unresolved
 ##   both, opposite      split by X + Y: equivalent, different (toward X when X + Y has the sign of X), or unresolved
@@ -1429,22 +1442,25 @@ dom_col <- function(q, md) if (md %in% .SHIFT.QUANTITIES[[q]]) paste0("a", q, "_
 ## over the genes of its branch (the branch is fixed by the primary tests), so the false discovery rate of the splits holds within every branch. A gene whose
 ## X or Y has no q-value is not classified (NA); one whose X and Y both differ but whose signs are undefined is Ambiguous.
 
-## .TWO.TEST.LABELS: the class of every outcome (<branch>_<split>: eq equivalent, u unresolved, x and y toward X and Y) and the coarse group of each branch
-## (g_*), by scheme. In inheritance, "%OU" stands for Overdominant (X > 0, the hybrid above both parents) or Underdominant. In inheritance Sc is the Pc
-## parent and Se the Pe parent; in trans inheritance the classes describe the hybrid trans environment (Sc dominant: both alleles behave as in Pc).
+## .TWO.TEST.LABELS: the class of every outcome (<branch>_<split>: eq equivalent, u unresolved, x and y toward X and Y), by scheme. A class is
+## "<group>: <sub-label>", and its group is the text before the colon. In regulation the groups follow the primary tests (Cis, Trans, Cis + trans,
+## Opposing); in inheritance they follow the direction of the hybrid, so every class in which the hybrid leans toward Sc sits under "Sc dominant" with its
+## degree of dominance as the sub-label: complete (the hybrid equals Sc), partial (it differs from both parents and lies closer to Sc), or complete or partial
+## (it differs from Se and is neither shown equal to nor shown different from Sc). An open split is "inconclusive", as when neither primary differs. "%OU"
+## stands for Overdominant (X > 0, the hybrid above both parents) or Underdominant. Sc is the Pc parent and Se the Pe parent; in trans inheritance the
+## classes describe the hybrid trans environment (Sc dominant: it acts as that of Pc).
 .TWO.TEST.LABELS <- local({
-  inh <- function(same) c(neither_eq = "Conserved", neither_u = "Inconclusive", x_eq = "Sc dominant", x_u = "Toward Sc, unresolved",
-                          y_eq = "Se dominant", y_u = "Toward Se, unresolved", same_eq = paste0("%OU, ", same[1]), same_x = paste0("%OU, ", same[2]),
-                          same_y = paste0("%OU, ", same[2]), same_u = paste0("%OU, ", same[3]), opposite_eq = "Additive", opposite_x = "Partial toward Sc",
-                          opposite_y = "Partial toward Se", opposite_u = "Intermediate, unresolved", g_neither_eq = "Conserved", g_neither_u = "Inconclusive",
-                          g_x = "Sc.Dominant", g_y = "Se.Dominant", g_same = "%OU", g_opposite = "Intermediate")
-  list(regulation = c(neither_eq = "Conserved", neither_u = "Inconclusive", x_eq = "Cis", x_u = "Cis, trans unresolved", y_eq = "Trans",
-                      y_u = "Trans, cis unresolved", same_eq = "Cis + trans, equal", same_x = "Cis + trans, mostly cis", same_y = "Cis + trans, mostly trans",
-                      same_u = "Cis + trans, unresolved", opposite_eq = "Compensatory", opposite_x = "Cis x trans", opposite_y = "Cis x trans",
-                      opposite_u = "Opposing, unresolved", g_neither_eq = "Conserved", g_neither_u = "Inconclusive", g_x = "Cis", g_y = "Trans",
-                      g_same = "Cis + Trans", g_opposite = "Opposing"),
-       inheritance = inh(c("parents alike", "parents differ", "parents unresolved")),
-       trans_inh = inh(c("trans alike", "trans differs", "trans unresolved")))
+  inh <- function(same) c(neither_eq = "No difference: conserved", neither_u = "No difference: inconclusive", x_eq = "Sc dominant: complete",
+                          x_u = "Sc dominant: complete or partial", y_eq = "Se dominant: complete", y_u = "Se dominant: complete or partial",
+                          same_eq = paste0("%OU: ", same[1]), same_x = paste0("%OU: ", same[2]), same_y = paste0("%OU: ", same[2]), same_u = paste0("%OU: ", same[3]),
+                          opposite_eq = "Between parents: additive", opposite_x = "Sc dominant: partial", opposite_y = "Se dominant: partial",
+                          opposite_u = "Between parents: inconclusive")
+  list(regulation = c(neither_eq = "No difference: conserved", neither_u = "No difference: inconclusive", x_eq = "Cis: only", x_u = "Cis: trans inconclusive",
+                      y_eq = "Trans: only", y_u = "Trans: cis inconclusive", same_eq = "Cis + trans: equal", same_x = "Cis + trans: cis",
+                      same_y = "Cis + trans: trans", same_u = "Cis + trans: inconclusive", opposite_eq = "Opposing: compensatory",
+                      opposite_x = "Opposing: cis x trans", opposite_y = "Opposing: cis x trans", opposite_u = "Opposing: inconclusive"),
+       inheritance = inh(c("parents alike", "parents differ", "parents inconclusive")),
+       trans_inh = inh(c("trans alike", "trans differs", "trans inconclusive")))
 })
 
 ## .two_test_branch: the branch of every gene from the q-values (qx, qy) and estimates (ex, ey) of the two primary contrasts: neither, x (X only), y (Y only),
@@ -1468,14 +1484,12 @@ dom_col <- function(q, md) if (md %in% .SHIFT.QUANTITIES[[q]]) paste0("a", q, "_
 
 ## classify_two_test: the classes of one scheme for every gene from the genome-wide q-values of X and Y (qx, qy), the estimates of X, Y and the two split
 ## contrasts (ex, ey, es for X - Y, eo for X + Y), the equivalence p-values of X, Y and the split contrasts (pex, pey, pes, peo) and the sign-test p-values of
-## the split contrasts (ps, po), with labels from .TWO.TEST.LABELS. Returns a data frame with the coarse group (the primary tests, with no difference split into
-## Conserved and Inconclusive), the class (every split), the branch (neither, x, y, same, opposite, ambiguous) and the split (equivalent, unresolved,
-## toward_x, toward_y).
+## the split contrasts (ps, po), with labels from .TWO.TEST.LABELS. Returns a data frame with the group (the text of the class before its colon), the class
+## (every split), the branch of the primary tests (neither, x, y, same, opposite, ambiguous) and the split (equivalent, unresolved, toward_x, toward_y).
 classify_two_test <- function(qx, qy, ex, ey, pex, pey, ps, pes, es, po, peo, eo, labels, sig = 0.05) {
   n <- length(qx)
   stopifnot(all(lengths(list(qy, ex, ey, pex, pey, ps, pes, es, po, peo, eo)) == n), is.character(labels),
-            all(c(outer(c("neither", "x", "y"), c("eq", "u"), paste, sep = "_"), outer(c("same", "opposite"), c("eq", "x", "y", "u"), paste, sep = "_"),
-                  "g_neither_eq", "g_neither_u", "g_x", "g_y", "g_same", "g_opposite") %in% names(labels)))
+            all(c(outer(c("neither", "x", "y"), c("eq", "u"), paste, sep = "_"), outer(c("same", "opposite"), c("eq", "x", "y", "u"), paste, sep = "_")) %in% names(labels)))
   bh_in <- function(p, sel) { q <- rep(NA_real_, n); k <- sel & !is.na(p); q[k] <- p.adjust(p[k], "BH"); !is.na(q) & q < sig }
   br <- .two_test_branch(qx, qy, ex, ey, sig)
   split <- rep(NA_character_, n)
@@ -1488,9 +1502,10 @@ classify_two_test <- function(qx, qy, ex, ey, pex, pey, ps, pes, es, po, peo, eo
   }
   key <- ifelse(br %in% c("neither", "x", "y", "same", "opposite"), paste0(br, "_", c(equivalent = "eq", unresolved = "u", toward_x = "x", toward_y = "y")[split]), NA)
   ou <- ifelse(ex > 0, "Overdominant", "Underdominant")
-  cls <- unname(labels[key]); grp <- unname(labels[ifelse(br %in% "neither", paste0("g_", key), ifelse(is.na(key), NA, paste0("g_", br)))])
-  cls <- ifelse(grepl("%OU", cls, fixed = TRUE), paste0(ou, substring(cls, 4)), cls); grp <- ifelse(grp %in% "%OU", ou, grp)
-  cls[br %in% "ambiguous"] <- "Ambiguous"; grp[br %in% "ambiguous"] <- "Ambiguous"
+  cls <- unname(labels[key])
+  cls <- ifelse(grepl("%OU", cls, fixed = TRUE), paste0(ou, substring(cls, 4)), cls)
+  cls[br %in% "ambiguous"] <- "Ambiguous"
+  grp <- ifelse(is.na(cls), NA_character_, sub(": .*$", "", cls))
   data.frame(group = grp, class = cls, branch = br, split = split, stringsAsFactors = FALSE)
 }
 
@@ -1792,7 +1807,7 @@ plot_mean_disp_class <- function(BURST.CONTRASTS, PR, mode = "total", reg_class 
 ## contrast is not itself significant fall into neither direction and are
 ## dropped from both sets (they still count in class totals elsewhere).
 ## Set names strip spaces/punctuation from the class label for safe list
-## and file names, with "+" written as "and", e.g. "Cis + trans, equal" -> "Cisandtransequal_Sc".
+## and file names, with "+" written as "and", e.g. "Cis + trans: equal" -> "Cisandtransequal_Sc".
 build_reg_go_sets <- function(BURST.CONTRASTS, PR, universe, quantity = c("mean", "disp", "bsize", "kbal"), levels = REG.CLASS, sig = 0.05) {
   quantity <- match.arg(quantity)
   cls  <- reg_class_vec(BURST.CONTRASTS, PR, quantity, sig)
@@ -2710,11 +2725,11 @@ score_promoters_nupop <- function(seqs, occ_list, window = TATA.WINDOW) {
   scores
 }
 
-## Regulatory classes with a cis component: every class whose cis contrast is significant (the Cis, Cis + trans and opposing-sign groups, classify_two_test()).
+## Regulatory classes with a cis component: every class whose cis contrast is significant (the Cis, Cis + trans and Opposing groups, classify_two_test()).
 ## .TRANS_CLASSES: the classes whose trans contrast is significant and acts with cis or alone (the Trans and Cis + trans groups).
-.CIS_CLASSES <- c("Cis", "Cis, trans unresolved", "Cis + trans, mostly cis", "Cis + trans, equal", "Cis + trans, mostly trans", "Cis + trans, unresolved",
-                  "Compensatory", "Cis x trans", "Opposing, unresolved")
-.TRANS_CLASSES <- c("Trans", "Trans, cis unresolved", "Cis + trans, mostly cis", "Cis + trans, equal", "Cis + trans, mostly trans", "Cis + trans, unresolved")
+.CIS_CLASSES <- c("Cis: only", "Cis: trans inconclusive", "Cis + trans: cis", "Cis + trans: equal", "Cis + trans: trans", "Cis + trans: inconclusive",
+                  "Opposing: compensatory", "Opposing: cis x trans", "Opposing: inconclusive")
+.TRANS_CLASSES <- c("Trans: only", "Trans: cis inconclusive", "Cis + trans: cis", "Cis + trans: equal", "Cis + trans: trans", "Cis + trans: inconclusive")
 
 ## Predicted sign of each tested quantity's cis contrast relative to the promoter shift delta (Se - Sc), the one
 ## prespecified direction the concordance tests use. disp is the primary test: a higher TATA score or a longer

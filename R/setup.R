@@ -42,34 +42,39 @@ for (d in c(INPUT.DIR, OUTPUT.DIR, CHECKPOINT.DIR, CONSOLE.DIR, TABLE.DIR,
   dir.create(d, recursive = TRUE, showWarnings = FALSE)
 }
 
-# Classes (Methods: Classification; classify_two_test() in R/functions.R), in the order of every figure and table. Two primary tests set the group of a gene
-# and equivalence tests split it into these classes. A class whose split stays open sits beside its resolved class and next to its mirror (Cis, then
-# "Cis, trans unresolved", then "Trans, cis unresolved", then Trans), and takes a lighter tint of the colour of its resolved class.
-REG.CLASS <- c("Conserved", "Inconclusive", "Cis", "Cis, trans unresolved", "Trans, cis unresolved", "Trans", "Cis + trans, mostly cis", "Cis + trans, equal",
-               "Cis + trans, mostly trans", "Cis + trans, unresolved", "Compensatory", "Cis x trans", "Opposing, unresolved")
-DOM.CLASS <- c("Conserved", "Inconclusive", "Sc dominant", "Toward Sc, unresolved", "Toward Se, unresolved", "Se dominant", "Partial toward Sc", "Additive",
-               "Partial toward Se", "Intermediate, unresolved", paste0(rep(c("Overdominant", "Underdominant"), each = 3), ", ", c("parents alike", "parents differ", "parents unresolved")))
-TDOM.CLASS <- sub("parents (alike|unresolved)", "trans \\1", sub("parents differ", "trans differs", DOM.CLASS))
-# The groups of the primary tests, to which every class belongs (CLASS.TABLE$group). Co-expression pairs, which carry no equivalence tests, are classed into the
-# regulatory groups without the Inconclusive split, and by the k-interval inheritance scheme (classify_dom()) with its own classes.
-REG.GROUP <- c("Conserved", "Inconclusive", "Cis", "Trans", "Cis + Trans", "Opposing")
-DOM.GROUP <- c("Conserved", "Inconclusive", "Sc.Dominant", "Se.Dominant", "Intermediate", "Overdominant", "Underdominant")
+# Classes (Methods: Classification; classify_two_test() in R/functions.R), in the order of every figure and table. Each class is "<group>: <sub-label>",
+# and the figures label bars by sub-label under a group heading (class_count_barplot()). An open split is "inconclusive", as when neither primary test
+# differs. In regulation the groups follow the primary tests, and an inconclusive class sits beside its resolved class and next to its mirror (Cis: only,
+# Cis: trans inconclusive, Trans: cis inconclusive, Trans: only). In inheritance the groups follow the direction of the hybrid, from Sc to Se: the degree of
+# dominance toward a parent is the sub-label (complete; complete or partial; partial), with additive and inconclusive genes between the parents. An
+# inconclusive or partial class takes a lighter or greyer tint of the colour of its group.
+REG.CLASS <- c("No difference: conserved", "No difference: inconclusive", "Cis: only", "Cis: trans inconclusive", "Trans: cis inconclusive", "Trans: only",
+               "Cis + trans: cis", "Cis + trans: equal", "Cis + trans: trans", "Cis + trans: inconclusive",
+               "Opposing: compensatory", "Opposing: cis x trans", "Opposing: inconclusive")
+DOM.CLASS <- c("No difference: conserved", "No difference: inconclusive", "Sc dominant: complete", "Sc dominant: complete or partial", "Sc dominant: partial",
+               "Between parents: additive", "Between parents: inconclusive", "Se dominant: partial", "Se dominant: complete or partial", "Se dominant: complete",
+               paste0(rep(c("Overdominant", "Underdominant"), each = 3), ": ", c("parents alike", "parents differ", "parents inconclusive")))
+TDOM.CLASS <- sub("parents (alike|inconclusive)", "trans \\1", sub("parents differ", "trans differs", DOM.CLASS))
+# The groups of the classes (CLASS.TABLE$group). Co-expression pairs, which carry no equivalence tests, are classed into the regulatory groups without the
+# inconclusive split, and by the k-interval inheritance scheme (classify_dom()) with its own classes.
+REG.GROUP <- c("No difference", "Cis", "Trans", "Cis + trans", "Opposing")
+DOM.GROUP <- c("No difference", "Sc dominant", "Between parents", "Se dominant", "Overdominant", "Underdominant")
 COEXPR.REG.CLASS <- c("Conserved", "Cis", "Trans", "Cis + Trans", "Opposing")
 COEXPR.DOM.CLASS <- c("Conserved", "Additive", "Sc.Dominant", "Sc.Partial", "Se.Dominant", "Se.Partial", "Overdominant", "Underdominant")
 
 ## Color palettes
 # Species anchors
 SPECIES.COLOR <- c(Sc = "#B5533C", Se = "#3E6B7A")
-# Regulatory classes: one hue per group (Cis red, Trans blue, Cis + trans purple, opposing signs gold). An unresolved class is a tint of its resolved class;
-# "mostly cis" and "mostly trans" lean the purple toward the Cis red and the Trans blue; Cis x trans is a darker gold than Compensatory.
+# Regulatory classes: one hue per group (Cis red, Trans blue, Cis + trans purple, Opposing gold). An inconclusive class is a tint of its resolved class;
+# "Cis + trans: cis" and "Cis + trans: trans" lean the purple toward the Cis red and the Trans blue; cis x trans is a darker gold than compensatory.
 COLOR.LIST.1 <- setNames(c("#D4D4CF", "#ECECE7", "#A3201E", "#D59A99", "#9AAFCB", "#1F4E8C", "#832F62", "#6A3D9A", "#484493", "#BBA7D1", "#E0A526", "#9C731A", "#F1D69D"), REG.CLASS)
-# Inheritance classes: the parents' colours for dominance, grey for the intermediate classes (partial dominance leaning toward its parent), plum for
-# overdominance and pink for underdominance; unresolved classes are tints. Trans inheritance uses the same colours in the same order.
-COLOR.LIST.2 <- setNames(c("#D4D4CF", "#ECECE7", SPECIES.COLOR[["Sc"]], "#DDB1A7", "#A8BCC3", SPECIES.COLOR[["Se"]], "#A06F61", "#8C8C86", "#657B80", "#B8B8B2",
+# Inheritance classes: each parent's colour for its dominance, a light tint for complete or partial and a greyer shade for partial, grey between the
+# parents, plum for overdominance and pink for underdominance; inconclusive classes are tints. Trans inheritance uses the same colours in the same order.
+COLOR.LIST.2 <- setNames(c("#D4D4CF", "#ECECE7", SPECIES.COLOR[["Sc"]], "#DDB1A7", "#A06F61", "#8C8C86", "#B8B8B2", "#657B80", "#A8BCC3", SPECIES.COLOR[["Se"]],
                            "#7A2E4E", "#552036", "#C3A0AF", "#D9A7BF", "#BC829D", "#EDD7E2"), DOM.CLASS)
 COLOR.LIST.2T <- setNames(unname(COLOR.LIST.2), TDOM.CLASS)
 # Co-expression pairs: the group colours of the regulatory classes; partially dominant pairs take the colour of the dominant class toward the same parent.
-COLOR.LIST.COEXPR.REG <- setNames(unname(COLOR.LIST.1[c("Conserved", "Cis", "Trans", "Cis + trans, equal", "Compensatory")]), COEXPR.REG.CLASS)
+COLOR.LIST.COEXPR.REG <- setNames(unname(COLOR.LIST.1[c("No difference: conserved", "Cis: only", "Trans: only", "Cis + trans: equal", "Opposing: compensatory")]), COEXPR.REG.CLASS)
 COLOR.LIST.COEXPR.DOM <- setNames(c("#D4D4CF", "#8C8C86", SPECIES.COLOR[["Sc"]], SPECIES.COLOR[["Sc"]], SPECIES.COLOR[["Se"]], SPECIES.COLOR[["Se"]], "#7A2E4E", "#D9A7BF"), COEXPR.DOM.CLASS)
 # Diverging heatmap ramp (warm = enriched, cool = depleted
 COLOR.LIST.3 <- colorRampPalette(c("#70453F","#A2623A","#C8893A","#DDB264","#F7F7F7","#D6ABD6","#BB82C3","#9D57AA","#6F3C79"))(11)

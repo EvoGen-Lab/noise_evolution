@@ -1276,9 +1276,9 @@ set.seed(SEED.SECTION + 3)
 # Methods: Classification. Each scheme classifies a gene from two primary contrasts tested for a difference by the sign test (BH over the genome, PR):
 # regulation from cis and trans, inheritance from the per-genome hybrid against each parent (H - Pe and H - Pc), trans inheritance from each hybrid allele
 # against its own parent (He - Pe and Hc - Pc), the hybrid contrasts after the shared shift. Equivalence tests against the margin of the quantity
-# (CLASS.MARGIN) split the outcomes: a gene that differs in neither primary is Conserved only when both are equivalent to zero, and Inconclusive otherwise; a
-# gene that differs in one takes that contrast's class, resolved when the other is equivalent to zero (Cis) and with the other unresolved otherwise (Cis,
-# trans unresolved); a gene that differs in both is split by X - Y (cis - trans, the total, or the trans contrast) when the two share a sign and by X + Y (the
+# (CLASS.MARGIN) split the outcomes: a gene that differs in neither primary is conserved only when both are equivalent to zero, and inconclusive otherwise; a
+# gene that differs in one takes that contrast's group, "only" when the other is equivalent to zero (Cis: only) and with the other unresolved otherwise
+# (Cis: trans unresolved); a gene that differs in both is split by X - Y (cis - trans, the total, or the trans contrast) when the two share a sign and by X + Y (the
 # total, or Delta_dom) when they oppose (classify_two_test()). Each split test is adjusted by BH over the genes of its branch. REG.VEC, DOM.VEC and TDOM.VEC
 # hold the classes, with every split (REG.CLASS, DOM.CLASS, TDOM.CLASS, the order and colours of every figure); CLASS.TABLE$group keeps the group of the two
 # primary tests. The share of cis (pct_cis), the cis ratio (k_R) and the degrees of dominance (k, k_trans) are descriptors only.
@@ -2477,8 +2477,8 @@ plot_concordance_by_magnitude(OCC.CONCORD.BINS.BSIZE,    main = "nucleosome occu
 dev.off()
 
 ## 6.5 Candidate genes (dispersion, burst size)
-# Intersects a significant cis component of divergence (Cis, Cis +
-# Trans, or Compensatory) with a large shift in a promoter feature,
+# Intersects a significant cis component of divergence (the Cis, Cis + trans
+# and Opposing groups, .CIS_CLASSES) with a large shift in a promoter feature,
 # ranked by |<quantity>_cis_est|. The concordant column follows the predicted sign of each quantity
 # (dispersion and burst size: both opposite in sign to the cis estimate).
 PROM.NOISE.CANDIDATES.DISP <- promoter_noise_candidates(BURST.CONTRASTS, PR, ARCH, REG.VEC$disp, quantity = "disp")

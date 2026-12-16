@@ -165,26 +165,29 @@ tt <- data.frame(
 ## rows 1-2 neither (equivalent / not), 3-4 X only, 5-6 Y only, 7-10 same sign (equal, toward X, toward Y, toward X with negative signs), 11-13 opposite (equal,
 ## toward Y, unresolved), 14 same sign equivalent and different at once (equivalent), 15 untested
 r <- with(tt, classify_two_test(qx, qy, ex, ey, pex, pey, ps, pes, es, po, peo, eo, .TWO.TEST.LABELS$regulation))
-stopifnot(identical(r$class, c("Conserved", "Inconclusive", "Cis", "Cis, trans unresolved", "Trans", "Trans, cis unresolved", "Cis + trans, equal",
-                               "Cis + trans, mostly cis", "Cis + trans, mostly trans", "Cis + trans, mostly cis", "Compensatory", "Cis x trans",
-                               "Opposing, unresolved", "Cis + trans, equal", NA)),
-          identical(r$group, c("Conserved", "Inconclusive", "Cis", "Cis", "Trans", "Trans", rep("Cis + Trans", 4), rep("Opposing", 3), "Cis + Trans", NA)),
+stopifnot(identical(r$class, c("No difference: conserved", "No difference: inconclusive", "Cis: only", "Cis: trans inconclusive", "Trans: only", "Trans: cis inconclusive",
+                               "Cis + trans: equal", "Cis + trans: cis", "Cis + trans: trans", "Cis + trans: cis", "Opposing: compensatory",
+                               "Opposing: cis x trans", "Opposing: inconclusive", "Cis + trans: equal", NA)),
+          identical(r$group, c("No difference", "No difference", "Cis", "Cis", "Trans", "Trans", rep("Cis + trans", 4), rep("Opposing", 3), "Cis + trans", NA)),
+          identical(r$group[!is.na(r$class)], sub(": .*$", "", r$class[!is.na(r$class)])),
           all(r$group %in% c(REG.GROUP, NA)), all(r$class %in% c(REG.CLASS, NA)), all(.CIS_CLASSES %in% REG.CLASS), all(.TRANS_CLASSES %in% REG.CLASS))
 ri <- with(tt, classify_two_test(qx, qy, ex, ey, pex, pey, ps, pes, es, po, peo, eo, .TWO.TEST.LABELS$inheritance))
-stopifnot(identical(ri$class, c("Conserved", "Inconclusive", "Sc dominant", "Toward Sc, unresolved", "Se dominant", "Toward Se, unresolved",
-                                "Overdominant, parents alike", "Overdominant, parents differ", "Overdominant, parents differ", "Underdominant, parents differ",
-                                "Additive", "Partial toward Se", "Intermediate, unresolved", "Overdominant, parents alike", NA)),
-          identical(ri$group, c("Conserved", "Inconclusive", "Sc.Dominant", "Sc.Dominant", "Se.Dominant", "Se.Dominant", rep("Overdominant", 3), "Underdominant",
-                                rep("Intermediate", 3), "Overdominant", NA)),
+stopifnot(identical(ri$class, c("No difference: conserved", "No difference: inconclusive", "Sc dominant: complete", "Sc dominant: complete or partial",
+                                "Se dominant: complete", "Se dominant: complete or partial", "Overdominant: parents alike", "Overdominant: parents differ",
+                                "Overdominant: parents differ", "Underdominant: parents differ", "Between parents: additive", "Se dominant: partial",
+                                "Between parents: inconclusive", "Overdominant: parents alike", NA)),
+          identical(ri$group, c("No difference", "No difference", "Sc dominant", "Sc dominant", "Se dominant", "Se dominant", rep("Overdominant", 3), "Underdominant",
+                                "Between parents", "Se dominant", "Between parents", "Overdominant", NA)),
+          identical(ri$group[!is.na(ri$class)], sub(": .*$", "", ri$class[!is.na(ri$class)])),
           all(ri$group %in% c(DOM.GROUP, NA)), all(ri$class %in% c(DOM.CLASS, NA)))
 rt <- with(tt, classify_two_test(qx, qy, ex, ey, pex, pey, ps, pes, es, po, peo, eo, .TWO.TEST.LABELS$trans_inh))
-stopifnot(all(rt$class %in% c(TDOM.CLASS, NA)), rt$class[8] == "Overdominant, trans differs",
-          setequal(REG.CLASS, .TWO.TEST.LABELS$regulation[!startsWith(names(.TWO.TEST.LABELS$regulation), "g_")]))
+stopifnot(all(rt$class %in% c(TDOM.CLASS, NA)), rt$class[8] == "Overdominant: trans differs",
+          setequal(REG.CLASS, .TWO.TEST.LABELS$regulation), all(DOM.GROUP %in% sub(": .*$", "", DOM.CLASS)), all(REG.GROUP %in% sub(": .*$", "", REG.CLASS)))
 ## BH within a branch: three neither-branch genes with equivalence p 0.02, 0.03, 0.04 for X and 0.001 for Y are all equivalent after adjustment (q = 0.04);
 ## with 0.02, 0.03, 0.06 the third is not
 nb <- function(p3) classify_two_test(rep(0.5, 3), rep(0.5, 3), rep(0, 3), rep(0, 3), c(0.02, 0.03, p3), rep(0.001, 3), rep(1, 3), rep(1, 3), rep(0, 3),
                                      rep(1, 3), rep(1, 3), rep(0, 3), .TWO.TEST.LABELS$regulation)$class
-stopifnot(identical(nb(0.04), rep("Conserved", 3)), identical(nb(0.06), c("Conserved", "Conserved", "Inconclusive")))
+stopifnot(identical(nb(0.04), rep("No difference: conserved", 3)), identical(nb(0.06), c(rep("No difference: conserved", 2), "No difference: inconclusive")))
 ## two_test_class() reads the columns of a scheme: inheritance on the shifted hybrid contrasts, with k = 2 Delta_dom / total
 bc2 <- boot_contrasts_one("g1", E, FITS, M, draws, ET, gates = GATES, shift = SHM, margin = MG); bc2 <- rbind(bc2, transform(bc2, gene = "g2"))
 pr2 <- data.frame(gene = bc2$gene, bc2[grep("_p$", names(bc2))], check.names = FALSE); names(pr2) <- sub("_p$", "_q", names(pr2))
