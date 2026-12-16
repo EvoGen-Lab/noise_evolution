@@ -154,7 +154,7 @@
 ###     coexpr_seed_check() - two-seed adequacy check for the co-expression bootstrap.
 ###     coexpr_perm_draw() - one permutation draw for the co-expression null of total and cis: the pooled-cell order and the per-cell allele swaps.
 ###     axis_mixture_summary() - variance explained, effective genes, mixture means and sigmas, and pole sizes of.
-###     pole_trans_fractions() - for one gene group g, its size and the fraction classified any-trans (Trans or.
+###     pole_trans_fractions() - for one gene group g, its size and the fraction in a class with a significant trans contrast (.TRANS_CLASSES).
 ###     allele_cor_boot_se_row() - bootstrap SE of row i's allele-residual correlation between sc and se: B.
 ###     partial_cor_depth() - correlation of gene g's Sc- and Se-allele residuals with cell depth partialled out.
 ###     to_seurat_counts() - converts a count matrix to a Seurat-ready sparse matrix with dash-delimited feature names.
@@ -920,7 +920,8 @@ class_heatmap_grid <- function(path, panels, classes, fdr, width, height, mfrow,
       side[[a]]$vec <- if (kind == "REG") clean_reg(v) else v
       side[[a]]$lab <- paste0(QUANTITY.LABEL[[q]], if (nzchar(kind_words[[kind]])) paste0(" ", kind_words[[kind]]), " class", suffix)
     }
-    class_overlap_heatmap(side$y$vec, side$x$vec, fdr = fdr, ylab = side$y$lab, xlab = side$x$lab)
+    lv <- list(REG = REG.CLASS, DOM = DOM.CLASS)
+    class_overlap_heatmap(side$y$vec, side$x$vec, levels_a = lv[[pn$y_kind]], levels_b = lv[[pn$x_kind]], fdr = fdr, ylab = side$y$lab, xlab = side$x$lab)
   }
 }
 
@@ -1241,7 +1242,7 @@ class_anova <- function(x, class, sig = 0.05) {
 plot_coexpr_scatter <- function(CT, type = c("cis_trans", "dominance"), main = NULL, lim = NULL) {
   type <- match.arg(type)
   spec <- switch(type,
-    cis_trans = list(x = "cis_est", y = "trans_est", levels = REG.CLASS, cols = COLOR.LIST.1,
+    cis_trans = list(x = "cis_est", y = "trans_est", levels = COEXPR.REG.CLASS, cols = COLOR.LIST.COEXPR.REG,
                      xlab = "cis: hybrid Sc-Se change in correlation", ylab = "trans: parents - hybrid (change in correlation)",
                      main = "co-expression: cis vs trans"),
     dominance = list(x = "total_est", y = "dom_est", levels = COEXPR.DOM.CLASS, cols = COLOR.LIST.COEXPR.DOM,
@@ -1328,9 +1329,9 @@ coexpr_rank_check <- function(total_mat, k = 1) {
 ## --- regulatory cis/trans of co-expression pairs, two-test scheme ----------------------------
 ## Significance comes from the cis and trans q-values only (the parental total test is not used). Cis-only and trans-only pairs get Cis and Trans; pairs
 ## significant in both get Cis + Trans when the effects share a sign and Opposing when they oppose. Pairs significant in neither are Conserved: the pair
-## contrasts carry no equivalence tests, so they are not split into Conserved and Inconclusive as genes are (classify_two_test()). REG.CLASS is in R/setup.R.
+## contrasts carry no equivalence tests, so they are not split into Conserved and Inconclusive as genes are (classify_two_test()). COEXPR.REG.CLASS is in R/setup.R.
 
-classify_reg <- function(p_cis, p_trans, est_cis, est_trans, sig = 0.05, colors = COLOR.LIST.1) {
+classify_reg <- function(p_cis, p_trans, est_cis, est_trans, sig = 0.05, colors = COLOR.LIST.COEXPR.REG) {
   n   <- length(p_cis)
   cls <- character(n)
   sgn <- sign(est_cis * est_trans)
@@ -1348,7 +1349,7 @@ classify_reg <- function(p_cis, p_trans, est_cis, est_trans, sig = 0.05, colors 
   ## its class is NA, which is different from Ambiguous.
   cls[is.na(p_cis) | is.na(p_trans)] <- NA_character_
   data.frame(class = cls,
-             color = colors[match(cls, REG.CLASS)],
+             color = colors[match(cls, COEXPR.REG.CLASS)],
              stringsAsFactors = FALSE)
 }
 
@@ -1501,17 +1502,17 @@ two_test_class <- function(BURST.CONTRASTS, PR, quantity = .CLASS.QUANTITIES, sc
 }
 
 ## ---- per-gene class vectors aligned to BURST.CONTRASTS rows -------------------------
-## reg_class_vec: the coarse regulatory group (REG.CLASS) of every gene for one quantity, from two_test_class(scheme = "regulation"): Conserved, Inconclusive,
-## Cis, Trans, Cis + Trans or Opposing, NA where cis or trans has no q-value.
+## reg_class_vec: the regulatory class (REG.CLASS, every equivalence split) of every gene for one quantity, from two_test_class(scheme = "regulation"); NA where
+## cis or trans has no q-value.
 reg_class_vec <- function(BURST.CONTRASTS, PR, quantity = .CLASS.QUANTITIES, sig = 0.05) {
-  two_test_class(BURST.CONTRASTS, PR, match.arg(quantity), "regulation", sig)$group
+  two_test_class(BURST.CONTRASTS, PR, match.arg(quantity), "regulation", sig)$class
 }
 
-## dom_class_vec: the coarse inheritance group (DOM.CLASS) of every gene for one quantity: ref "total" the inheritance scheme (the hybrid against each parent),
-## ref "trans" trans inheritance (each hybrid allele against its parent), from two_test_class().
+## dom_class_vec: the inheritance class of every gene for one quantity: ref "total" the inheritance scheme (the hybrid against each parent, DOM.CLASS), ref
+## "trans" trans inheritance (each hybrid allele against its parent, TDOM.CLASS), from two_test_class().
 dom_class_vec <- function(BURST.CONTRASTS, PR, quantity = .CLASS.QUANTITIES, ref = c("total", "trans"), sig = 0.05) {
   ref <- match.arg(ref)
-  two_test_class(BURST.CONTRASTS, PR, match.arg(quantity), if (ref == "total") "inheritance" else "trans_inh", sig)$group
+  two_test_class(BURST.CONTRASTS, PR, match.arg(quantity), if (ref == "total") "inheritance" else "trans_inh", sig)$class
 }
 
 ## class_stats: applies fun(values, class vector) to every class vector in classes (a list by kind, e.g.
@@ -1776,7 +1777,7 @@ plot_mean_disp_class <- function(BURST.CONTRASTS, PR, mode = "total", reg_class 
 ## contrast is not itself significant fall into neither direction and are
 ## dropped from both sets (they still count in class totals elsewhere).
 ## Set names strip spaces/punctuation from the class label for safe list
-## and file names, e.g. "Cis + Trans" -> "CisTrans_Sc".
+## and file names, with "+" written as "and", e.g. "Cis + trans, equal" -> "Cisandtransequal_Sc".
 build_reg_go_sets <- function(BURST.CONTRASTS, PR, universe, quantity = c("mean", "disp", "bsize", "kbal"), levels = REG.CLASS, sig = 0.05) {
   quantity <- match.arg(quantity)
   cls  <- reg_class_vec(BURST.CONTRASTS, PR, quantity, sig)
@@ -1788,7 +1789,7 @@ build_reg_go_sets <- function(BURST.CONTRASTS, PR, universe, quantity = c("mean"
 
   sets <- list()
   for (k in levels) {
-    tag <- gsub("[^A-Za-z]", "", k)
+    tag <- gsub("[^A-Za-z]", "", gsub("+", "and", k, fixed = TRUE))
     for (d in c("Sc", "Se")) {
       sel <- !is.na(cls) & cls == k & !is.na(dirn) & dirn == d
       sets[[paste0(tag, "_", d)]] <- intersect(genes[sel], universe)
@@ -2694,8 +2695,11 @@ score_promoters_nupop <- function(seqs, occ_list, window = TATA.WINDOW) {
   scores
 }
 
-## Regulatory groups with a cis component. Cis, Cis + Trans and Opposing all require a significant cis contrast by construction (classify_two_test()).
-.CIS_CLASSES <- c("Cis", "Cis + Trans", "Opposing")
+## Regulatory classes with a cis component: every class whose cis contrast is significant (the Cis, Cis + trans and opposing-sign groups, classify_two_test()).
+## .TRANS_CLASSES: the classes whose trans contrast is significant and acts with cis or alone (the Trans and Cis + trans groups).
+.CIS_CLASSES <- c("Cis", "Cis, trans unresolved", "Cis + trans, mostly cis", "Cis + trans, equal", "Cis + trans, mostly trans", "Cis + trans, unresolved",
+                  "Compensatory", "Cis x trans", "Opposing, unresolved")
+.TRANS_CLASSES <- c("Trans", "Trans, cis unresolved", "Cis + trans, mostly cis", "Cis + trans, equal", "Cis + trans, mostly trans", "Cis + trans, unresolved")
 
 ## Predicted sign of each tested quantity's cis contrast relative to the promoter shift delta (Se - Sc), the one
 ## prespecified direction the concordance tests use. disp is the primary test: a higher TATA score or a longer
@@ -3670,14 +3674,14 @@ axis_mixture_summary <- function(a) c(
   sigma_lo = a$sigma[1], sigma_hi = a$sigma[2],
   n_lo = length(a$genes_lo), n_hi = length(a$genes_hi))
 
-## pole_trans_fractions: for one gene group g, its size and the fraction classified any-trans (Trans or
-## Cis + Trans) on each burst-kinetics axis.
+## pole_trans_fractions: for one gene group g, its size and the fraction in a class with a significant trans contrast acting alone or with cis
+## (.TRANS_CLASSES) on each burst-kinetics axis.
 pole_trans_fractions <- function(g, contrasts, disp_class, bsize_class, kbal_class) {
   i <- match(g, contrasts$gene)
   c(n              = length(g),
-    pct_disp_trans = mean(disp_class[i] %in% c("Trans", "Cis + Trans"), na.rm = TRUE),
-    pct_bsize_trans = mean(bsize_class[i] %in% c("Trans", "Cis + Trans"), na.rm = TRUE),
-    pct_kbal_trans  = mean(kbal_class[i]  %in% c("Trans", "Cis + Trans"), na.rm = TRUE))
+    pct_disp_trans = mean(disp_class[i] %in% .TRANS_CLASSES, na.rm = TRUE),
+    pct_bsize_trans = mean(bsize_class[i] %in% .TRANS_CLASSES, na.rm = TRUE),
+    pct_kbal_trans  = mean(kbal_class[i]  %in% .TRANS_CLASSES, na.rm = TRUE))
 }
 
 ## allele_cor_boot_se_row: bootstrap SE of row i's allele-residual correlation between sc and se: B

@@ -148,7 +148,7 @@ stopifnot(identical(stage_genes(st, "mean", 29), character(0)), identical(stage_
 
 ## ---- two-test classes with equivalence splits ----
 ## the class levels of R/setup.R (only those assignments are evaluated, so the check needs no project setup)
-for (e in parse("R/setup.R")) if (is.call(e) && identical(e[[1]], as.name("<-")) && is.name(e[[2]]) && grepl("^(REG|DOM|TDOM)(\\.FINE)?\\.CLASS$", as.character(e[[2]]))) eval(e)
+for (e in parse("R/setup.R")) if (is.call(e) && identical(e[[1]], as.name("<-")) && is.name(e[[2]]) && grepl("^(REG|DOM|TDOM)\\.(CLASS|GROUP)$", as.character(e[[2]]))) eval(e)
 ## one gene per outcome. Primary q-values (qx, qy) set the branch; each split test is adjusted by BH within its branch (two genes per branch here, so a
 ## p-value of 0.001 stays below 0.05 after adjustment and 0.5 stays above it).
 lo <- 0.001; hi <- 0.5
@@ -172,16 +172,17 @@ stopifnot(identical(r$class, c("Conserved", "Inconclusive", "Cis", "Cis, trans u
                                "Cis + trans, mostly cis", "Cis + trans, mostly trans", "Cis + trans, mostly cis", "Compensatory", "Cis x trans",
                                "Opposing, unresolved", "Cis + trans, equal", NA)),
           identical(r$group, c("Conserved", "Inconclusive", "Cis", "Cis", "Trans", "Trans", rep("Cis + Trans", 4), rep("Opposing", 3), "Cis + Trans", NA)),
-          all(r$group %in% c(REG.CLASS, NA)), all(r$class %in% c(REG.FINE.CLASS, NA)))
+          all(r$group %in% c(REG.GROUP, NA)), all(r$class %in% c(REG.CLASS, NA)), all(.CIS_CLASSES %in% REG.CLASS), all(.TRANS_CLASSES %in% REG.CLASS))
 ri <- with(tt, classify_two_test(qx, qy, ex, ey, pex, pey, ps, pes, es, po, peo, eo, .TWO.TEST.LABELS$inheritance))
 stopifnot(identical(ri$class, c("Conserved", "Inconclusive", "Sc dominant", "Toward Sc, unresolved", "Se dominant", "Toward Se, unresolved",
                                 "Overdominant, parents alike", "Overdominant, parents differ", "Overdominant, parents differ", "Underdominant, parents differ",
                                 "Additive", "Partial toward Se", "Intermediate, unresolved", "Overdominant, parents alike", NA)),
           identical(ri$group, c("Conserved", "Inconclusive", "Sc.Dominant", "Sc.Dominant", "Se.Dominant", "Se.Dominant", rep("Overdominant", 3), "Underdominant",
                                 rep("Intermediate", 3), "Overdominant", NA)),
-          all(ri$group %in% c(DOM.CLASS, NA)), all(ri$class %in% c(DOM.FINE.CLASS, NA)))
+          all(ri$group %in% c(DOM.GROUP, NA)), all(ri$class %in% c(DOM.CLASS, NA)))
 rt <- with(tt, classify_two_test(qx, qy, ex, ey, pex, pey, ps, pes, es, po, peo, eo, .TWO.TEST.LABELS$trans_inh))
-stopifnot(all(rt$class %in% c(TDOM.FINE.CLASS, NA)), rt$class[8] == "Overdominant, trans differs")
+stopifnot(all(rt$class %in% c(TDOM.CLASS, NA)), rt$class[8] == "Overdominant, trans differs",
+          setequal(REG.CLASS, .TWO.TEST.LABELS$regulation[!startsWith(names(.TWO.TEST.LABELS$regulation), "g_")]))
 ## BH within a branch: three neither-branch genes with equivalence p 0.02, 0.03, 0.04 for X and 0.001 for Y are all equivalent after adjustment (q = 0.04);
 ## with 0.02, 0.03, 0.06 the third is not
 nb <- function(p3) classify_two_test(rep(0.5, 3), rep(0.5, 3), rep(0, 3), rep(0, 3), c(0.02, 0.03, p3), rep(0.001, 3), rep(1, 3), rep(1, 3), rep(0, 3),
@@ -191,7 +192,7 @@ stopifnot(identical(nb(0.04), rep("Conserved", 3)), identical(nb(0.06), c("Conse
 bc2 <- boot_contrasts_one("g1", E, FITS, M, draws, ET, gates = GATES, shift = SHM, margin = MG); bc2 <- rbind(bc2, transform(bc2, gene = "g2"))
 pr2 <- data.frame(gene = bc2$gene, bc2[grep("_p$", names(bc2))], check.names = FALSE); names(pr2) <- sub("_p$", "_q", names(pr2))
 tc <- two_test_class(bc2, pr2, "disp", "inheritance")
-stopifnot(nrow(tc) == 2, all(tc$group %in% c(DOM.CLASS, NA)), isTRUE(all.equal(tc$k, 2 * bc2$adisp_mid_est / bc2$disp_total_est)),
+stopifnot(nrow(tc) == 2, all(tc$group %in% c(DOM.GROUP, NA)), isTRUE(all.equal(tc$k, 2 * bc2$adisp_mid_est / bc2$disp_total_est)),
           inherits(try(two_test_class(bc2[!grepl("_pe$", names(bc2))], pr2, "disp", "inheritance"), silent = TRUE), "try-error"))
 
 ## percentile intervals: an undefined replicate counts as -Inf for the lower percentile and +Inf for the upper
