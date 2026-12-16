@@ -911,7 +911,7 @@ class_count_barplot <- function(cls, levels, cols, main, ylab = "# of genes") {
 
 ## class_descriptor_plot: one descriptor of one scheme and quantity (CLASS.TABLE rows, two_test_class()) within each class: what "share" plots the share
 ## (pct_cis, pct_sc or pct_sc_trans, 0 to 100, guides at 0, 50 and 100), what "ratio" the bounded ratio of the two diagonals, the smaller over the larger:
-## the ratio of the scheme (k_cis or k_dom = d/a, k_dom_trans) where it lies within +-1, and its inverse where it lies beyond (guides at -1, 0 and 1).
+## the ratio of the scheme (k_cis or k_dom = d/a, k_dom_trans) where it lies within +-1, and its inverse where it lies beyond (column rho, guides at -1, 0, 1).
 ## Within +-1 the ratio is k_cis where cis and trans add (Cis + trans; 1 all cis, -1 all trans) and d/a where the hybrid lies between the parents; beyond, its
 ## inverse is 1/k_cis = (cis + trans) / (cis - trans) where they oppose (the net change over the gross, 0 when fully compensated) and a/d where the hybrid
 ## lies beyond both parents. In both schemes the bounded ratio is (X - Y) / (X + Y) where X and Y share a sign and (X + Y) / (X - Y) where they oppose, one
@@ -924,9 +924,7 @@ class_descriptor_plot <- function(tab, scheme, quantity, what = c("share", "rati
   nm <- if (what == "share") c(regulation = "pct_cis", inheritance = "pct_sc", trans_inh = "pct_sc_trans")[[scheme]] else
     c(regulation = "k_cis", inheritance = "k_dom", trans_inh = "k_dom_trans")[[scheme]]
   t <- tab[tab$scheme == scheme & tab$quantity == quantity & tab$class %in% levels, ]
-  y <- t[[nm]]; x <- match(t$class, levels)
-  inv <- what == "ratio" & is.finite(y) & abs(y) > 1
-  if (what == "ratio") y[inv] <- 1 / y[inv]
+  y <- if (what == "ratio") t$rho else t[[nm]]; x <- match(t$class, levels)
   ok <- is.finite(y)
   ylim <- if (what == "share") c(0, 100) else c(-1, 1.06)
   yl <- c(pct_cis = "% cis", pct_sc = "% Sc (hybrid from Se, 0, to Sc, 100)", pct_sc_trans = "% Sc, trans environment",
@@ -1591,6 +1589,9 @@ two_test_class <- function(BURST.CONTRASTS, PR, quantity = .CLASS.QUANTITIES, sc
   pct <- 100 * abs(X) / (abs(X) + abs(Y)); ratio <- if (scheme == "regulation") (X - Y) / (X + Y) else (X + Y) / (X - Y)
   nm <- switch(scheme, regulation = c("pct_cis", "k_cis"), inheritance = c("pct_sc", "k_dom"), trans_inh = c("pct_sc_trans", "k_dom_trans"))
   d <- setNames(rep(list(na), 6), c("pct_cis", "k_cis", "pct_sc", "k_dom", "pct_sc_trans", "k_dom_trans")); d[[nm[1]]] <- pct; d[[nm[2]]] <- ratio
+  ## rho: the bounded ratio, the smaller diagonal over the larger, one function of (X, Y) in every scheme: (X - Y) / (X + Y) where X and Y share a sign and
+  ## (X + Y) / (X - Y) where they oppose, so k_cis or 1/k_cis in regulation and d/a or a/d in the inheritance schemes, always within +-1.
+  d$rho <- ifelse(X * Y >= 0, (X - Y) / (X + Y), (X + Y) / (X - Y))
   data.frame(gene = BURST.CONTRASTS$gene, quantity = quantity, scheme = scheme, r, d, stringsAsFactors = FALSE, check.names = FALSE)
 }
 

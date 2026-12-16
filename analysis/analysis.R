@@ -805,12 +805,12 @@ DRAWS.STAGE1 <- make_draws(NCELLS, N.BOOT.STAGE[1], SEED.BOOT, splits = DRAW.SPL
 ## a delta_phi change in phi alone produces, which exceeds the change the mean alone produces at its own margin as long as delta_mu < delta_phi, which holds when
 ## log2 mu is estimated more precisely than log2 phi and is checked below. The mean takes the margin that is the same multiple of its median SE as the dispersion margin is of the dispersion's, so the mean and the noise are
 ## tested alike: delta_mu = delta_phi median SE(log2 mu) / median SE(log2 phi), each SE that of the parental contrast (the pilot SEs of the two parents
-## combined), the median over the pilot genes (for the dispersion, those with no zero or failed replicate, PILOT.RESOLVED). The pilot fixes the margins before
+## combined), both medians over the same pilot genes, those with no zero or failed replicate (PILOT.RESOLVED). The pilot fixes the margins before
 ## any bootstrap job, and the jobs compute the equivalence p-values with them.
 CLASS.DELTA.PHI <- log2(1.15)
 CLASS.MARGIN <- local({
   res <- PILOT.SE$gene %in% PILOT.RESOLVED
-  se_mu  <- median(sqrt(PILOT.SE$MIX.SC_logmu_se^2 + PILOT.SE$MIX.SE_logmu_se^2), na.rm = TRUE)
+  se_mu  <- median(sqrt(PILOT.SE$MIX.SC_logmu_se^2 + PILOT.SE$MIX.SE_logmu_se^2)[res], na.rm = TRUE)
   se_phi <- median(sqrt(PILOT.SE$MIX.SC_logdisp_se^2 + PILOT.SE$MIX.SE_logdisp_se^2)[res], na.rm = TRUE)
   c(mean = CLASS.DELTA.PHI * se_mu / se_phi, disp = CLASS.DELTA.PHI, bsize = CLASS.DELTA.PHI, kbal = 2 * CLASS.DELTA.PHI)
 })
@@ -956,11 +956,12 @@ write.csv(GENE.SET.SIZES,         file.path(TABLE.DIR, "gene_set_sizes.csv"),   
 ## fs_<dataset>_* count the fitted, boundary and failed refits of the final stage.
 ## PR holds the sign-test p-values with their BH q-values (Methods: Multiple testing): one family per p column, every contrast (the parental and inheritance
 ## contrasts included) and every quantity, before and after the shared shift, each adjusted over the genes that have a p-value in it. The equivalence p-values
-## (_pe) and the split tests of the classes are adjusted within the branches of the classification instead (classify_two_test(), Section 3).
+## (_pe) and the split tests of the classes, cis - trans (_cmt_) among them, are adjusted within the branches of the classification instead (classify_two_test(),
+## Section 3), so cis - trans has no genome-wide family.
 BURST.CONTRASTS.INFER <- cbind(BOOT.CONTRASTS.INFER, log2_mu_H = unname(DOM.ADJ.X[BOOT.CONTRASTS.INFER$gene]), dom_calibrator = DOM.ADJ.CAL[match(BOOT.CONTRASTS.INFER$gene, BOOT.STAGE1$gene)],
                                dom_shift = unname(DOM.SHIFT[BOOT.CONTRASTS.INFER$gene]))
 PR.INFER <- local({
-  df <- BURST.CONTRASTS.INFER[, c("gene", grep("_p$", names(BURST.CONTRASTS.INFER), value = TRUE))]
+  df <- BURST.CONTRASTS.INFER[, c("gene", grep("_p$", grep("_cmt_", names(BURST.CONTRASTS.INFER), value = TRUE, invert = TRUE), value = TRUE))]
   for (nm in setdiff(names(df), "gene")) df[[sub("_p$", "_q", nm)]] <- p.adjust(df[[nm]], method = "BH")
   df
 })
@@ -1674,10 +1675,14 @@ set.seed(SEED.SECTION + 4)
 # noise, so its residual mostly reflects that noise rather than true
 # co-fluctuation, and correlating two such genes would be measuring
 # noise against noise. CO.GENES keeps every gene reliable enough for
-# that correlation to be meaningful: the top 250 by expression, plus any
-# other gene with rho > 0.3.
+# that correlation to be meaningful: the union of the top CO.TOP genes by
+# expression in each of the four groups (Pc, Pe, Hc, He), so neither species
+# sets the list, plus any other gene with rho > 0.3 in every group (RHO.ALL is
+# the minimum over the groups, since a pair is compared in every group).
+CO.TOP <- 300
 RHO.ALL <- gene_reliability(CONTRAST.FITS[c("MIX.SC", "MIX.SE", "HYB.SC", "HYB.SE")], GENES)
-CO.GENES <- union(GENES[order(CONTRAST.FITS$MIX.SC$MU, decreasing = TRUE)][1:250], names(RHO.ALL)[RHO.ALL > 0.3])
+CO.GENES <- union(unlist(lapply(CONTRAST.FITS[c("MIX.SC", "MIX.SE", "HYB.SC", "HYB.SE")], function(f) GENES[order(f[GENES, "MU"], decreasing = TRUE)][seq_len(CO.TOP)])),
+                  names(RHO.ALL)[RHO.ALL > 0.3])
 length(CO.GENES)
 
 # Pearson residuals (Methods: Co-expression), each from its offset NB fit: the parents with their library offsets and each hybrid allele with its own library

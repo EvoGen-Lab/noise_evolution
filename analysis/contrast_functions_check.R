@@ -205,6 +205,8 @@ pr2 <- data.frame(gene = bc2$gene, bc2[grep("_p$", names(bc2))], check.names = F
 tc <- two_test_class(bc2, pr2, "disp", "inheritance")
 stopifnot(nrow(tc) == 2, all(tc$group %in% c(DOM.GROUP, NA)), isTRUE(all.equal(tc$k_dom, 2 * bc2$adisp_mid_est / bc2$disp_total_est)),
           inherits(try(two_test_class(bc2[!grepl("_pe$", names(bc2))], pr2, "disp", "inheritance"), silent = TRUE), "try-error"))
+## rho is the bounded ratio: k where |k| <= 1 and 1/k beyond, the same in every scheme
+stopifnot(isTRUE(all.equal(tc$rho, ifelse(abs(tc$k_dom) <= 1, tc$k_dom, 1 / tc$k_dom))), all(abs(tc$rho[is.finite(tc$rho)]) <= 1))
 ## the unshifted inheritance classes read the contrasts before the shift (k from the unshifted Delta_dom); regulation is the same either way
 tcu <- two_test_class(bc2, pr2, "disp", "inheritance", shifted = FALSE)
 stopifnot(isTRUE(all.equal(tcu$k_dom, 2 * bc2$disp_mid_est / bc2$disp_total_est)),
@@ -228,7 +230,7 @@ stopifnot(identical(cw$group, c("No difference", "Cis", "Trans", "Opposing")[c(2
 ## class_descriptor_plot(): the bounded ratio, k within +-1 and 1/k beyond, so every plotted value lies in [-1, 1]
 pdf(NULL)
 dt <- data.frame(scheme = "regulation", quantity = "disp", class = c("Cis + trans: cis larger", "Opposing: compensatory", "Opposing: cis larger"),
-                 pct_cis = c(70, 52, 60), k_cis = c(0.4, 25, 4))
+                 pct_cis = c(70, 52, 60), k_cis = c(0.4, 25, 4), rho = c(0.4, 1 / 25, 1 / 4))
 COLOR.GREY <- c(mid = "grey50"); dn <- class_descriptor_plot(dt, "regulation", "disp", "ratio", REG.CLASS, rep("black", length(REG.CLASS)))
 dev.off()
 stopifnot(sum(dn) == 3)
