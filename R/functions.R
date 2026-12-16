@@ -879,25 +879,55 @@ fig_pdf <- function(path, width, height, useDingbats = FALSE) {
 }
 
 ## class_count_barplot: number of genes (or pairs, via ylab) in each class of cls, bars colored by class.
-## With levels written "<group>: <sub-label>" (the two-test classes), each bar is labelled by its sub-label and each run of bars of one group by the group
-## name beneath them, over a rule that spans the run (broken onto one word per line when it is wider than its bars); a bare group name (an unresolved
-## split, or a group of one class such as Overdominant) carries its own name on the bar, and a group of one bar takes no heading. Levels with no
-## "<group>: " at all (co-expression pairs) are labelled as they are.
-class_count_barplot <- function(cls, levels, cols, main, ylab = "# of genes") {
-  tab <- table(factor(cls, levels = levels))
-  if (!any(grepl(": ", levels, fixed = TRUE))) return(invisible(barplot(tab, col = cols, las = 2, ylab = ylab, border = NA, main = main)))
+## .class_axis: the x axis of a class plot with one position per level (at). With levels written "<group>: <sub-label>" (the two-test classes), each
+## position is labelled by its sub-label and each run of positions of one group by the group name beneath them, over a rule that spans the run (broken onto
+## one word per line when it is wider than the run); a bare group name (an unresolved split, or a group of one class such as Overdominant) labels its own
+## position, and a group of one position takes no heading. Shared by class_count_barplot() and class_descriptor_plot(), so both read the same.
+.class_axis <- function(at, levels) {
   sub_ok <- grepl(": ", levels, fixed = TRUE); grp <- sub(": .*$", "", levels); lab <- ifelse(sub_ok, sub("^[^:]*: ", "", levels), levels)
-  if (!any(sub_ok)) return(invisible(barplot(tab, col = cols, las = 2, ylab = ylab, border = NA, main = main)))
-  bp <- barplot(tab, col = cols, las = 2, ylab = ylab, border = NA, main = main, names.arg = lab)
+  axis(1, at = at, labels = lab, las = 2, tick = FALSE)
   line <- max(strwidth(lab, units = "inches", cex = par("cex.axis"))) / par("csi") + 1.3
   r <- rle(grp); end <- cumsum(r$lengths); start <- end - r$lengths + 1
   for (k in seq_along(r$values)) {
     if (start[k] == end[k]) next
-    axis(1, at = c(bp[start[k]] - 0.4, bp[end[k]] + 0.4), labels = FALSE, line = line, tck = 0)
-    g <- r$values[k]; if (strwidth(g, units = "user", cex = 0.75) > bp[end[k]] - bp[start[k]] + 0.8) g <- gsub(" ", "\n", g, fixed = TRUE)
-    mtext(g, side = 1, line = line + 0.3, at = mean(bp[start[k]:end[k]]), cex = 0.75, padj = 1)
+    axis(1, at = c(at[start[k]] - 0.4, at[end[k]] + 0.4), labels = FALSE, line = line, tck = 0)
+    g <- r$values[k]; if (strwidth(g, units = "user", cex = 0.75) > at[end[k]] - at[start[k]] + 0.8) g <- gsub(" ", "\n", g, fixed = TRUE)
+    mtext(g, side = 1, line = line + 0.3, at = mean(at[start[k]:end[k]]), cex = 0.75, padj = 1)
   }
+}
+
+## class_count_barplot: the number of genes in each class, in the order and colours of levels and cols; the two-test classes take the grouped axis of
+## .class_axis(), and levels with no "<group>: " at all (co-expression pairs) are labelled as they are.
+class_count_barplot <- function(cls, levels, cols, main, ylab = "# of genes") {
+  tab <- table(factor(cls, levels = levels))
+  if (!any(grepl(": ", levels, fixed = TRUE))) return(invisible(barplot(tab, col = cols, las = 2, ylab = ylab, border = NA, main = main)))
+  bp <- barplot(tab, col = cols, ylab = ylab, border = NA, main = main, axisnames = FALSE)
+  .class_axis(bp, levels)
   invisible(bp)
+}
+
+## class_descriptor_plot: one descriptor of one scheme and quantity (CLASS.TABLE rows, two_test_class()) within each class: what "share" plots the share
+## (pct_cis, pct_sc or pct_sc_trans, 0 to 100, guides at 0, 50 and 100), what "ratio" the ratio to the total (k_cis, k_dom or k_dom_trans, guides at -1, 0
+## and 1; for k_dom, d/a). Each gene is a point in its class's colour, jittered across the class, with the class median as a black bar. Ratios beyond
+## +-k_lim, which occur where the parts oppose and the total is small, are drawn at the edge as open triangles. Returns the genes plotted per class.
+class_descriptor_plot <- function(tab, scheme, quantity, what = c("share", "ratio"), levels, cols, k_lim = 3, main = NULL) {
+  what <- match.arg(what)
+  stopifnot(scheme %in% names(.TWO.TEST.LABELS), length(cols) == length(levels), is.numeric(k_lim), k_lim > 1)
+  nm <- if (what == "share") c(regulation = "pct_cis", inheritance = "pct_sc", trans_inh = "pct_sc_trans")[[scheme]] else
+    c(regulation = "k_cis", inheritance = "k_dom", trans_inh = "k_dom_trans")[[scheme]]
+  t <- tab[tab$scheme == scheme & tab$quantity == quantity & tab$class %in% levels, ]
+  y <- t[[nm]]; x <- match(t$class, levels); ok <- is.finite(y)
+  ylim <- if (what == "share") c(0, 100) else c(-k_lim, k_lim)
+  yl <- c(pct_cis = "% cis", pct_sc = "% Sc (hybrid from Se, 0, to Sc, 100)", pct_sc_trans = "% Sc, trans environment", k_cis = "k_cis",
+          k_dom = "k_dom = d / a", k_dom_trans = "k_dom,trans = d / a (trans)")[[nm]]
+  plot(NA, xlim = c(0.5, length(levels) + 0.5), ylim = ylim, xaxt = "n", xlab = "", ylab = yl, main = if (is.null(main)) paste(quantity, scheme) else main)
+  abline(h = if (what == "share") c(0, 50, 100) else c(-1, 0, 1), col = COLOR.GREY[["mid"]], lty = 3)
+  beyond <- ok & (y < ylim[1] | y > ylim[2]); yd <- pmin(pmax(y, ylim[1]), ylim[2])
+  points(x[ok] + runif(sum(ok), -0.3, 0.3), yd[ok], pch = ifelse(beyond[ok], 2, 16), cex = 0.35, col = adjustcolor(cols[x[ok]], 0.7))
+  med <- tapply(y[ok], factor(x[ok], levels = seq_along(levels)), median)
+  i <- which(is.finite(med)); segments(i - 0.38, pmin(pmax(med[i], ylim[1]), ylim[2]), i + 0.38, lwd = 2.2)
+  .class_axis(seq_along(levels), levels)
+  invisible(table(factor(t$class[ok], levels = levels)))
 }
 
 ## class_overlap_triptych: figure of three class-overlap heatmaps, mean class (rows) against dispersion,

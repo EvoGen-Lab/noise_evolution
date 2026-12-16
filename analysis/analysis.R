@@ -1315,6 +1315,17 @@ for (sc in names(.TWO.TEST.LABELS)) for (q in QUANTITIES) {
 }
 dev.off()
 
+## Figure S: the share and the ratio of every gene within its class, one page per scheme (regulation, inheritance, trans inheritance), one row per quantity.
+# The class fixes the quadrant of (X, Y), so within a class the share and the ratio carry the same information; together they show where genes sit inside
+# each class (how much cis within Cis + trans, how far toward a parent within partial dominance). For inheritance the ratio is the degree of dominance d/a.
+fig_pdf("extended/S_class_descriptors.pdf", 16, 24)
+par(mfrow = c(length(QUANTITIES), 2), mar = c(12, 4.5, 2.5, 1))
+for (sc in names(.TWO.TEST.LABELS)) for (q in QUANTITIES) for (w in c("share", "ratio")) {
+  lv <- switch(sc, regulation = COLOR.LIST.1, inheritance = COLOR.LIST.2, trans_inh = COLOR.LIST.2T)
+  class_descriptor_plot(CLASS.TABLE, sc, q, w, names(lv), unname(lv), main = paste0(QUANTITY.LABEL[[q]], ": ", sc, ", ", w))
+}
+dev.off()
+
 ## Figure 1: cis vs trans scatter above class counts, mean/dispersion/
 # burst size. Scatter row on top, class-count barplots below
 fig_pdf("main/01_cis_trans.pdf", 13, 12)
