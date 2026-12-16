@@ -45,13 +45,14 @@ for (d in c(INPUT.DIR, OUTPUT.DIR, CHECKPOINT.DIR, CONSOLE.DIR, TABLE.DIR,
 # Classes (Methods: Classification; classify_two_test() in R/functions.R), in the order of every figure and table. The group is what the two primary tests
 # establish; a resolved split adds a sub-label ("<group>: <sub-label>") and an unresolved split leaves the bare group name. The figures label bars by
 # sub-label under a group heading (class_count_barplot()). Each branch with both primaries different has four classes: the equivalent sub-label in the
-# middle, the two "larger" or "partial" sub-labels on either side of it, and the bare group. Inheritance runs from Sc to Se, then Overdominant and
-# Underdominant. A bare group takes a light tint of its group's colour. Trans inheritance uses the classes of inheritance (TDOM.CLASS).
+# middle, the two "larger", "partial" or "nearer" sub-labels on either side of it, and the bare group. Inheritance runs from Sc to Se, then Overdominant
+# and Underdominant. A bare group takes a light tint of its group's colour. Trans inheritance uses the classes of inheritance (TDOM.CLASS).
 REG.CLASS <- c("No difference: conserved", "No difference", "Cis: only", "Cis", "Trans", "Trans: only",
                "Cis + trans: cis larger", "Cis + trans: equal", "Cis + trans: trans larger", "Cis + trans",
                "Opposing: cis larger", "Opposing: compensatory", "Opposing: trans larger", "Opposing")
 DOM.CLASS <- c("No difference: conserved", "No difference", "Sc-like: dominant", "Sc-like", "Between parents: partial Sc", "Between parents: additive",
-               "Between parents: partial Se", "Between parents", "Se-like", "Se-like: dominant", "Overdominant", "Underdominant")
+               "Between parents: partial Se", "Between parents", "Se-like", "Se-like: dominant",
+               paste0(rep(c("Overdominant", "Underdominant"), each = 4), c(": nearer Sc", ": parents alike", ": nearer Se", "")))
 TDOM.CLASS <- DOM.CLASS
 # The groups of the classes (CLASS.TABLE$group). Co-expression pairs, which carry no equivalence tests, are classed into the regulatory groups without the
 # equivalence splits, and by the k-interval inheritance scheme (classify_dom()) with its own classes.
@@ -68,10 +69,10 @@ SPECIES.COLOR <- c(Sc = "#B5533C", Se = "#3E6B7A")
 COLOR.LIST.1 <- setNames(c("#D4D4CF", "#ECECE7", "#A3201E", "#D59A99", "#9AAFCB", "#1F4E8C", "#832F62", "#6A3D9A", "#484493", "#BBA7D1",
                            "#C46922", "#E0A526", "#897D53", "#F1D69D"), REG.CLASS)
 # Inheritance classes: each parent's colour for its dominance and a light tint for the bare Sc-like or Se-like group, a greyer shade of the parent for
-# partial dominance, grey for additive and a light grey for the bare Between parents group, plum for overdominance and pink for underdominance. Trans
-# inheritance uses the same colours in the same order.
+# partial dominance, grey for additive and a light grey for the bare Between parents group, plum shades for overdominance and pink shades for
+# underdominance, each with a light tint for its bare group. Trans inheritance uses the same colours in the same order.
 COLOR.LIST.2 <- setNames(c("#D4D4CF", "#ECECE7", SPECIES.COLOR[["Sc"]], "#DDB1A7", "#A06F61", "#8C8C86", "#657B80", "#B8B8B2", "#A8BCC3", SPECIES.COLOR[["Se"]],
-                           "#7A2E4E", "#D9A7BF"), DOM.CLASS)
+                           "#7A2E4E", "#9C4F70", "#552036", "#C3A0AF", "#D9A7BF", "#E3BDD0", "#BC829D", "#EDD7E2"), DOM.CLASS)
 COLOR.LIST.2T <- setNames(unname(COLOR.LIST.2), TDOM.CLASS)
 # Co-expression pairs: the group colours of the regulatory classes; partially dominant pairs take the colour of the dominant class toward the same parent.
 COLOR.LIST.COEXPR.REG <- setNames(unname(COLOR.LIST.1[c("No difference: conserved", "Cis: only", "Trans: only", "Cis + trans: equal", "Opposing: compensatory")]), COEXPR.REG.CLASS)

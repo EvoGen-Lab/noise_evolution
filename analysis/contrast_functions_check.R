@@ -173,14 +173,14 @@ stopifnot(identical(r$class, c("No difference: conserved", "No difference", "Cis
           all(r$group %in% c(REG.GROUP, NA)), all(r$class %in% c(REG.CLASS, NA)), all(.CIS_CLASSES %in% REG.CLASS), all(.TRANS_CLASSES %in% REG.CLASS))
 ri <- with(tt, classify_two_test(qx, qy, ex, ey, pex, pey, ps, pes, es, po, peo, eo, .TWO.TEST.LABELS$inheritance))
 stopifnot(identical(ri$class, c("No difference: conserved", "No difference", "Sc-like: dominant", "Sc-like", "Se-like: dominant", "Se-like",
-                                "Overdominant", "Overdominant", "Overdominant", "Underdominant", "Between parents: additive", "Between parents: partial Se",
-                                "Between parents", "Overdominant", NA)),
+                                "Overdominant: parents alike", "Overdominant: nearer Sc", "Overdominant: nearer Se", "Underdominant: nearer Sc",
+                                "Between parents: additive", "Between parents: partial Se", "Between parents", "Overdominant: parents alike", NA)),
           identical(ri$group, c("No difference", "No difference", "Sc-like", "Sc-like", "Se-like", "Se-like", rep("Overdominant", 3), "Underdominant",
                                 rep("Between parents", 3), "Overdominant", NA)),
           identical(ri$group[!is.na(ri$class)], sub(": .*$", "", ri$class[!is.na(ri$class)])), identical(.TWO.TEST.LABELS$inheritance, .TWO.TEST.LABELS$trans_inh),
           all(ri$group %in% c(DOM.GROUP, NA)), all(ri$class %in% c(DOM.CLASS, NA)))
 rt <- with(tt, classify_two_test(qx, qy, ex, ey, pex, pey, ps, pes, es, po, peo, eo, .TWO.TEST.LABELS$trans_inh))
-stopifnot(all(rt$class %in% c(TDOM.CLASS, NA)), rt$class[8] == "Overdominant", all(ri$class %in% c(DOM.CLASS, NA)),
+stopifnot(all(rt$class %in% c(TDOM.CLASS, NA)), rt$class[8] == "Overdominant: nearer Sc", all(ri$class %in% c(DOM.CLASS, NA)),
           setequal(REG.CLASS, .TWO.TEST.LABELS$regulation), all(DOM.GROUP %in% sub(": .*$", "", DOM.CLASS)), all(REG.GROUP %in% sub(": .*$", "", REG.CLASS)))
 ## BH within a branch: three neither-branch genes with equivalence p 0.02, 0.03, 0.04 for X and 0.001 for Y are all equivalent after adjustment (q = 0.04);
 ## with 0.02, 0.03, 0.06 the third is not
@@ -201,12 +201,12 @@ stopifnot(identical(stage_unsettled(st, "disp", 0.001), character(0)), identical
 st$disp_cis_pe[5] <- 2 / 1001
 stopifnot(identical(stage_unsettled(st, "disp", 0.001), "s5"), identical(stage_unsettled(st, "mean", 0.001), character(0)),
           identical(stage_unsettled(st, "disp", 0.001, B_only = 10000), character(0)))
-## over- and underdominance take no split, so a near-cutoff equivalence test of the total does not continue an overdominant gene: 30 genes settled as
-## overdominant at 100,000 replicates, one of them with its total equivalence test at the edge of its cutoff band
+## over- and underdominance are split by X - Y = the total, so a near-cutoff equivalence test of the total continues an overdominant gene: 30 genes
+## settled as overdominant at 100,000 replicates, one of them with its total equivalence test at the edge of its cutoff band
 so <- st; so$n_boot_disp <- 100000
 so$adisp_par_se_p[1:30] <- so$adisp_par_sc_p[1:30] <- 2 / 100001; so$adisp_par_se_est <- so$adisp_par_sc_est <- 1
 so$disp_total_pe[3] <- 0.002
-stopifnot(identical(stage_unsettled(so, "disp", 0.001), character(0)))
+stopifnot(identical(stage_unsettled(so, "disp", 0.001), "s3"))
 tr2 <- two_test_class(bc2, pr2, "disp", "regulation")
 stopifnot(isTRUE(all.equal(tr2$k_R, bc2$disp_cmt_est / bc2$disp_total_est)), all(tr2$pct_cis >= 0 & tr2$pct_cis <= 100, na.rm = TRUE))
 

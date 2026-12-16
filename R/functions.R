@@ -1451,13 +1451,15 @@ dom_col <- function(q, md) if (md %in% .SHIFT.QUANTITIES[[q]]) paste0("a", q, "_
 ## has an equivalence outcome, a "differs" outcome for each direction the primary tests leave open, and the open outcome: two outcomes when one primary
 ## differs (the other cannot differ), four when both differ (equivalent, toward X, toward Y, open). Each branch is split by the contrast that answers its
 ## question: in regulation X - Y for one sign (which of cis and trans is larger) and X + Y for opposite signs (compensatory, or the larger part); in
-## inheritance X + Y for opposite signs (additive, or partial toward a parent), while one sign is over- or underdominance by that sign ("%OU": Overdominant
-## when X > 0, the hybrid above both parents), with no split, since the size of X - Y only says whether the parents differ. Inheritance and trans
-## inheritance share their labels. Sc is the Pc parent and Se the Pe parent; in trans inheritance the classes describe the hybrid trans environment
+## inheritance X + Y for opposite signs (additive, or partial toward a parent) and X - Y = Sc - Se for one sign, where the hybrid lies beyond both parents
+## ("%OU": Overdominant when X > 0, above both, else Underdominant) and the split names the parent it lies nearer (nearer Sc when X - Y has the sign of X)
+## or finds the parents alike. Flipping the signs of X and Y swaps which species is higher in regulation and leaves the class, but moves the hybrid from
+## above both parents to below both in inheritance, which is why over- and underdominance are separate groups. Inheritance and trans inheritance share
+## their labels. Sc is the Pc parent and Se the Pe parent; in trans inheritance the classes describe the hybrid trans environment
 ## (Sc-like: it acts as that of Pc).
 .TWO.TEST.LABELS <- local({
   inh <- c(neither_eq = "No difference: conserved", neither_u = "No difference", x_eq = "Sc-like: dominant", x_u = "Sc-like",
-           y_eq = "Se-like: dominant", y_u = "Se-like", same_eq = "%OU", same_x = "%OU", same_y = "%OU", same_u = "%OU",
+           y_eq = "Se-like: dominant", y_u = "Se-like", same_eq = "%OU: parents alike", same_x = "%OU: nearer Sc", same_y = "%OU: nearer Se", same_u = "%OU",
            opposite_eq = "Between parents: additive", opposite_x = "Between parents: partial Sc", opposite_y = "Between parents: partial Se",
            opposite_u = "Between parents")
   list(regulation = c(neither_eq = "No difference: conserved", neither_u = "No difference", x_eq = "Cis: only", x_u = "Cis",
