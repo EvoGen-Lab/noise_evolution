@@ -18,7 +18,10 @@ set.seed(SEED.SECTION + 22)
 # title up to the first period after it, the volume and first page from "volume:page", and the DOI from the link.
 REF.LINES <- local({
   x <- readLines(here("docs", "methods.md"), encoding = "UTF-8")
-  x <- x[(grep("^## References", x) + 1):(grep("^## Notes for revision", x) - 1)]
+  ## the reference list runs from its heading to the next heading of the same level or the end of the file
+  start <- grep("^## References", x); stopifnot(length(start) == 1)
+  end <- c(grep("^## ", x)[grep("^## ", x) > start], length(x) + 1)[1] - 1
+  x <- x[(start + 1):end]
   x[grepl("https://doi.org/", x)]
 })
 REFS <- data.frame(authors = sub(" \\((19|20)[0-9]{2}\\).*", "", REF.LINES), year = sub("^.*?\\(((19|20)[0-9]{2})\\).*$", "\\1", REF.LINES),
