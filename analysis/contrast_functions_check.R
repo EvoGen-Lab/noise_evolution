@@ -262,9 +262,13 @@ stopifnot(bs[["lo"]] == -Inf, bs[["hi"]] == Inf, bs[["se"]] == Inf, bs2[["lo"]] 
 
 ## ---- the shared shift ----
 ## the line: a planted rise 2 - 0.25 x on calibrators, with 10% of them carrying real dominance far above it, is recovered by the robust line (the dominant
-## genes get little weight) and held flat beyond the calibrators' range
+## genes get little weight), held flat beyond the calibrators' range with extend = FALSE and continued along the line with extend = TRUE (the pipeline's choice,
+## since calibrators shown equivalent lean toward high expression)
 set.seed(3); ng <- 600; xs <- runif(ng, -1, 8); calg <- runif(ng) < 0.5 & xs < 7
-dmid <- 2 - 0.25 * xs + rnorm(ng, 0, 0.3) + ifelse(runif(ng) < 0.1, 2, 0); cf <- dom_shift_curve(dmid, xs, calg)
+dmid <- 2 - 0.25 * xs + rnorm(ng, 0, 0.3) + ifelse(runif(ng) < 0.1, 2, 0); cf <- dom_shift_curve(dmid, xs, calg, extend = FALSE)
+cfe <- dom_shift_curve(dmid, xs, calg); cfec <- attr(cfe, "coef")
+stopifnot(isTRUE(all.equal(as.vector(cfe), cfec[["intercept"]] + cfec[["slope"]] * xs)), isTRUE(all.equal(cfec, attr(cf, "coef"))),
+          isTRUE(all.equal(as.vector(cfe)[calg], as.vector(cf)[calg])))
 cfc <- attr(cf, "coef")
 stopifnot(abs(cfc[["intercept"]] - 2) < 0.1, abs(cfc[["slope"]] + 0.25) < 0.03, cfc[["calibrators"]] == sum(calg),
           max(abs((cf - (2 - 0.25 * pmin(xs, max(xs[calg]))))[calg])) < 0.15,

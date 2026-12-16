@@ -4417,7 +4417,8 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
 ## ============================================================
 ## Both hybrid alleles are noisier than the parents by an amount that falls with expression (checks MID1 to MID6). The shift Xi(log2 mu_H) is one straight
 ## line: a robust (bisquare) regression of Delta_dom(log2 phi) (the mid contrast) on log2 mu_H (the geometric per-genome hybrid mean of the allele fits on all
-## hybrid cells) over calibrator genes, whose trans and total log2 dispersion contrasts are not significant at the first bootstrap stage and whose observed Delta_dom is finite, so their
+## hybrid cells) over calibrator genes, whose trans and total log2 dispersion contrasts are shown equivalent to zero at the first bootstrap stage (BH across genes)
+## and whose observed Delta_dom is finite, so their
 ## Delta_dom should sit near zero but for the shared shift. The calibrator set and the curve are fixed from the observed data (analysis.R Section 2.3), each
 ## gene's Xi is stored, and every later stage (boot_contrasts_one(shift = )) divides every hybrid-allele dispersion by 2^Xi when it forms the shifted contrasts,
 ## in the observed data and in every replicate, which removes Xi from every contrast of the hybrid with the parents on the log2 scale (-Xi for theta, Xi for
@@ -4427,16 +4428,18 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
 ## dom_shift_curve: the shared rise at every gene's log2 mu_H (x), from a straight line of d on x fitted to the calibrator genes (cal) with finite d and x by
 ## bisquare M-estimation (MASS::rlm), which gives genes far from the shared rise, such as genes with real dominance among the calibrators, little weight. A line
 ## carries the shift with two numbers: on the calibrators of the Section 1 checkpoint, a penalized spline chose two degrees of freedom and cross-validation
-## favoured no more flexible curve (check MID6). Genes outside the calibrators' range of x take the value at the nearest end. Returns one value per gene (NA where
-## x is NA), with the intercept and slope as attribute "coef". Applied once, to the observed mid contrasts (analysis.R Section 2.3).
-dom_shift_curve <- function(d, x, cal) {
-  stopifnot(length(d) == length(x), length(cal) == length(x), is.logical(cal))
+## favoured no more flexible curve (check MID6). With extend = TRUE the line is evaluated at every gene's x, beyond the calibrators' range too: calibrators
+## shown equivalent lean toward high expression, and the shift rises as expression falls, so holding the end value would under-correct the genes below them.
+## With extend = FALSE genes outside the range take the value at the nearest end. Returns one value per gene (NA where x is NA), with the intercept, slope,
+## range and calibrator count as attribute "coef". Applied once, to the observed mid contrasts (analysis.R Section 2.3).
+dom_shift_curve <- function(d, x, cal, extend = TRUE) {
+  stopifnot(length(d) == length(x), length(cal) == length(x), is.logical(cal), is.logical(extend), length(extend) == 1, !is.na(extend))
   ok <- cal & is.finite(d) & is.finite(x)
   stopifnot("too few calibrator genes with finite values for the line" = sum(ok) >= 20)
   xo <- x[ok]
   fit <- MASS::rlm(d[ok] ~ xo, psi = MASS::psi.bisquare, maxit = 100)
   b <- coef(fit)
-  out <- unname(b[[1]] + b[[2]] * pmin(pmax(x, min(xo)), max(xo)))
+  out <- unname(b[[1]] + b[[2]] * (if (extend) x else pmin(pmax(x, min(xo)), max(xo))))
   attr(out, "coef") <- c(intercept = unname(b[[1]]), slope = unname(b[[2]]), x_min = min(xo), x_max = max(xo), calibrators = sum(ok))
   out
 }
