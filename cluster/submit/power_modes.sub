@@ -3,8 +3,9 @@
 #
 # Cis and trans power grid on paired-allele hybrid data: the rows of GRID (mean reads x size x rho x chi x design x
 # depth ratio) dealt round-robin across the array tasks. Each row simulates every SIZE.RATIO value, the cis
-# contrast and the trans contrast, each tested on the mean and the dispersion by the bootstrap sign test. Each task
-# requests 1 node and 24 cores.
+# contrast and the trans contrast, each tested on the mean and the dispersion by the bootstrap sign test and the
+# equivalence test. The rows at the pipeline's partition fraction CLASS.CHI also build the class worlds of Section
+# 10.15 (cis only, trans only, equal). Each task requests 1 node and 24 cores.
 #
 # Sizing. The reduced grid defined in power_analysis.R Section 10.9 has about 112 rows (2 mean reads x 2 sizes x 4 rho x
 # about 7 chi) at the real design (the parent and hybrid cell counts of the Section 2 checkpoint), NJ = 200 datasets and
@@ -12,9 +13,13 @@
 # Each replicate refits 4 groups once per dataset and 2 groups per SIZE.RATIO value (22 fits at 9 ratios, the margin
 # ratio 1.15 among them), so a row takes 8.8e6 Cox-Reid fits. One fit takes about 0.7 ms at 850 cells and 1.5 ms at
 # 2,000 on a development machine; at a design of about 600 cells per parent and 2,800 hybrid cells the average fit is
-# about 850 cells, so a row needs about 1.7 core-hours and the grid about 190 core-hours: 2 hours per task of 24 cores,
-# 4 to 6 hours allowing a factor of 2 to 3 on the cluster nodes. Larger parent or hybrid counts raise the cost about in
-# proportion. The time limit has not been confirmed on the cluster, so the 1-day limit stays as an upper bound. A full
+# about 850 cells, so a row needs about 1.7 core-hours and the grid about 190 core-hours. The 16 class rows (the rows at
+# CLASS.CHI: 2 mean reads x 2 sizes x 4 rho) add 2 groups per ratio above 1 (the trans cells' Se allele at the ratio, about
+# 1,500 cells, and a Se parent at the squared ratio), 6.4e6 fits per row, about 1.5 core-hours each, so the grid needs
+# about 215 core-hours: about 2.2 hours per task of 24 cores, 5 to 7 hours allowing a factor of 2 to 3 on the cluster
+# nodes; the class rows take about twice as long as the others, and round-robin dealing spreads them over the tasks. The
+# equivalence tests and the class tests read the same replicates and cost no fits. Larger parent or hybrid counts raise
+# the cost about in proportion. The time limit has not been confirmed on the cluster, so the 1-day limit stays as an upper bound. A full
 # grid scales with the number of rows, NJ and NI.
 #
 # Restarts. A task writes its output file only when it finishes. Resubmitting the array

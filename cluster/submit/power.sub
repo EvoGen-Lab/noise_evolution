@@ -1,18 +1,27 @@
 #!/bin/sh -l
 # FILENAME:  power.sub
 #
-# Power-analysis grid: 400 (MEAN.READS, N.CELLS, SIZE) rows dealt round-robin across the array
-# tasks. Each task requests the per-job limits: 1 node, 24 cores, 10 days.
+# Power-analysis grid: 400 (MEAN.READS, N.CELLS, SIZE) rows dealt round-robin across the array tasks. Each row
+# simulates the dispersion sweep (12 SIZE.RATIO values, the margin ratio 1.15 among them) and the mean sweep (MEAN.RATIO,
+# the mean margin among them) and stages each axis as Section 2.3 does. Each task requests the per-job limits: 1 node,
+# 24 cores, 10 days.
 #
-# Sizing. Each simulated dataset refits NI bootstrap replicates of the reference group once and of
-# the second group once per SIZE.RATIO value (12 values, the margin ratio 1.15 among them), 13 x NI
-# Cox-Reid fits per dataset. At NJ = 1000 datasets per row and NI = N.BOOT = 1000 that is 5.2e9 fits
-# over the grid. One fit takes about 1 ms at the grid's average of 1,300 cells on a development machine
-# (0.3 ms at 400 cells, 2 ms at 2,400), so the grid needs about 1,450 core-hours; allow a factor of 2
-# to 3 on the cluster nodes. With 16 tasks of 24 cores the average task needs about 3.8 hours, and round-robin dealing spreads the costly
-# 2,400-cell rows over the tasks. The time limit has not been confirmed on the cluster, so the
-# 10-day limit stays as an upper bound. power_grid.R reads the task count from
-# SLURM_ARRAY_TASK_COUNT, so changing --array needs no other edit.
+# Sizing. Stage 1: every dataset refits N.BOOT.STAGE[["stage1"]] = 1,000 replicates of the reference group once and of
+# the second group once per SIZE.RATIO value, 13 x 1,000 Cox-Reid fits per dataset; the mean sweep needs no fit (the
+# mean is a ratio of sums). At NJ = 500 datasets per row that is 2.6e9 fits over the grid, about 1,000 core-hours at
+# the measured 0.3 ms (400 cells) to 2 ms (2,400 cells) per fit on a development machine, slower at low mean reads.
+# Later stages: a dataset continues to 10,000 and then 100,000 fresh replicates while its Monte Carlo bound meets its
+# family's BH cutoff band. A normal approximation of the bootstrap over the whole grid (scratch sizing, NJ = 1,000,
+# PI1 = 0.2) found that at stage 1 almost every alternative of a ratio with high power is unsettled (with n0 = 0 of 1,000
+# the upper bound on p is 0.015, above a cutoff near 0.01), so a median of 6,900 of the 11,000 alternative datasets of a
+# row continue to 10,000 replicates and about 380 to 100,000. The staged grid then costs about 11 times stage 1: about
+# 11,000 core-hours at NJ = 500 (stage 1 about 1,000, stage 3 about 4,800, stage 4 about 5,600), against about 1,450 for
+# the earlier unstaged grid at NJ = 1,000. With 32 tasks of 24 cores (768 cores) that is about 15 hours of wall time at
+# development-machine speed, 1.5 to 2 days allowing a factor of 2 to 3 on the cluster nodes; the 2,400-cell rows
+# carry about half the cost, and round-robin dealing spreads them over the tasks. Memory: a row holds its simulated
+# counts (500 datasets x 21 ratios x up to 2,400 cells, about 100 MB) in each worker, so a 24-core task needs about 3 GB.
+# The time limit has not been confirmed on the cluster, so the 10-day limit stays as an upper bound. power_grid.R reads
+# the task count from SLURM_ARRAY_TASK_COUNT, so changing --array needs no other edit.
 #
 # Restarts. A task writes its output file only when it finishes. Resubmitting the array
 # recomputes only the tasks whose power_output_<k>of<K>.rda is missing; a task stopped at the
@@ -26,7 +35,7 @@
 #SBATCH --qos=normal
 #SBATCH --time=10-00:00:00
 #SBATCH --job-name power
-#SBATCH --array=1-16
+#SBATCH --array=1-32
 #SBATCH --output=power_%A_%a.out
 
 module load r/4.5.2

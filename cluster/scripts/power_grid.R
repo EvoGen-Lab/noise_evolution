@@ -1,22 +1,30 @@
 ###############################################################
 ### power_grid.R
 ### Reads the power-analysis grid inputs, runs one simulated
-### power estimate per (MEAN.READS, N.CELLS, SIZE) row on a FORK
-### cluster (each row covers every SIZE.RATIO value internally,
-### sharing draws across that sweep), saves the output. Uses the
-### same chunked FORK pattern as gene_boot.R (par_chunks()).
+### power estimate per (MEAN.READS, N.CELLS, SIZE) row (each row
+### covers every SIZE.RATIO value, on the dispersion axis, and every
+### MEAN.RATIO value, on the mean axis, sharing draws across each
+### sweep, with the staged bootstrap of Section 2.3), saves the
+### output. A row's bootstrap is the costly part, and the later stages
+### make rows unequal (the costliest about 50 times the cheapest), so
+### the rows of a task run one after another and each row spreads its
+### replicates over the task's cores (forked processes,
+### par_boot_sign_p(), grouped by reference dataset); the results do
+### not depend on the number of cores.
 ###
 ### Inputs  : power_inputs.rda
 ### Output  : power_output_<k>of<K>.rda for array task k of K, holding
-###           ROWS.PART (the GRID rows this task computed), POWER.PART
-###           (those rows x length(SIZE.RATIO) columns) and KEY.PART (the
-###           POWER.KEY it read, which power_analysis.R Section 10.2 checks
-###           against the current inputs). Rows are dealt out round-robin,
-###           so every task gets a similar mix of cheap and costly rows, and
-###           Section 10.2 reassembles GRID order.
+###           ROWS.PART (the GRID rows this task computed), RESULTS.PART
+###           (one power_grid_row() result per row: staged and first-stage
+###           power of both axes, the mean axis's false-positive rate under
+###           a dispersion difference, and the datasets that reached each
+###           stage) and KEY.PART (the POWER.KEY it read, which
+###           power_analysis.R Section 10.2 checks against the current
+###           inputs). Rows are dealt out round-robin, so every task gets a
+###           similar mix of cheap and costly rows, and Section 10.2
+###           reassembles GRID order.
 ###
-### Progress is printed by the master after each chunk of rows,
-### so it lands in the job log even though the workers are forked.
+### Progress is printed after each row, so it lands in the job log.
 ###############################################################
 
 library('parallel')
@@ -26,7 +34,7 @@ source("functions_power.R")
 write_pkg_versions("power_grid")   # R and package versions of this job, compared with renv.lock by check_pkg_versions()
 
 load("power_inputs.rda")
-## GRID, MEAN.READS, N.CELLS, SIZE, SIZE.RATIO, EXPOSURE.CV, CELL.RATIO, ALPHA, NJ, NI, PI1, N.MIX, SEED.BASE, POWER.KEY
+## GRID, MEAN.READS, N.CELLS, SIZE, SIZE.RATIO, MEAN.RATIO, EXPOSURE.CV, CELL.RATIO, ALPHA, NJ, N.BOOT.STAGE, STAGE.EPS, PI1, N.MIX, SEED.BASE, POWER.KEY
 
 NUM.CORES <- as.integer(Sys.getenv("SLURM_CPUS_PER_TASK", unset = detectCores()))
 
@@ -39,25 +47,28 @@ OUT.FILE <- sprintf("power_output_%dof%d.rda", ARRAY.ID, N.ARRAY)
 ## computes the tasks that are still missing.
 if (file.exists(OUT.FILE)) { cat(sprintf("%s already exists, nothing to do\n", OUT.FILE)); quit(save = "no") }
 
-CL <- makeCluster(NUM.CORES, type = "FORK")
-
 ## The rows of this task, dealt out round-robin over the array
 MY.ROWS <- which((seq_len(nrow(GRID)) - 1L) %% N.ARRAY == ARRAY.ID - 1L)
 
-cat(sprintf("power grid start: array task %d of %d, %d rows (each covering %d SIZE.RATIO values), NJ=%d, NI=%d, PI1=%.2f, %d cores\n",
-            ARRAY.ID, N.ARRAY, length(MY.ROWS), length(SIZE.RATIO), NJ, NI, PI1, NUM.CORES))
+cat(sprintf("power grid start: array task %d of %d, %d rows (each covering %d SIZE.RATIO and %d MEAN.RATIO values), NJ=%d, stages of %s replicates, PI1=%.2f, %d cores\n",
+            ARRAY.ID, N.ARRAY, length(MY.ROWS), length(SIZE.RATIO), length(MEAN.RATIO), NJ, paste(N.BOOT.STAGE, collapse = "/"), PI1, NUM.CORES))
 flush.console()
 T0 <- Sys.time()
-## power_grid_row() (R/functions_power.R): power of one GRID row over the SIZE.RATIO sweep, applied over the rows in chunks with a progress line after each
-## (par_chunks())
-POWER.PART <- do.call(rbind, par_chunks(CL, MY.ROWS, power_grid_row, ALPHA = ALPHA, CELL.RATIO = CELL.RATIO, EXPOSURE.CV = EXPOSURE.CV, GRID = GRID,
-                                        MEAN.READS = MEAN.READS, N.CELLS = N.CELLS, N.MIX = N.MIX, NI = NI, NJ = NJ, PI1 = PI1, SEED.BASE = SEED.BASE,
-                                        SIZE = SIZE, SIZE.RATIO = SIZE.RATIO, unit = "rows"))
+## power_grid_row() (R/functions_power.R): staged power of one GRID row over the SIZE.RATIO and MEAN.RATIO sweeps, its replicates spread over the task's
+## cores, one row after another with a progress line after each (the datasets of the row that reached the later stages, by axis)
+RESULTS.PART <- vector("list", length(MY.ROWS))
+for (k in seq_along(MY.ROWS)) {
+  RESULTS.PART[[k]] <- power_grid_row(MY.ROWS[k], ALPHA = ALPHA, CELL.RATIO = CELL.RATIO, EXPOSURE.CV = EXPOSURE.CV, GRID = GRID, MEAN.RATIO = MEAN.RATIO,
+                                      MEAN.READS = MEAN.READS, N.BOOT.STAGE = N.BOOT.STAGE, N.CELLS = N.CELLS, N.MIX = N.MIX, NJ = NJ, PI1 = PI1,
+                                      SEED.BASE = SEED.BASE, SIZE = SIZE, SIZE.RATIO = SIZE.RATIO, STAGE.EPS = STAGE.EPS, CORES = NUM.CORES)
+  ST <- RESULTS.PART[[k]]$reached
+  ST <- tapply(ST$datasets[ST$stage > 1], paste0(ST$axis, " B=", ST$B)[ST$stage > 1], sum)
+  cat(sprintf("row %d (%d of %d) done at %.1f min; datasets at the later stages: %s\n", MY.ROWS[k], k, length(MY.ROWS),
+              as.numeric(difftime(Sys.time(), T0, units = "mins")), paste(names(ST), ST, sep = ": ", collapse = ", ")))
+  flush.console()
+}
 ROWS.PART  <- MY.ROWS
 KEY.PART   <- POWER.KEY
-save(POWER.PART, ROWS.PART, KEY.PART, file = OUT.FILE)
+save(RESULTS.PART, ROWS.PART, KEY.PART, file = OUT.FILE)
 
-cat(sprintf("power grid done: %d rows x %d SIZE.RATIO values in %.1f min\n",
-            nrow(POWER.PART), ncol(POWER.PART), as.numeric(difftime(Sys.time(), T0, units = "mins"))))
-
-stopCluster(CL)
+cat(sprintf("power grid done: %d rows in %.1f min\n", length(RESULTS.PART), as.numeric(difftime(Sys.time(), T0, units = "mins"))))

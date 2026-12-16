@@ -4,7 +4,11 @@
 ### estimate per grid row (mean reads x size x rho x chi x design x depth
 ### ratio) on a FORK cluster, saves the output. Each row covers every
 ### SIZE.RATIO value, the cis and trans contrasts on paired-allele hybrid
-### data with the pipeline's bootstrap sign test (power_modes_row()).
+### data with the pipeline's bootstrap sign test and the equivalence test
+### (power_modes_row()); the rows at the pipeline's partition fraction
+### CLASS.CHI also store the regulation tests of four coherent worlds
+### (null, cis only, trans only, equal), from which Section 10.15 forms
+### the two-test classes.
 ### Uses the same chunked FORK pattern as power_grid.R (par_chunks()).
 ###
 ### The hybrid alleles come from the shared-gamma pair (pair_gamma()), exactly
@@ -12,7 +16,8 @@
 ###
 ### Inputs  : power_modes_inputs.rda (MODES.INPUTS, a list holding GRID,
 ###           MEAN.READS, SIZE, RHO, CHI, DESIGN, DEPTH.RATIO, SIZE.RATIO,
-###           EXPOSURE.CV, ALPHA, NJ, NI, PI1, N.MIX, SEED.BASE)
+###           EXPOSURE.CV, ALPHA, NJ, NI, PI1, N.MIX, SEED.BASE, MARGIN,
+###           CLASS.CHI)
 ### Output  : power_modes_output_<k>of<K>.rda for array task k of K, holding
 ###           ROWS.PART (the GRID rows this task computed), RESULTS.PART
 ###           (one power_modes_row() result per row) and KEY.PART (the
@@ -32,7 +37,7 @@ write_pkg_versions("power_modes_grid")   # R and package versions of this job, c
 
 load("power_modes_inputs.rda")
 list2env(MODES.INPUTS, environment())
-## GRID, MEAN.READS, SIZE, RHO, CHI, DESIGN, DEPTH.RATIO, SIZE.RATIO, EXPOSURE.CV, ALPHA, NJ, NI, PI1, N.MIX, SEED.BASE
+## GRID, MEAN.READS, SIZE, RHO, CHI, DESIGN, DEPTH.RATIO, SIZE.RATIO, EXPOSURE.CV, ALPHA, NJ, NI, PI1, N.MIX, SEED.BASE, MARGIN, CLASS.CHI
 
 NUM.CORES <- as.integer(Sys.getenv("SLURM_CPUS_PER_TASK", unset = detectCores()))
 
@@ -56,9 +61,10 @@ flush.console()
 T0 <- Sys.time()
 ## power_modes_row() (R/functions_power.R): power of the cis and trans contrasts for one GRID row over the SIZE.RATIO sweep, applied over the rows in chunks
 ## with a progress line after each (par_chunks())
-RESULTS.PART <- par_chunks(CL, MY.ROWS, power_modes_row, ALPHA = ALPHA, CHI = CHI, DEPTH.RATIO = DEPTH.RATIO, DESIGN = DESIGN,
-                           EXPOSURE.CV = EXPOSURE.CV, GRID = GRID, MEAN.READS = MEAN.READS, N.MIX = N.MIX, NI = NI, NJ = NJ, PI1 = PI1,
+RESULTS.PART <- par_chunks(CL, MY.ROWS, power_modes_row, ALPHA = ALPHA, CHI = CHI, CLASS.CHI = CLASS.CHI, DEPTH.RATIO = DEPTH.RATIO, DESIGN = DESIGN,
+                           EXPOSURE.CV = EXPOSURE.CV, GRID = GRID, MARGIN = MARGIN, MEAN.READS = MEAN.READS, N.MIX = N.MIX, NI = NI, NJ = NJ, PI1 = PI1,
                            RHO = RHO, SEED.BASE = SEED.BASE, SIZE = SIZE, SIZE.RATIO = SIZE.RATIO, unit = "rows")
+
 ROWS.PART    <- MY.ROWS
 KEY.PART     <- MODES.INPUTS
 save(RESULTS.PART, ROWS.PART, KEY.PART, file = OUT.FILE)
