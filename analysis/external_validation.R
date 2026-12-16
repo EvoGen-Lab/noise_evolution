@@ -18,9 +18,9 @@ library(here)
 source(here("R", "setup.R"))
 source(here("R", "functions_external.R"))
 
+# org.Sc.sgd.db maps common gene names to systematic ORFs (map_to_orf()); readxl and data.table read the sources
 suppressWarnings(suppressPackageStartupMessages({
-  library(MASS)
-  library(parallel)
+  library(org.Sc.sgd.db)
   library(readxl)
   library(data.table)
 }))
@@ -89,7 +89,7 @@ KEREN <- data.frame(
 KEREN <- KEREN[!is.na(KEREN$ORF) & !is.na(KEREN$Mean) & !is.na(KEREN$CV2), ]
 
 # Stewart-Ornstein et al. 2012 (YFP fusions, total noise)
-# Table S1. 
+# Table S1.
 STEWART.RAW <- read_excel(file.path(EXTERNAL.DIR, "Stewart-Ornstein.2012.xls"), sheet = "TableS1")
 
 STEWART <- data.frame(
@@ -128,15 +128,15 @@ NADAL.MIN.CELL.COUNT   <- 500;   NADAL.MIN.CELLS.EXPR   <- 5
 JACKSON.MIN.CELL.COUNT <- 200;   JACKSON.MIN.CELLS.EXPR <- 20
 JARIANI.MIN.CELL.COUNT <- 500;   JARIANI.MIN.CELLS.EXPR <- 10
 
-# One PSOCK cluster for NB fits
-N.CORES  <- 4
+# One PSOCK cluster for NB fits, shared by every source
+N.CORES  <- max(1, parallel::detectCores() - 1)
 NOISE.CL <- parallel::makeCluster(N.CORES)
 # The cluster is stopped whether or not a source fails to load or fit
 tryCatch({
   # Gasch et al. 2017 (Fluidigm C1, unstressed BY4741, ~80 cells)
   # The Unstressed columns are selected from the header. Values
   # are spike-in normalized rather than raw counts, so they are rounded to
-  # integers before fitting, and the ERCC spike-in rows are dropped. 
+  # integers before fitting, and the ERCC spike-in rows are dropped.
   GASCH.FILE   <- file.path(EXTERNAL.DIR, "Gasch.2017.GSE102475_GASCH_NaCl-scRNAseq_NormData.txt")
   GASCH.HEADER <- get_data_header(GASCH.FILE)
   GASCH.KEEP   <- grepl("_Unstressed_", GASCH.HEADER)
@@ -148,7 +148,7 @@ tryCatch({
 
   # Nadal-Ribelles et al. 2019 (yscRNA-seq, unstressed BY4741, ~127 cells)
   # Rows are TSS-level, so several rows can share one ORF and
-  # collapse_to_orf() sums them. 
+  # fit_scrna_source() sums them.
   NADAL.FILE   <- file.path(EXTERNAL.DIR, "Nadal-Ribelles.2019.41564_2018_346_MOESM3_ESM.txt")
   NADAL.HEADER <- read_header_line(NADAL.FILE, skip = 1)
   NADAL.RAW    <- fread(file = NADAL.FILE, sep = "\t", select = setdiff(NADAL.HEADER, "comGeneName"), skip = 1, header = TRUE)
@@ -208,12 +208,9 @@ NEW.CORR <- do.call(rbind, lapply(names(NEW.MERGE), noise_corr_rows, tables = NE
 NEW.CORR <- NEW.CORR[, c("source", "statistic", "n", "rho", "p")]
 print(NEW.CORR, row.names = FALSE)
 
-# Pairwise agreement among all seven published sources
-EXT.RAW <- list(Newman = NEWMAN[, c("ORF", "Mean", "CV2", "DISP", "BSIZE")],
-                Keren  = KEREN[,  c("ORF", "Mean", "CV2", "DISP", "BSIZE")],
-                StewartOrnstein = STEWART[, c("ORF", "Mean", "CV2", "DISP", "BSIZE")])
-NEW.RAW <- lapply(NEW.SOURCES, raw_source_table)
-ALL.RAW <- c(EXT.RAW, NEW.RAW)
+# Pairwise agreement among all seven published sources, each reduced to the columns all sources share
+ALL.RAW <- lapply(c(list(Newman = NEWMAN, Keren = KEREN, StewartOrnstein = STEWART), NEW.SOURCES),
+                  `[`, c("ORF", "Mean", "CV2", "DISP", "BSIZE"))
 
 ALL.PAIRS <- combn(names(ALL.RAW), 2, simplify = FALSE)
 
@@ -226,12 +223,12 @@ print(ALL.CORR.PAIRWISE, row.names = FALSE)
 # similar abundance in the same dataset, so the comparison below is of
 # gene-specific noise with each dataset's own abundance trend removed.
 NB.SC$CV2_ADJ <- mean_adjusted_noise(NB.SC$MU, NB.SC$CV2)
-ALL.RAW <- lapply(ALL.RAW, add_cv2_adj)
+ALL.RAW <- lapply(ALL.RAW, function(d) transform(d, CV2_ADJ = mean_adjusted_noise(Mean, CV2)))
 
 # How much of each source's raw CV^2 variation follows from abundance
-# alone.
+# alone (a rank correlation, so on the values' own scale).
 MEAN.CV2.LINK <- sapply(c(list(MIX.SC = transform(NB.SC, Mean = MU)), ALL.RAW),
-  function(d) cor(log(d$Mean), log(d$CV2), method = "spearman", use = "complete.obs"))
+  function(d) cor(d$Mean, d$CV2, method = "spearman", use = "complete.obs"))
 print(round(MEAN.CV2.LINK, 2))
 
 # Agreement with MIX.SC in gene-specific noise, independent of agreement
@@ -282,3 +279,5 @@ save(NB.SC, EXT.MERGE, EXT.CORR, NEWMAN.DM.CORR, NEW.SOURCES, NEW.MERGE, NEW.COR
      file = ckpt_path(9))
 
 cat(sprintf("figures written to figures/extra  (%s)\n", date()))
+
+console_stop()

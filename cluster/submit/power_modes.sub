@@ -1,16 +1,18 @@
 #!/bin/sh -l
 # FILENAME:  power_modes.sub
 #
-# Cis and trans power grid on paired-allele hybrid data: the rows of GRID (mean reads x size x phi x f x design x
+# Cis and trans power grid on paired-allele hybrid data: the rows of GRID (mean reads x size x rho x f x design x
 # depth ratio) dealt round-robin across the array tasks. Each row simulates every SIZE.RATIO value, the cis
 # contrast and the trans contrast, each tested on the mean and the dispersion by the bootstrap sign test. Each task
 # requests 1 node and 24 cores.
 #
-# Sizing. The reduced grid defined in power_analysis.R Section 10.9 has 112 rows, NJ = 200 datasets and NI = 2000
+# Sizing. The reduced grid defined in power_analysis.R Section 10.9 has about 112 rows, NJ = 200 datasets and NI = 2000
 # bootstrap replicates per dataset (NI sets the smallest p-value, 2 / (NI + 1), which BH power needs to resolve). Each
-# replicate refits 4 groups once per dataset and 2 groups per SIZE.RATIO value, fewer fits than the earlier permutation
-# nulls (10 per permutation), whose rows took about 3.5 core-hours; the sign-test version has not been timed, so the
-# earlier --time is kept as an upper bound. A full grid scales with the number of rows, NJ and NI.
+# replicate refits 4 groups once per dataset and 2 groups per SIZE.RATIO value (20 fits at 8 ratios), so a row takes
+# 8e6 Cox-Reid fits. At about 0.5 ms per fit for the grid's 400 parent cells and their hybrid cells (timed on a
+# development machine) a row needs about 1.1 core-hours and the grid about 125 core-hours: 2 to 3 hours per task of
+# 24 cores, allowing a factor of 2 to 3 on the cluster nodes. The time limit has not been confirmed on the cluster,
+# so the 1-day limit stays as an upper bound. A full grid scales with the number of rows, NJ and NI.
 #
 # Restarts. A task writes its output file only when it finishes. Resubmitting the array
 # recomputes only the tasks whose power_modes_output_<k>of<K>.rda is missing; a task stopped at the

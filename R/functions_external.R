@@ -23,9 +23,7 @@
 ###     fit_scrna_source() - One published scRNA-seq source: ORF collapse, cell/gene QC and offset NB fit, returned on the NB.SC layout (ORF, Mean, CV2, Fano, DISP, BSIZE).
 ###     mean_adjusted_noise() - Loess residual of log CV^2 on log mean: noise relative to genes of similar abundance.
 ###     noise_corr_rows() - Spearman correlation of mean, CV2, dispersion and burst size between a source and MIX.SC or between two sources.
-###     raw_source_table() - the ORF, Mean, CV2, DISP and BSIZE columns of one fitted source, in the layout shared.
-###     add_cv2_adj() - adds CV2_ADJ, the loess residual of log CV2 on log mean (mean_adjusted_noise()), to one.
-###     adj_corr_row() - agreement of source src's mean-adjusted noise (CV2_ADJ) with MIX.SC's (nb_sc) over the.
+###     adj_corr_row() - agreement of a source's mean-adjusted noise (CV2_ADJ) with MIX.SC's over the genes both report.
 ###############################################################
 
 ## Spearman rank correlation between two vectors on their pairwise-finite
@@ -158,18 +156,16 @@ map_to_orf <- function(ids, label = "") {
   out <- ids
   need <- unique(ids[!is.orf])
   if (length(need) > 0) {
-    # mapIds() throws when NONE of the supplied keys exist under that
-    # keytype, rather than just returning all-NA the way it does for a
-    # partial mismatch. That total-mismatch case almost always means the
-    # identifiers in "need" are not actually common names at all (most
-    # often because the systematic-name regex above failed to match the
-    # real format this source uses), so it is reported rather than left
-    # to crash the whole script, with a sample of the unmatched strings
-    # printed so the real format can be diagnosed directly.
+    # Common names are looked up in org.Sc.sgd.db. mapIds() returns NA for a key it does not know and
+    # stops with "None of the keys entered are valid keys" when it knows none of them; that case means
+    # the identifiers are not common names (often a systematic-name format the pattern above does not
+    # cover), so it gives NA for all of them with a sample printed to diagnose the format. Any other
+    # error (for example a missing annotation package) stops the script.
     looked.up <- tryCatch(
-      suppressMessages(mapIds(org.Sc.sgd.db, keys = need, keytype = "GENENAME",
-                               column = "ORF", multiVals = "first")),
+      suppressMessages(AnnotationDbi::mapIds(org.Sc.sgd.db::org.Sc.sgd.db, keys = need, keytype = "GENENAME",
+                                             column = "ORF", multiVals = "first")),
       error = function(e) {
+        if (!grepl("valid keys", conditionMessage(e))) stop(e)
         message(label, ": ", length(need), " identifier(s) did not match the systematic-ORF ",
                 "pattern and also failed as GENENAME lookups. Sample: ",
                 paste(head(need, 10), collapse = ", "))
@@ -195,8 +191,10 @@ map_to_orf <- function(ids, label = "") {
 ##      min_cells_expr of the remaining cells. The thresholds are arguments because the sources differ
 ##      widely in depth and cell number.
 ##   3. Exposure is each cell's library size divided by the source's mean library size, so MU is in
-##      counts per typical cell (the unit MIX.SC uses) and CV2 = 1/MU + DISP is at this dataset's own
-##      depth. DISP is phi and BSIZE = MU*DISP, the definitions documented for NB.SC.
+##      counts per cell of mean library size and CV2 = 1/MU + DISP is at this dataset's own depth. MIX.SC
+##      is offset by the median library over all cells of this study, so the two MU scales differ by a
+##      constant factor per source, which leaves the Spearman correlations of MU unchanged. DISP is phi and
+##      BSIZE = MU*DISP, the definitions documented for NB.SC.
 ## cl is optional and passed to fit_counts_offset(): NULL fits on one core; a PSOCK cluster from
 ## parallel::makeCluster() splits genes across workers (the driver reuses one cluster for all sources).
 fit_scrna_source <- function(mat, raw_ids, label, min_cell_count, min_cells_expr, cl = NULL) {
@@ -247,8 +245,9 @@ mean_adjusted_noise <- function(mean, cv2, span = 0.3) {
 ## noise_corr_rows: Spearman correlation of the mean, CV2, dispersion and burst size between two noise
 ## tables, one row per statistic. kind "vs_mix": key is a source name and tables[[key]] is that source merged
 ## with NB.SC on ORF (columns MU/Mean, CV2.x/CV2.y, ...), compared against MIX.SC. kind "pairwise": key is a
-## pair of source names and the two tables in tables are merged on ORF. The first column names the source
-## or the comparison.
+## pair of source names and the two tables in tables are merged on ORF. The values enter on their own scale:
+## a rank correlation is unchanged by any monotone transform, and genes at the dispersion boundary (DISP = 0,
+## BSIZE = 0) keep their place at the bottom of the ranks. The first column names the source or the comparison.
 noise_corr_rows <- function(key, tables, kind = c("vs_mix", "pairwise")) {
   kind <- match.arg(kind)
   stats <- c("mean", "CV2", "dispersion", "burst_size")
@@ -259,28 +258,14 @@ noise_corr_rows <- function(key, tables, kind = c("vs_mix", "pairwise")) {
     d <- merge(tables[[key[1]]], tables[[key[2]]], by = "ORF")
     x <- paste0(c("Mean", "CV2", "DISP", "BSIZE"), ".x"); y <- paste0(c("Mean", "CV2", "DISP", "BSIZE"), ".y")
   }
-  out <- do.call(rbind, unname(Map(cor_row, lapply(d[x], log), lapply(d[y], log))))
+  out <- do.call(rbind, unname(Map(cor_row, d[x], d[y])))
   if (kind == "vs_mix") out$source <- key else out$comparison <- paste(key[1], "vs", key[2])
   out$statistic <- stats
   out
 }
 
-## raw_source_table: the ORF, Mean, CV2, DISP and BSIZE columns of one fitted source, in the layout shared
-## by all published sources.
-raw_source_table <- function(d) {
-  data.frame(ORF = d$ORF, Mean = d$Mean, CV2 = d$CV2, DISP = d$DISP, BSIZE = d$BSIZE,
-             stringsAsFactors = FALSE)
-}
-
-## add_cv2_adj: adds CV2_ADJ, the loess residual of log CV2 on log mean (mean_adjusted_noise()), to one
-## source table d.
-add_cv2_adj <- function(d) {
-  d$CV2_ADJ <- mean_adjusted_noise(d$Mean, d$CV2)
-  d
-}
-
-## adj_corr_row: agreement of source src's mean-adjusted noise (CV2_ADJ) with MIX.SC's (nb_sc) over the
-## genes both report. The adjusted values are residuals on the log scale already, so no further transform.
+## adj_corr_row: agreement of source src's mean-adjusted noise (CV2_ADJ, a residual on the log scale) with
+## MIX.SC's (nb_sc) over the genes both report.
 adj_corr_row <- function(src, all_raw, nb_sc) {
   d <- merge(nb_sc[, c("ORF", "CV2_ADJ")], all_raw[[src]][, c("ORF", "CV2_ADJ")], by = "ORF")
   out <- cor_row(d$CV2_ADJ.x, d$CV2_ADJ.y)
