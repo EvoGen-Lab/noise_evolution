@@ -183,9 +183,6 @@
 ###     print_enrich_brief() - Console view of the top terms of one enrichment result.
 ###   23. INTRINSIC AND EXTRINSIC NOISE (Section 5)
 ###     row_cor() - Row-wise Pearson correlation of two matrices.
-###     allele_cor_boot_se_row() - Bootstrap SE of one gene's allele-residual correlation.
-###     partial_cor_depth() - One gene's allele-residual correlation with cell depth partialled out.
-###     intrinsic_extrinsic_components() - The intrinsic and extrinsic variances of the hybrid alleles per gene (ploidy_components()).
 ###     class_mean_var() - Count, mean and variance of a score within each class.
 ###     class_anova() - One-way ANOVA of a score across classes, with Tukey comparisons when significant.
 ###     class_stats() - Applies a per-class summary to every class vector, named by kind and quantity.
@@ -193,7 +190,7 @@
 ###     read_genome_fasta() - Reads a genome FASTA into a named DNAStringSet.
 ###     read_gff_genes() - Reads a GFF3 annotation into one coordinate row per gene.
 ###     extract_promoters() - Each gene's promoter sequence, bounded by the nearest upstream gene.
-###     score_promoters() - TATA PWM score and longest poly(dA:dT) tract of every promoter.
+###     score_promoters() - TATA PWM score and longest poly(dA:dT) tract of every promoter, both in the Basehoar window.
 ###     .promoter_coords() - The coordinates of the nonempty promoters, the key of the NuPoP round trip.
 ###     nupop_cluster_inputs() - Packages one species' chromosomes and promoter coordinates for the NuPoP job.
 ###     nupop_occupancy_cluster() - Predicted nucleosome occupancy of every chromosome, cut into each gene's promoter track (nupop_occupancy.R).
@@ -874,12 +871,17 @@ zero_fail_frac <- function(x) if (length(x)) mean(!is.finite(x) | x == 0) else N
 ## hybrid cells, from which analysis.R (Section 2.1) forms the hybrid term A and the parental term B of each partition fraction; the bootstrap covariance
 ## between the two hybrid alleles; and the fraction of replicates at a zero dispersion or failed in each dataset (zero_<dataset>, zero_fail_frac()), from
 ## which analysis.R decides which genes are resolved in every group for the pooled gamma of the dispersion, kinetic balance and burst size. HYB.SC and HYB.SE
-## are refit on the SAME resampled cell indices in each replicate because the two alleles are measured in the same cells. The RNG is seeded from a hash of
+## are refit on the SAME resampled cell indices in each replicate because the two alleles are measured in the same cells. etas gives the split variance of
+## every cell of each dataset (0 for a parent, eta_Hc or eta_He of split_eta() in the hybrid cells' column order for an allele), and each refit subtracts the
+## split bias of its resampled cells (fit_dispersion(eta)), so the pilot allele dispersions carry the same library split correction as every other allele fit
+## and the bootstrap replicates of boot_contrasts_one(). The RNG is seeded from a hash of
 ## the gene's own name, so each gene's draws depend only on its name and results are identical for any gene chunking or core count. The hash is a rolling
 ## polynomial over the character codes (h <- (131 * h + code) mod 2^31 - 1, a prime), so the order of the characters matters and the values spread over the
 ## 31-bit seed space; it runs in double precision, where every intermediate stays below 2^53 and is exact.
-pilot_split_se_one <- function(g, B, expos, mats, seed) {
-  stopifnot(is.character(g), length(g) == 1, nzchar(g), is.numeric(seed), length(seed) == 1, is.finite(seed))
+pilot_split_se_one <- function(g, B, expos, mats, etas, seed) {
+  stopifnot(is.character(g), length(g) == 1, nzchar(g), is.numeric(seed), length(seed) == 1, is.finite(seed), is.list(etas),
+            all(c("MIX.SC", "MIX.SE", "HYB.SC", "HYB.SE") %in% names(etas)),
+            all(vapply(c("MIX.SC", "MIX.SE", "HYB.SC", "HYB.SE"), function(k) length(etas[[k]]) %in% c(1, length(expos[[k]])), logical(1))))
   h <- 0
   for (code in utf8ToInt(g)) h <- (131 * h + code) %% 2147483647
   seed_g <- (seed + h) %% 2147483647
@@ -890,7 +892,7 @@ pilot_split_se_one <- function(g, B, expos, mats, seed) {
   with_local_seed(seed_g, for (b in seq_len(B)) {
     ix <- list(MIX.SC = sample.int(n.p.sc, n.p.sc, replace = TRUE), MIX.SE = sample.int(n.p.se, n.p.se, replace = TRUE))
     ix$HYB.SC <- ix$HYB.SE <- sample.int(n.h, n.h, replace = TRUE)                # the two alleles share their resampled cells
-    f  <- lapply(setNames(grp, grp), function(k) .fit_one(mats[[k]][g, ix[[k]]], expos[[k]][ix[[k]]]))
+    f  <- lapply(setNames(grp, grp), function(k) .fit_one(mats[[k]][g, ix[[k]]], expos[[k]][ix[[k]]], .eta_at(etas[[k]], ix[[k]])))   # each cell keeps its split variance
     mu <- vapply(f, `[[`, numeric(1), "mu"); ph <- vapply(f, `[[`, numeric(1), "disp")
     logmu[b, ]  <- ifelse(is.finite(mu) & mu > 0, log(mu), NA_real_)
     logphi[b, ] <- ifelse(is.finite(ph) & ph > 0, log(ph), NA_real_)
@@ -1399,8 +1401,8 @@ fit_group_values <- function(fits, g) list(mu = lapply(fits, function(f) f[g, "M
 ## (.all_signs()), which stays defined at a zero fit; an undefined replicate and an exact tie count on the null side. Quantities: mean (log2), disp (log2
 ## phi), rdisp (raw phi), rtheta (raw theta), bsize and rbsize (burst size beta = mu phi), kbal and rkbal (kinetic balance kappa); log2 theta = -log2 phi, so
 ## its estimate, interval and p-value follow from disp. methods "NB" is the pipeline estimator; adding "weighted" refits every resample with the moment
-## estimator (Methods Appendix C) on the same cells and adds the w* columns, estimates and intervals only, and the flag w<quantity>_<mode>_flag, TRUE when the
-## moment estimate lies outside the 95% percentile interval of the Cox-Reid estimate (Methods: Appendix C). The mean axis stays with NB. gates is the genes x
+## estimator (Methods Appendix C) on the same cells and adds the w* columns, estimates and intervals only; analysis.R (Section 2.3) flags a moment estimate
+## outside the Cox-Reid interval of the gene's final stage (w<quantity>_<mode>_flag). The mean axis stays with NB. gates is the genes x
 ## contrasts logical matrix of the contrasts the observed fits define (apply_gate()): a failed observed fit leaves no estimate, interval or p-value on any
 ## scale, and a zero observed estimate none on log2 and none for raw theta or kappa.
 ## fs_<dataset>_fit, _bnd and _fail count the replicates whose dispersion refit of that dataset was fitted (phi > 0), on the boundary (phi = 0, from the zero
@@ -1508,11 +1510,7 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
       nm <- paste0(q, "_", md); inf <- .NB.QUANTITIES[[q]]
       put(nm, o[[nm]], D[, nm], inf, SG[, nm], dlt(q, md))
       if (!is.null(xi) && md %in% .SHIFT.QUANTITIES[[q]]) put(paste0("a", nm), oa[[nm]], DA[, nm], inf, SA[, nm], dlt(q, md))
-      if (do_w && q != "mean") {
-        put(paste0("w", nm), ow[[nm]], DW[, nm], inf)
-        lo <- out[[paste0(nm, "_lo")]]; hi <- out[[paste0(nm, "_hi")]]; we <- out[[paste0("w", nm, "_est")]]
-        out[[paste0("w", nm, "_flag")]] <- if (is.na(we) || is.na(lo) || is.na(hi)) NA else we < lo || we > hi
-      }
+      if (do_w && q != "mean") put(paste0("w", nm), ow[[nm]], DW[, nm], inf)
     }
     if (do_m) put(paste0("mdisp_", md), om[[paste0("mdisp_", md)]], MD[, paste0("mdisp_", md)], TRUE, MS[, paste0("mdisp_", md)], dlt("mdisp", md))
     ## cor_<md>: correlation of the mean and disp bootstrap draws. Every hybrid dataset of a replicate is built from the same resampled cell IDs
@@ -2328,7 +2326,8 @@ state_flag_vec <- function(bc, quantities, modes) {
 }
 
 ## moment_flag_vec: for each gene (row of BURST.CONTRASTS), TRUE when any of the given quantity and mode combinations carries the moment flag
-## (w<quantity>_<mode>_flag, boot_contrasts_one(): the weighted moment estimate lies outside the 95% percentile interval of the Cox-Reid estimate). The mean has no
+## (w<quantity>_<mode>_flag, set in analysis.R Section 2.3: the weighted moment estimate lies outside the 95% percentile interval of the Cox-Reid estimate from
+## the gene's final bootstrap stage). The mean has no
 ## moment estimate; absent columns count as unflagged.
 moment_flag_vec <- function(bc, quantities, modes) .any_flag(bc, as.vector(outer(quantities, modes, function(q, m) paste0("w", q, "_", m, "_flag"))))
 
@@ -3206,11 +3205,8 @@ print_enrich_brief <- function(e, q = 0.2, n_top = 10) {
 ## ============================================================
 ## 23. INTRINSIC AND EXTRINSIC NOISE (Section 5)
 ## ============================================================
-## Before a reliability floor is chosen for the allele-pair correlation (a gene's within-hybrid-cell correlation between its Sc- and Se-allele NB Pearson
-## residuals), Section 5.1 checks how the correlation's bootstrap SE varies with the predicted attenuation sqrt(R_Sc R_Se) (gene_reliability()), the
-## diagnostic of the co-expression reliability check of Section 4. There is one correlation per gene rather than a p x p matrix, so every gene is checked on
-## its own. Because the intended use divides the correlation by sqrt(R_Sc R_Se) (disattenuation), a second effect is examined: at low reliability the
-## division inflates estimation noise on top of the attenuation. Raw and disattenuated SE are plotted side by side so a floor can be read off each.
+## The intrinsic fraction of Section 5 is omega of Methods Appendix D (ploidy_components(), Section 16), read for the genes above a reliability floor
+## (gene_reliability()); the class summaries below apply to it. row_cor() serves the power analysis (Section 10).
 
 ## Row-wise Pearson correlation between two same-shape matrices (here genes x cells), vectorized
 ## across rows; rows with zero variance give NA.
@@ -3219,38 +3215,6 @@ row_cor <- function(A, B) {
   Ac <- A - am; Bc <- B - bm
   den <- sqrt(rowSums(Ac^2) * rowSums(Bc^2))
   ifelse(den > 0, rowSums(Ac * Bc) / den, NA_real_)
-}
-
-## allele_cor_boot_se_row: bootstrap SE of row i's allele-residual correlation between sc and se: B
-## resamples of the n hybrid cells, with the SD of the resampled correlations returned.
-allele_cor_boot_se_row <- function(i, sc, se, n, B) {
-  a <- sc[i, ]; b <- se[i, ]
-  r <- vapply(seq_len(B), function(k) {
-    idx <- sample.int(n, n, replace = TRUE)
-    x <- a[idx] - mean(a[idx]); y <- b[idx] - mean(b[idx])
-    den <- sqrt(sum(x^2) * sum(y^2))
-    if (den > 0) sum(x * y) / den else NA_real_
-  }, numeric(1))
-  sd(r, na.rm = TRUE)
-}
-
-## partial_cor_depth: correlation of gene g's Sc- and Se-allele residuals with cell depth partialled out.
-## If depth drove the allele-pair correlation this collapses toward zero relative to the raw correlation;
-## otherwise it tracks the raw correlation closely.
-partial_cor_depth <- function(g, resid, depth) {
-  x <- resid$HYB.SC[g, ]
-  y <- resid$HYB.SE[g, ]
-  z <- depth
-  rxy <- cor(x, y); rxz <- cor(x, z); ryz <- cor(y, z)
-  (rxy - rxz * ryz) / sqrt((1 - rxz^2) * (1 - ryz^2))
-}
-
-## intrinsic_extrinsic_components(mats, expos, eta): the corrected intrinsic and extrinsic variance estimates of the two hybrid alleles, one row per gene, from
-## ploidy_components() on all hybrid cells (mats$HYB.SC and mats$HYB.SE with their allele offsets expos$HYB.SC and expos$HYB.SE and the cells' split variances
-## eta). Returns gene, intr (sigma2_q), extr (sigma2_v) and a `good` flag (both allele means positive).
-intrinsic_extrinsic_components <- function(mats, expos, eta) {
-  pc <- ploidy_components(mats$HYB.SC, mats$HYB.SE, expos$HYB.SC, expos$HYB.SE, eta)
-  data.frame(gene = rownames(pc), intr = pc$sigma_q, extr = pc$sigma_v, good = pc$good, row.names = NULL)
 }
 
 ## Count, mean and variance of a continuous score within each level of a classification vector
@@ -3303,9 +3267,9 @@ class_stats <- function(fun, values, classes, idx) {
 ## ============================================================
 ## 24. PROMOTER ARCHITECTURE (Section 6, nupop_occupancy.R)
 ## ============================================================
-## Three sequence features describe promoter architecture. A TATA box position-weight-matrix score (TATA.PWM) and the longest poly(dA:dT) tract are sequence
-## heuristics scored by functions in this file. Predicted nucleosome occupancy comes from NuPoP (Xi et al. 2010, Bioinformatics; extending the duration hidden
-## Markov approach of Wang et al. 2008), whose profile is trained on yeast nucleosome data. All three features depend on sequence alone, so the same functions
+## Three sequence features describe promoter architecture, each read in one window, 50 to 200 bp upstream of the ATG (PROM.WINDOW). A TATA box
+## position-weight-matrix score (TATA.PWM) and the longest poly(dA:dT) tract are sequence heuristics scored by functions in this file. Predicted nucleosome
+## occupancy comes from NuPoP (Xi et al. 2010, Bioinformatics; extending the duration hidden Markov approach of Wang et al. 2008), whose profile is trained on yeast nucleosome data. All three features depend on sequence alone, so the same functions
 ## score Sc and Se promoters and no experimental occupancy map for Se is needed. Promoters are defined from each species' genome FASTA and GFF gene annotation,
 ## because neither species has an annotated promoter set.
 ## NuPoP is a Bioconductor package. Its trained profile (species = 7) is fit on S. cerevisiae and is applied to both species, so Sc and Se are scored against
@@ -3475,11 +3439,11 @@ TATA.PWM <- rbind(
   C = c(11.8, 0.0,  2.6,  0.0,  0.0,  0.8,  0.5, 11.3)) / 100
 
 ## PROM.WINDOW: Basehoar et al.'s location window for functional TATA boxes, 50 to 200 bp upstream of the ATG. TATA.PWM says what a TATA box looks like; this
-## window says where to look for one, and the NuPoP occupancy score reads the same window.
+## window says where to look for one, and the poly(dA:dT) tract and the NuPoP occupancy score read the same window.
 PROM.WINDOW <- c(50, 200)
 
 ## Scores the TATA box and the longest poly(dA)/poly(dT) run of every sequence in a
-## named vector and returns one row per gene, ready to merge across
+## named vector, both within the Basehoar window (window, PROM.WINDOW), and returns one row per gene, ready to merge across
 ## species. prom_len is the extracted promoter length, so short or empty
 ## promoters can be told apart from full-length ones that scored low.
 ## prom_extended carries extract_promoters()'s "extended" attribute
@@ -3517,21 +3481,28 @@ score_promoters <- function(seqs, window = PROM.WINDOW) {
     best <- which.max(scores)
     list(score = scores[best], position = starts[best], motif = substring(seq, starts[best], starts[best] + motif_len - 1))
   })
-  ## Finds the longest poly(dA) or poly(dT) run in the sequence: a run is one repeated base,
-  ## so A and T runs are measured separately and the longer wins, and a mixed stretch such as
-  ## ATATAT does not count as a tract. These homopolymer runs, the two strands of a
+  ## Finds the longest poly(dA) or poly(dT) run in the same Basehoar window as the TATA score
+  ## (window[1] to window[2] bp upstream of the ATG), so the three features read one stretch of
+  ## promoter and promoters of different lengths are measured over the same span. A run is one
+  ## repeated base, so A and T runs are measured separately and the longer wins, and a mixed
+  ## stretch such as ATATAT does not count as a tract; a run that crosses a window edge counts
+  ## only its bases inside the window. These homopolymer runs, the two strands of a
   ## poly(dA:dT) tract, are the feature behind poly(dA:dT)-mediated nucleosome exclusion. The
-  ## search is strand-symmetric, so it runs on the promoter as extracted. An empty sequence
-  ## gives NA (no promoter to measure), so a missing promoter is not read as a measured length
-  ## of 0 in polyat_delta. position is the string index of the tract's first base and tract is
-  ## its sequence (its first base says whether it is a dA or a dT run).
+  ## search is strand-symmetric, so it runs on the promoter as extracted. An empty sequence, or
+  ## one too short to reach the window, gives NA (no promoter to measure), so a missing promoter
+  ## is not read as a measured length of 0 in polyat_delta. position is the string index (in the
+  ## whole promoter) of the tract's first base and tract is its sequence (its first base says
+  ## whether it is a dA or a dT run).
   polyat   <- lapply(seqs, function(seq) {
-    if (nchar(seq) == 0) return(list(length = NA, position = NA, tract = NA))
-    runs <- gregexpr("A+|T+", seq)[[1]]
+    n <- nchar(seq)
+    idx_lo <- max(1, n - window[2] + 1)
+    idx_hi <- n - window[1] + 1
+    if (n == 0 || idx_hi < idx_lo) return(list(length = NA, position = NA, tract = NA))
+    runs <- gregexpr("A+|T+", substring(seq, idx_lo, idx_hi))[[1]]
     lens <- attr(runs, "match.length")
     if (runs[1] == -1) return(list(length = 0, position = NA, tract = NA))
-    best <- which.max(lens)
-    list(length = lens[best], position = runs[best], tract = substring(seq, runs[best], runs[best] + lens[best] - 1))
+    best <- which.max(lens); start <- idx_lo + runs[best] - 1
+    list(length = lens[best], position = start, tract = substring(seq, start, start + lens[best] - 1))
   })
   len      <- nchar(seqs)
   tata_idx   <- sapply(tata,   `[[`, "position")

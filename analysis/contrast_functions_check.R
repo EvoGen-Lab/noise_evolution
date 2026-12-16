@@ -95,11 +95,29 @@ for (d in draws) for (k in names(splits)) {
 bo <- do.call(rbind, lapply(gn, boot_contrasts_one, expos = E, fits = FITS, mats = M, draws = draws, etas = ET, gates = GATES, methods = c("NB", "weighted")))
 pcols <- as.vector(outer(names(.NB.QUANTITIES), .OUT_MODES, function(q, m) paste0(q, "_", m, "_p")))
 stopifnot(nrow(bo) == G, all(c("mean_mid_est", "disp_par_sc_se", "kbal_cis_est", "bsize_trans_est", "wkbal_mid_est", "rkbal_total_est", "rbsize_cis_est", "rtheta_mid_lo",
-                               "wrtheta_cis_est", "disp_inh_c_est", "mean_inh_e_p", "wdisp_mid_flag", "cor_cis", pcols) %in% names(bo)),
-          !any(grepl("^w.*_p$|^a|^k_|^kt_", names(bo))),
+                               "wrtheta_cis_est", "disp_inh_c_est", "mean_inh_e_p", "wdisp_mid_lo", "cor_cis", pcols) %in% names(bo)),
+          !any(grepl("^w.*_p$|^a|^k_|^kt_|_flag$", names(bo))),
           all(is.na(unlist(bo[pcols])) | (unlist(bo[pcols]) >= 2 / (length(draws) + 1) & unlist(bo[pcols]) <= 1)))
-## the moment flag: the weighted estimate outside the Cox-Reid percentile interval
-stopifnot(identical(bo$wdisp_total_flag, bo$wdisp_total_est < bo$disp_total_lo | bo$wdisp_total_est > bo$disp_total_hi))
+## the moment flag of analysis.R Section 2.3, set after the stages are merged: the weighted estimate outside the Cox-Reid percentile interval of the final
+## stage, NA when either is undefined. A later stage that moves the interval (here a narrowed copy of bo) moves the flag with it.
+local({
+  later <- bo; later$disp_total_lo <- later$disp_total_est - 1e-9; later$disp_total_hi <- later$disp_total_est + 1e-9
+  flags <- list()
+  for (bc in list(bo, later)) {
+    nm <- as.vector(outer(setdiff(names(.NB.QUANTITIES), "mean"), .OUT_MODES, paste, sep = "_"))
+    for (k in nm[paste0("w", nm, "_est") %in% names(bc)]) {
+      we <- bc[[paste0("w", k, "_est")]]; lo <- bc[[paste0(k, "_lo")]]; hi <- bc[[paste0(k, "_hi")]]
+      bc[[paste0("w", k, "_flag")]] <- ifelse(is.na(we) | is.na(lo) | is.na(hi), NA, we < lo | we > hi)
+    }
+    ref <- vapply(seq_len(nrow(bc)), function(i) { we <- bc$wdisp_total_est[i]; lo <- bc$disp_total_lo[i]; hi <- bc$disp_total_hi[i]
+                                                   if (is.na(we) || is.na(lo) || is.na(hi)) NA else we < lo || we > hi }, logical(1))
+    stopifnot(identical(bc$wdisp_total_flag, ref), all(paste0("w", nm, "_flag") %in% names(bc)), identical(moment_flag_vec(bc, "disp", "total"), ref %in% TRUE))
+    flags[[length(flags) + 1]] <- bc$wdisp_total_flag
+  }
+  ## the narrowed interval flags every gene whose moment and Cox-Reid estimates differ, so the flag follows the final interval
+  d <- abs(later$wdisp_total_est - later$disp_total_est) > 1e-6
+  stopifnot(all(flags[[2]][d %in% TRUE]), !identical(flags[[1]], flags[[2]]))
+})
 for (md in c("total", "cis")) stopifnot(isTRUE(all.equal(bo[[paste0("disp_", md, "_p")]], bo[[paste0("rdisp_", md, "_p")]])),
                                         isTRUE(all.equal(bo[[paste0("disp_", md, "_p")]], bo[[paste0("rtheta_", md, "_p")]])))
 ## burst size comes from its own partition, with the mean and the dispersion of the same cells

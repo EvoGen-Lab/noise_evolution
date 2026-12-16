@@ -516,14 +516,16 @@ N.BOOT.REP <- 2                           # seed replicates of stage 1 (and of t
 PILOT.LAMBDA0 <- 0.001; PILOT.CELL.FRAC <- 0.10
 PILOT.MATS  <- list(MIX.SC = MIX.SC, MIX.SE = MIX.SE, HYB.SC = HYB.SC, HYB.SE = HYB.SE)
 PILOT.EXPOS <- list(MIX.SC = EXPO.MIX.SC, MIX.SE = EXPO.MIX.SE, HYB.SC = EXPO.HYB.SC, HYB.SE = EXPO.HYB.SE)
+# The split variance of every cell (Section 2.0, depth order): each pilot allele refit subtracts the split bias of its resampled cells, as every allele fit does.
+PILOT.ETAS  <- list(MIX.SC = 0, MIX.SE = 0, HYB.SC = SPLIT.ETA$Hc, HYB.SE = SPLIT.ETA$He)
 PILOT.GENES <- qc_gene_keep(PILOT.MATS, lambda0 = PILOT.LAMBDA0, cell_frac = PILOT.CELL.FRAC, rule = "all")$genes
 
 ## ---- Cluster round trip: Rscript gene_pilot.R ----
 ## Reads gene_pilot_inputs.rda (saved below), writes gene_pilot_output.rda (PILOT.SE, PILOT.KEY). PILOT.KEY fingerprints the inputs (genes, cells, total
-## counts and offsets of each dataset, B and the seed); the job echoes it and check_cluster_key() confirms the output was built from these inputs.
+## counts, offsets and split variances of each dataset, B and the seed); the job echoes it and check_cluster_key() confirms the output was built from these inputs.
 PILOT.KEY <- list(genes = PILOT.GENES, cells = vapply(PILOT.MATS, ncol, integer(1)), counts = vapply(PILOT.MATS, function(m) as.numeric(sum(m)), numeric(1)),
-                  expos = vapply(PILOT.EXPOS, sum, numeric(1)), n_boot = N.BOOT, seed = SEED.BOOT)
-save(PILOT.MATS, PILOT.EXPOS, PILOT.GENES, N.BOOT, SEED.BOOT, PILOT.KEY, file = file.path(INPUT.DIR, "gene_pilot_inputs.rda"))
+                  expos = vapply(PILOT.EXPOS, sum, numeric(1)), etas = vapply(PILOT.ETAS, sum, numeric(1)), n_boot = N.BOOT, seed = SEED.BOOT)
+save(PILOT.MATS, PILOT.EXPOS, PILOT.ETAS, PILOT.GENES, N.BOOT, SEED.BOOT, PILOT.KEY, file = file.path(INPUT.DIR, "gene_pilot_inputs.rda"))
 PILOT.SE <- local({
   env <- new.env()
   load_cluster_output(file.path(OUTPUT.DIR, "gene_pilot_output.rda"), "gene_pilot.R", envir = env)   # PILOT.SE, PILOT.KEY
@@ -916,6 +918,20 @@ BOOT.STAGE.COUNTS$unsettled_after_last <- vapply(names(.BOOT.FAMILIES), function
 cat("Genes by the final stage of each family (columns: replicates), and genes still unsettled after the last stage:\n"); print(BOOT.STAGE.COUNTS, row.names = FALSE)
 write.csv(BOOT.STAGE.COUNTS, file.path(TABLE.DIR, "bootstrap_stage_counts.csv"), row.names = FALSE)
 
+## The moment-estimator flag (Methods Appendix C). w<quantity>_<mode>_flag is TRUE when the weighted moment estimate of a dispersion-family contrast lies
+## outside the 95% percentile interval of its Cox-Reid contrast, read from the gene's final bootstrap stage, so the flag compares the moment estimate with the
+## interval the tables report. NA when the moment estimate or either bound is undefined. The moment columns come from the first stage; the flag is set here,
+## after the stages are merged, and replaces any flag column a first-stage output carries.
+BOOT.CONTRASTS.INFER <- local({
+  bc <- BOOT.CONTRASTS.INFER
+  nm <- as.vector(outer(setdiff(names(.NB.QUANTITIES), "mean"), .OUT_MODES, paste, sep = "_"))
+  for (k in nm[paste0("w", nm, "_est") %in% names(bc)]) {
+    we <- bc[[paste0("w", k, "_est")]]; lo <- bc[[paste0(k, "_lo")]]; hi <- bc[[paste0(k, "_hi")]]
+    bc[[paste0("w", k, "_flag")]] <- ifelse(is.na(we) | is.na(lo) | is.na(hi), NA, we < lo | we > hi)
+  }
+  bc
+})
+
 
 
 ## BURST.CONTRASTS holds, per gene and mode, the observed estimate, the bootstrap SE and 95% percentile interval (_est, _se, _lo, _hi) of every contrast, and for
@@ -929,7 +945,8 @@ write.csv(BOOT.STAGE.COUNTS, file.path(TABLE.DIR, "bootstrap_stage_counts.csv"),
 ## that enter no test. For the classified quantities (mean, disp, bsize, kbal), <quantity>_cmt_* is cis minus trans with its sign-test p-value, and _pe the
 ## equivalence p-value against CLASS.MARGIN of every contrast the classes use (total, cis, trans, cmt and the shifted hybrid contrasts). The w* columns
 ## repeat the dispersion quantities with the weighted method of moments (Methods Appendix C) on the same resamples, estimates and intervals only, and
-## w<quantity>_<mode>_flag marks a moment estimate outside the Cox-Reid percentile interval. A contrast the observed fits do not define (GATES) is NA throughout.
+## w<quantity>_<mode>_flag marks a moment estimate outside the Cox-Reid percentile interval of the final stage (set above). A contrast the observed fits do
+## not define (GATES) is NA throughout.
 ## The SE, interval and p-value of each contrast come from its gene's final bootstrap stage, the mean family and the dispersion family staged separately
 ## (n_boot_mean, n_boot_disp: 1,000, 10,000 or 100,000 replicates); the moment columns and the mean-dispersion correlations come from the first stage;
 ## fs_<dataset>_* count the fitted, boundary and failed refits of the final stage.
@@ -2068,150 +2085,123 @@ save(RESID, RESID.AXIS, COEXPR.DOM.BINS, COEXPR.DOM.SHIFT, COEXPR.POINT, COEXPR.
 console_start(5)
 set.seed(SEED.SECTION + 5)
 ##############################################################################
-## 5. INTRINSIC / EXTRINSIC NOISE (allele-level co-expression)             ##
+## 5. INTRINSIC / EXTRINSIC NOISE (two-allele decomposition, Appendix D)   ##
 ##############################################################################
 ## 5.1 Reliability calibration
-# Diagnostic that sets the reliability floor of the allele-pair correlation analysis.
-RESID.ALLELE <- list(
-  HYB.SC = nb_residuals(HYB.SC[GENES, ], EXPO.HYB.SC, CONTRAST.FITS$HYB.SC[GENES, ]),
-  HYB.SE = nb_residuals(HYB.SE[GENES, ], EXPO.HYB.SE, CONTRAST.FITS$HYB.SE[GENES, ]))
-
-# Per-allele reliability: the two alleles' reliabilities enter the attenuation sqrt(rho_Sc rho_Se) individually.
+# The intrinsic fraction of a gene is omega = sigma2_q / (sigma2_v + sigma2_q) of Methods Appendix D (PLOIDY.COMP, Section 2.6): the share of the hybrid's
+# biological allele variance that the two alleles do not share, from the split-corrected second moments of the Hc and He counts in all hybrid cells
+# (ploidy_components()); 1 - omega is the extrinsic share, the allele covariance. omega is read from the biological variance left after the Poisson term, so
+# it is imprecise where that variance is small against the counting noise. The reliability of each allele, R = phi mu / (1 + phi mu) (gene_reliability(),
+# the biological share of its variance), measures this, and the fraction is read only for genes whose attenuation sqrt(R_Sc R_Se) reaches a floor.
 RHO.HYB.SC <- gene_reliability(CONTRAST.FITS["HYB.SC"], GENES)
 RHO.HYB.SE <- gene_reliability(CONTRAST.FITS["HYB.SE"], GENES)
 
-# Bootstrap SE of the raw and disattenuated allele-pair correlation against the attenuation, on a reliability-stratified sample of genes (up to n_per_bin genes
-# from each quantile bin of the attenuation, so the sparse low-reliability end is represented), to see where the SE flattens. INTR.REL.CHECK holds the sampled
-# genes, the raw and disattenuated correlations with their SEs, the attenuation and the floor summary.
+# Bootstrap SE of omega against the attenuation, on a reliability-stratified sample of genes (up to n_per_bin genes from each quantile bin of the attenuation,
+# so the sparse low-reliability end is represented), to see where the SE flattens. Each replicate resamples the hybrid cells once, each cell keeping its two
+# allele counts, offsets and split variances, and recomputes omega of every sampled gene (ploidy_components()). INTR.REL.CHECK holds the sampled genes, their
+# omega and its SE, the attenuation and the floor summary; the right panel shows whether omega itself drifts with reliability.
 fig_pdf("extra/S_intrinsic_reliability_check.pdf", 9, 4.5)
 INTR.REL.CHECK <- local({
-  sc <- RESID.ALLELE$HYB.SC; se <- RESID.ALLELE$HYB.SE
   n_per_bin <- 40; n_bins <- 10; B <- 300; seed <- 1
-  attn  <- sqrt(RHO.HYB.SC[rownames(sc)] * RHO.HYB.SE[rownames(sc)])
+  attn  <- sqrt(RHO.HYB.SC * RHO.HYB.SE)
   samp  <- local({
     ok    <- is.finite(attn)
     bins  <- cut(attn[ok], breaks = quantile(attn[ok], seq(0, 1, length.out = n_bins + 1)), include.lowest = TRUE)
     with_local_seed(seed, unname(unlist(tapply(names(attn)[ok], bins, function(g) sample(g, min(n_per_bin, length(g)))))))
   })
-
-  rho_obs <- row_cor(sc[samp, , drop = FALSE], se[samp, , drop = FALSE])
-  ## Bootstrap SE of each sampled gene's allele-residual correlation: B hybrid-cell resamples per gene.
-  se_obs  <- with_local_seed(seed, vapply(seq_along(samp), allele_cor_boot_se_row, numeric(1), B = B, n = ncol(sc),
-                                          sc = sc[samp, , drop = FALSE], se = se[samp, , drop = FALSE]))
-  a        <- attn[samp]
-  rho_true <- rho_obs / a
-  se_true  <- se_obs / a      # SE(x / a) = SE(x) / a for a fixed scale a
+  sc <- HYB.SC[samp, , drop = FALSE]; se <- HYB.SE[samp, , drop = FALSE]; n <- ncol(sc)
+  om_obs  <- PLOIDY.COMP$omega[match(samp, rownames(PLOIDY.COMP))]
+  om_boot <- matrix(NA_real_, length(samp), B)
+  with_local_seed(seed, for (b in seq_len(B)) {
+    ix <- sample.int(n, n, replace = TRUE)
+    om_boot[, b] <- ploidy_components(sc[, ix, drop = FALSE], se[, ix, drop = FALSE], EXPO.HYB.SC[ix], EXPO.HYB.SE[ix], lapply(SPLIT.ETA, `[`, ix))$omega
+  })
+  se_om <- apply(om_boot, 1, sd, na.rm = TRUE)
+  a     <- attn[samp]
 
   bins  <- cut(a, breaks = quantile(a, seq(0, 1, length.out = n_bins + 1)), include.lowest = TRUE)
   bin_x <- tapply(a, bins, median)
 
-  floor_summary <- do.call(rbind, lapply(seq(0.05, 0.6, by = 0.05), se_floor_row, attn = a, se = list(se_obs = se_obs, se_true = se_true), count_label = "n_genes"))
+  floor_summary <- do.call(rbind, lapply(seq(0.05, 0.6, by = 0.05), se_floor_row, attn = a, se = list(se_omega = se_om), count_label = "n_genes"))
 
   op <- par(mfrow = c(1, 2)); on.exit(par(op))
-  plot(a, se_obs, pch = 19, cex = 0.4, col = COLOR.GREY[["mid"]], xlab = expression(sqrt(rho[Sc] * rho[Se])), ylab = "bootstrap SE, raw correlation", main = "Raw allele correlation")
-  lines(bin_x, tapply(se_obs, bins, median), type = "b", pch = 19, lwd = 2)
+  plot(a, se_om, pch = 19, cex = 0.4, col = COLOR.GREY[["mid"]], xlab = expression(sqrt(rho[Sc] * rho[Se])), ylab = expression("bootstrap SE of " * omega), main = "Precision of the intrinsic fraction")
+  lines(bin_x, tapply(se_om, bins, median, na.rm = TRUE), type = "b", pch = 19, lwd = 2)
 
-  plot(a, se_true, pch = 19, cex = 0.4, col = COLOR.GREY[["mid"]], xlab = expression(sqrt(rho[Sc] * rho[Se])), ylab = "bootstrap SE, disattenuated", main = "Disattenuated allele correlation")
-  lines(bin_x, tapply(se_true, bins, median), type = "b", pch = 19, lwd = 2)
+  plot(a, om_obs, pch = 19, cex = 0.4, col = COLOR.GREY[["mid"]], ylim = c(0, 1), xlab = expression(sqrt(rho[Sc] * rho[Se])), ylab = expression(omega), main = "Intrinsic fraction by reliability")
+  lines(bin_x, tapply(om_obs, bins, median, na.rm = TRUE), type = "b", pch = 19, lwd = 2)
 
-  list(genes = samp, rho_obs = rho_obs, se_obs = se_obs,
-       rho_true = rho_true, se_true = se_true, attn = a,
-       floor_summary = floor_summary)
+  list(genes = samp, omega = om_obs, se_omega = se_om, attn = a, floor_summary = floor_summary)
 })
 dev.off()
-cat("Allele-pair correlation SE by reliability floor:\n"); print(INTR.REL.CHECK$floor_summary, digits = 3, row.names = FALSE)
+cat("Bootstrap SE of omega by reliability floor:\n"); print(INTR.REL.CHECK$floor_summary, digits = 3, row.names = FALSE)
 
 ## 5.2 Depth confound check
-# Both alleles of a gene share the same cell and therefore the same sequencing depth, so a positive allele-pair correlation could reflect depth-correlated
-# structure the NB offset left in the residuals rather than shared biological noise. Each allele's residuals are correlated with cell depth on their own
-# (centred near 0, about half positive, when the offset removes depth), and the allele-pair correlation is recomputed with depth partialled out
-# (partial_cor_depth()): it tracks the raw correlation when shared biological noise drives it and collapses toward zero when depth does.
+# Both alleles of a gene share the cell and therefore its sequencing depth, so depth-correlated structure the offsets leave in the counts would enter the allele
+# covariance sigma2_v as shared, extrinsic noise and lower omega. Each allele's offset-scaled counts y / O are correlated with cell depth on their own (centred
+# near 0, about half positive, when the offset removes depth). omega is then recomputed within depth quintiles of the hybrid cells (OMEGA.DEPTH), each
+# quintile with its own allele means and split variances and the variances pooled over quintiles by cell count: the allele covariance that runs across depth
+# drops out, so omega within quintiles tracks the all-cell omega when shared biological noise drives the covariance and rises toward 1 when depth does.
 DEPTH.CELL <- EXPO.HYB
 INTR.SAMP  <- INTR.REL.CHECK$genes
 
-DEPTH.COR.SC <- sapply(INTR.SAMP, function(g) cor(RESID.ALLELE$HYB.SC[g, ], DEPTH.CELL))
-DEPTH.COR.SE <- sapply(INTR.SAMP, function(g) cor(RESID.ALLELE$HYB.SE[g, ], DEPTH.CELL))
-cat("Correlation of the allele residuals with cell depth, Sc allele:\n"); print(summary(DEPTH.COR.SC))
-cat("Correlation of the allele residuals with cell depth, Se allele:\n"); print(summary(DEPTH.COR.SE))
-cat(sprintf("Share of genes with a positive depth correlation: Sc %.3f, Se %.3f\n", mean(DEPTH.COR.SC > 0), mean(DEPTH.COR.SE > 0)))
+DEPTH.COR.SC <- sapply(INTR.SAMP, function(g) cor(as.numeric(HYB.SC[g, ]) / EXPO.HYB.SC, DEPTH.CELL))
+DEPTH.COR.SE <- sapply(INTR.SAMP, function(g) cor(as.numeric(HYB.SE[g, ]) / EXPO.HYB.SE, DEPTH.CELL))
+cat("Correlation of the offset-scaled allele counts with cell depth, Sc allele:\n"); print(summary(DEPTH.COR.SC))
+cat("Correlation of the offset-scaled allele counts with cell depth, Se allele:\n"); print(summary(DEPTH.COR.SE))
+cat(sprintf("Share of genes with a positive depth correlation: Sc %.3f, Se %.3f\n", mean(DEPTH.COR.SC > 0, na.rm = TRUE), mean(DEPTH.COR.SE > 0, na.rm = TRUE)))
 
-RHO.PARTIAL <- sapply(INTR.SAMP, partial_cor_depth, resid = RESID.ALLELE, depth = DEPTH.CELL)
+OMEGA.DEPTH <- local({
+  q <- cut(DEPTH.CELL, quantile(DEPTH.CELL, seq(0, 1, length.out = 6)), include.lowest = TRUE, labels = FALSE)
+  sv <- sq <- 0
+  for (i in split(seq_along(DEPTH.CELL), q)) {
+    pc <- ploidy_components(HYB.SC[INTR.SAMP, i, drop = FALSE], HYB.SE[INTR.SAMP, i, drop = FALSE], EXPO.HYB.SC[i], EXPO.HYB.SE[i], lapply(SPLIT.ETA, `[`, i))
+    sv <- sv + length(i) * pc$sigma_v; sq <- sq + length(i) * pc$sigma_q
+  }
+  data.frame(gene = INTR.SAMP, omega = INTR.REL.CHECK$omega, omega_depth = ifelse(sv + sq > 0, sq / (sv + sq), NA_real_), row.names = NULL)
+})
 
-fig_pdf("extra/S_intrinsic_depth_partial.pdf", 5, 5)
-plot(INTR.REL.CHECK$rho_obs, RHO.PARTIAL, pch = 19, cex = 0.5, xlab = "raw allele correlation", ylab = "allele correlation, depth partialled out")
-abline(0, 1, col = COLOR.ACCENT, lty = 2); abline(h = 0, lty = 2)
+fig_pdf("extra/S_intrinsic_depth_check.pdf", 5, 5)
+plot(OMEGA.DEPTH$omega, OMEGA.DEPTH$omega_depth, pch = 19, cex = 0.5, xlim = c(0, 1), ylim = c(0, 1), xlab = expression(omega * ", all hybrid cells"),
+     ylab = expression(omega * ", within depth quintiles"))
+abline(0, 1, col = COLOR.ACCENT, lty = 2)
 dev.off()
-cat("Depth-partialled minus raw allele correlation:\n"); print(summary(RHO.PARTIAL - INTR.REL.CHECK$rho_obs))
+cat("omega within depth quintiles minus omega on all hybrid cells:\n"); print(summary(OMEGA.DEPTH$omega_depth - OMEGA.DEPTH$omega))
 
 ## 5.3 Per-gene fractions
-# Under a symmetric shared-factor model, where each allele's standardized residual noise splits into a component shared across both alleles and a component
-# private to that allele, the shared fraction of variance equals the correlation between the two alleles. The disattenuated allele-pair correlation is
-# therefore read directly as the extrinsic fraction, and its complement as the intrinsic fraction, for the genes whose attenuation reaches INTR.REL.FLOOR.
+# omega of every gene whose attenuation reaches INTR.REL.FLOOR (GENES.NOISE). omega is 0 when no intrinsic variance is measurable and 1 when the alleles
+# share none; it is NA for genes without positive allele means or with neither variance. NOISE.DECOMP holds the genes of GENES.NOISE with a defined omega,
+# with sigma_v, sigma_q and the attenuation, and is what the class summaries and the GO sets of Section 8.7 read. INTR.FRAC is omega aligned to
+# BURST.CONTRASTS (NA outside GENES.NOISE), the vector Figure 8 draws.
 INTR.REL.FLOOR <- 0.10
 ATTN.FULL <- sqrt(RHO.HYB.SC[GENES] * RHO.HYB.SE[GENES])
 GENES.NOISE <- GENES[(ATTN.FULL >= INTR.REL.FLOOR) %in% TRUE]
-ATTN.KEEP   <- ATTN.FULL[GENES.NOISE]
 
-RHO.OBS.FULL  <- row_cor(RESID.ALLELE$HYB.SC[GENES.NOISE, , drop = FALSE], RESID.ALLELE$HYB.SE[GENES.NOISE, , drop = FALSE])
-RHO.TRUE.FULL <- RHO.OBS.FULL / ATTN.KEEP
-
-# Disattenuation can move an estimate outside [0, 1] through sampling noise, mostly near the floor; such estimates are clipped to [0, 1] and flagged (clipped),
-# and NOISE.DECOMP.CLEAN leaves them out.
-EXTRINSIC.FRAC <- pmin(pmax(RHO.TRUE.FULL, 0), 1)
-INTRINSIC.FRAC <- 1 - EXTRINSIC.FRAC
-
-NOISE.DECOMP <- data.frame(gene = GENES.NOISE, rho_obs = RHO.OBS.FULL, attn = ATTN.KEEP, rho_true = RHO.TRUE.FULL, extrinsic_frac = EXTRINSIC.FRAC, intrinsic_frac = INTRINSIC.FRAC, clipped = RHO.TRUE.FULL < 0 | RHO.TRUE.FULL > 1)
-cat("Genes whose disattenuated correlation was clipped to [0, 1]:\n"); print(table(NOISE.DECOMP$clipped))
-
-fig_pdf("extra/S_extrinsic_fraction_hist.pdf", 5, 5)
-hist(NOISE.DECOMP$extrinsic_frac, breaks = 30, main = "Extrinsic noise fraction across genes", xlab = "estimated extrinsic fraction", col = COLOR.GREY[["mid"]], border = "white")
-abline(v = median(NOISE.DECOMP$extrinsic_frac), col = COLOR.ACCENT, lwd = 2, lty = 2)
-dev.off()
-cat("Extrinsic fraction across genes:\n"); print(summary(NOISE.DECOMP$extrinsic_frac))
-
-# Second copy of the decomposition excluding genes whose disattenuated correlation needed clipping to [0, 1]
-NOISE.DECOMP.CLEAN <- NOISE.DECOMP[!NOISE.DECOMP$clipped, ]
+NOISE.DECOMP <- local({
+  pc <- PLOIDY.COMP[match(GENES.NOISE, rownames(PLOIDY.COMP)), ]
+  d  <- data.frame(gene = GENES.NOISE, sigma_v = pc$sigma_v, sigma_q = pc$sigma_q, omega = pc$omega, attn = unname(ATTN.FULL[GENES.NOISE]), row.names = NULL)
+  d[is.finite(d$omega), ]
+})
+INTR.FRAC <- setNames(NOISE.DECOMP$omega[match(BURST.CONTRASTS$gene, NOISE.DECOMP$gene)], BURST.CONTRASTS$gene)
+cat(sprintf("Intrinsic fraction omega: %d genes above the reliability floor, %d with a defined omega\n", length(GENES.NOISE), nrow(NOISE.DECOMP)))
+cat("omega across genes:\n"); print(summary(NOISE.DECOMP$omega))
 
 ## 5.4 Regulatory and inheritance class summaries
-# Mean and variance of the extrinsic fraction within each regulatory and inheritance class (every split, REG.CLASS and DOM.CLASS) of each classified quantity
-# (CLASS.VEC: mean, disp, bsize, kbal, mdisp). NOISE.IDX and NOISE.IDX.CLEAN place the genes of NOISE.DECOMP and NOISE.DECOMP.CLEAN in BURST.CONTRASTS.
-NOISE.IDX       <- match(NOISE.DECOMP$gene,       BURST.CONTRASTS$gene)
-NOISE.IDX.CLEAN <- match(NOISE.DECOMP.CLEAN$gene, BURST.CONTRASTS$gene)
-EXTFRAC.BY.CLASS <- class_stats(class_mean_var, NOISE.DECOMP$extrinsic_frac, CLASS.VEC, NOISE.IDX)
-EXTFRAC.BY.CLASS.CLEAN <- class_stats(class_mean_var, NOISE.DECOMP.CLEAN$extrinsic_frac, CLASS.VEC, NOISE.IDX.CLEAN)
-cat("Extrinsic fraction by class:\n"); print(EXTFRAC.BY.CLASS)
-cat("Extrinsic fraction by class, clipped genes left out:\n"); print(EXTFRAC.BY.CLASS.CLEAN)
+# Count, mean and variance of omega within each regulatory and inheritance class (every split, REG.CLASS and DOM.CLASS, with Ambiguous as its own class) of
+# each classified quantity (CLASS.VEC: mean, disp, bsize, kbal, mdisp). NOISE.IDX places the genes of NOISE.DECOMP in BURST.CONTRASTS.
+NOISE.IDX <- match(NOISE.DECOMP$gene, BURST.CONTRASTS$gene)
+INTR.BY.CLASS <- class_stats(class_mean_var, NOISE.DECOMP$omega, CLASS.VEC, NOISE.IDX)
+cat("Intrinsic fraction omega by class:\n"); print(INTR.BY.CLASS)
 
-# A gene whose two primary contrasts are both significant with an undefined sign is Ambiguous (classify_two_test()); such genes are left out of the ANOVA and
-# the GO sets.
-AMBIG.GENES <- BURST.CONTRASTS$gene[Reduce(`|`, lapply(c(REG.VEC[c("mean", "disp", "bsize")], DOM.VEC[c("mean", "disp", "bsize")]), function(v) !is.na(v) & v == "Ambiguous"))]   # an unclassified gene (NA) is not ambiguous
-NOISE.DECOMP.NOAMBIG       <- NOISE.DECOMP[!(NOISE.DECOMP$gene %in% AMBIG.GENES), ]
-NOISE.DECOMP.CLEAN.NOAMBIG <- NOISE.DECOMP.CLEAN[!(NOISE.DECOMP.CLEAN$gene %in% AMBIG.GENES), ]
-NOISE.IDX.NOAMBIG       <- match(NOISE.DECOMP.NOAMBIG$gene,       BURST.CONTRASTS$gene)
-NOISE.IDX.CLEAN.NOAMBIG <- match(NOISE.DECOMP.CLEAN.NOAMBIG$gene, BURST.CONTRASTS$gene)
-
-# One-way ANOVA per classification, testing whether the class means differ beyond sampling noise; Tukey pairwise comparisons follow wherever the omnibus
-# test clears its level (class_anova()).
-ANOVA.BY.CLASS <- class_stats(class_anova, NOISE.DECOMP.NOAMBIG$extrinsic_frac, CLASS.VEC, NOISE.IDX.NOAMBIG)
-ANOVA.BY.CLASS.CLEAN <- class_stats(class_anova, NOISE.DECOMP.CLEAN.NOAMBIG$extrinsic_frac, CLASS.VEC, NOISE.IDX.CLEAN.NOAMBIG)
-cat("Extrinsic fraction ANOVA by class (F, p, eta-squared):\n")
-print(t(sapply(ANOVA.BY.CLASS,       function(a) c(F = a$f, df1 = a$df1, df2 = a$df2, p = a$p, eta_sq = a$eta_sq))))
-cat("The same, clipped genes left out:\n")
-print(t(sapply(ANOVA.BY.CLASS.CLEAN, function(a) c(F = a$f, df1 = a$df1, df2 = a$df2, p = a$p, eta_sq = a$eta_sq))))
+# One-way ANOVA per classification, testing whether the class means of omega differ beyond sampling noise; Tukey pairwise comparisons follow wherever the
+# omnibus test clears its level (class_anova()).
+ANOVA.BY.CLASS <- class_stats(class_anova, NOISE.DECOMP$omega, CLASS.VEC, NOISE.IDX)
+cat("Intrinsic fraction ANOVA by class (F, p, eta-squared):\n")
+print(t(sapply(ANOVA.BY.CLASS, function(a) c(F = a$f, df1 = a$df1, df2 = a$df2, p = a$p, eta_sq = a$eta_sq))))
 cat("Tukey pairwise comparisons:\n"); print(lapply(ANOVA.BY.CLASS, `[[`, "tukey"))
-cat("Tukey pairwise comparisons, clipped genes left out:\n"); print(lapply(ANOVA.BY.CLASS.CLEAN, `[[`, "tukey"))
 
-## Figure 8: the intrinsic share of the per-genome hybrid dispersion, intr / (intr + max(extr, 0)) per gene (intrinsic_extrinsic_components(), Poisson and
-## split corrected, Methods Appendix D), for the genes above the reliability floor (GENES.NOISE). A gene with no measurable intrinsic noise has fraction 0;
-## genes without positive allele means, or with no intrinsic and no extrinsic noise, are NA. INTR.FRAC is a numeric vector named by gene, aligned to
-## BURST.CONTRASTS. The histogram carries the regulatory-class medians of the mean (triangles above) and the inheritance-class medians (inverted triangles below).
-INTR.FRAC <- local({
-  ie   <- intrinsic_extrinsic_components(CONTRAST.MATS, CONTRAST.EXPOS, SPLIT.ETA)
-  frac <- ie$intr / (ie$intr + pmax(ie$extr, 0))
-  frac[!ie$good | !is.finite(frac)] <- NA_real_
-  setNames(setNames(frac, ie$gene)[BURST.CONTRASTS$gene], BURST.CONTRASTS$gene)
-})
-INTR.FRAC[!(names(INTR.FRAC) %in% GENES.NOISE)] <- NA_real_
+## Figure 8: the intrinsic fraction omega per gene (Methods Appendix D, PLOIDY.COMP; split corrected) for the genes above the reliability floor (GENES.NOISE),
+## from INTR.FRAC. The histogram carries the regulatory-class medians of the mean (triangles above) and the inheritance-class medians (inverted triangles below).
 fig_pdf("main/08_intrinsic_fraction.pdf", 7, 5)
 par(mar = c(5, 4.5, 2, 1))
 local({
@@ -2233,23 +2223,20 @@ local({
 dev.off()
 
 ## 5.5 Burst kinetics relationship
-# Whether genes with a larger species difference in dispersion, burst size or kinetic balance (|total contrast|) also carry a different extrinsic fraction:
-# Spearman correlations on every decomposed gene and on the genes left after clipping.
-EXTFRAC.COR <- local({
+# Whether genes with a larger species difference in dispersion, burst size or kinetic balance (|total contrast|) also carry a different intrinsic fraction:
+# Spearman correlations of |total| with omega over NOISE.DECOMP.
+INTR.COR <- local({
   rows <- list()
-  for (set in c("all", "clean")) for (q in c("disp", "bsize", "kbal")) {
-    d <- if (set == "all") NOISE.DECOMP else NOISE.DECOMP.CLEAN
-    idx <- if (set == "all") NOISE.IDX else NOISE.IDX.CLEAN
-    r <- cor.test(abs(BURST.CONTRASTS[[paste0(q, "_total_est")]][idx]), d$extrinsic_frac, method = "spearman", exact = FALSE)
-    rows[[length(rows) + 1]] <- data.frame(quantity = q, genes = set, rho = unname(r$estimate), p = r$p.value, row.names = NULL)
+  for (q in c("disp", "bsize", "kbal")) {
+    r <- cor.test(abs(BURST.CONTRASTS[[paste0(q, "_total_est")]][NOISE.IDX]), NOISE.DECOMP$omega, method = "spearman", exact = FALSE)
+    rows[[length(rows) + 1]] <- data.frame(quantity = q, rho = unname(r$estimate), p = r$p.value, row.names = NULL)
   }
   do.call(rbind, rows)
 })
-cat("Spearman correlation of |total contrast| with the extrinsic fraction:\n"); print(EXTFRAC.COR, digits = 3, row.names = FALSE)
+cat("Spearman correlation of |total contrast| with the intrinsic fraction omega:\n"); print(INTR.COR, digits = 3, row.names = FALSE)
 
-# Checkpoint: the decompositions and gene sets that Section 8 reads (NOISE.DECOMP.NOAMBIG, NOISE.DECOMP.CLEAN.NOAMBIG) and the Section 5 tables.
-save(NOISE.DECOMP, NOISE.DECOMP.CLEAN, NOISE.DECOMP.NOAMBIG, NOISE.DECOMP.CLEAN.NOAMBIG, AMBIG.GENES,
-     EXTFRAC.BY.CLASS, EXTFRAC.BY.CLASS.CLEAN, ANOVA.BY.CLASS, ANOVA.BY.CLASS.CLEAN, EXTFRAC.COR,
+# Checkpoint: the intrinsic fractions and gene set that Section 8 reads (NOISE.DECOMP), the checks of omega and the Section 5 tables.
+save(NOISE.DECOMP, INTR.FRAC, GENES.NOISE, INTR.REL.CHECK, OMEGA.DEPTH, INTR.BY.CLASS, ANOVA.BY.CLASS, INTR.COR,
      file = ckpt_path(5))
 
 console_start(6)
@@ -2259,7 +2246,8 @@ set.seed(SEED.SECTION + 6)
 ##############################################################################
 # Three sequence-based features: a position frequency matrix (Bucher
 # 1990) score for the TATA box, the longest poly(dA:dT) tract, and
-# predicted nucleosome occupancy from NuPoP (Xi et al. 2010)
+# predicted nucleosome occupancy from NuPoP (Xi et al. 2010), each read in
+# the same window, 50 to 200 bp upstream of the ATG (PROM.WINDOW)
 
 ## 6.1 Genomes, annotations, and per-species promoter scores
 # Promoters are defined as the sequence immediately upstream of each gene's start codon,
@@ -2822,20 +2810,19 @@ for (p in names(GO.QUANT)) {
 }
 
 ## 8.4 Run enrichment for every set
-INTR.SETS       <- frac_group_sets(NOISE.DECOMP.NOAMBIG$gene,       NOISE.DECOMP.NOAMBIG$intrinsic_frac)
-INTR.SETS.CLEAN <- frac_group_sets(NOISE.DECOMP.CLEAN.NOAMBIG$gene, NOISE.DECOMP.CLEAN.NOAMBIG$intrinsic_frac)
+# The intrinsic-fraction sets (Section 8.7): the genes of NOISE.DECOMP split at the quartiles of omega (Section 5), against all of them as the universe.
+INTR.SETS <- frac_group_sets(NOISE.DECOMP$gene, NOISE.DECOMP$omega)
 GO.INPUTS <- list(GO.SETS = GO.SETS, GO.UNIVERSE = BURST.CONTRASTS$gene,
-                  INTR.SETS = INTR.SETS, INTR.UNIVERSE = NOISE.DECOMP.NOAMBIG$gene,
-                  INTR.SETS.CLEAN = INTR.SETS.CLEAN, INTR.UNIVERSE.CLEAN = NOISE.DECOMP.CLEAN.NOAMBIG$gene,
+                  INTR.SETS = INTR.SETS, INTR.UNIVERSE = NOISE.DECOMP$gene,
                   GSE.LISTS = GSE.ORD,
                   GO.FDR = GO.FDR, SEED.GO = 1)
 
 ## ---- Cluster round trip: Rscript go_enrich.R ----
 ## Reads go_enrich_inputs.rda (saved below, with the offline KEGG snapshot KEGG.DATA of Section 4.8), writes go_enrich_output.rda
-## (GO.ENRICH, INTR.GO, INTR.GO.CLEAN, GO.GSE, GO.KEY)
+## (GO.ENRICH, INTR.GO, GO.GSE, GO.KEY)
 save(GO.INPUTS, KEGG.DATA, file = file.path(INPUT.DIR, "go_enrich_inputs.rda"))
 
-load_cluster_output(file.path(OUTPUT.DIR, "go_enrich_output.rda"), "go_enrich.R")   # GO.ENRICH, INTR.GO, INTR.GO.CLEAN, GO.GSE, GO.KEY
+load_cluster_output(file.path(OUTPUT.DIR, "go_enrich_output.rda"), "go_enrich.R")   # GO.ENRICH, INTR.GO, GO.GSE, GO.KEY
 check_cluster_key(GO.KEY, GO.INPUTS, "go_enrich_output.rda", "go_enrich.R")
 ## ---- end cluster round trip ----
 cat(sprintf("GO/KEGG enrichment loaded for %d gene sets against a universe of %d genes\n", length(GO.ENRICH), length(BURST.CONTRASTS$gene)))
@@ -2858,13 +2845,13 @@ write.csv(GO.SUMMARY, file.path(TABLE.DIR, "go_kegg_summary.csv"), row.names = F
 # GO.GSE holds the gene set enrichment of the mean, dispersion and burst size rankings (GSE.ORD) in BP, MF and CC, from go_enrich.R.
 
 ## 8.7 Intrinsic / extrinsic noise: GO enrichment by intrinsic fraction
-# Low, average, and high intrinsic-fraction sets, enriched by go_enrich.R: significant terms per set and ontology.
+# Low, average, and high sets of the intrinsic fraction omega (below the first quartile, between the quartiles, above the third), enriched by go_enrich.R:
+# significant terms per set and ontology.
 cat("Significant terms of the intrinsic-fraction sets:\n"); print(sapply(INTR.GO, function(s) sapply(s, n_sig_terms, q = GO.FDR)))
-cat("Significant terms of the intrinsic-fraction sets, clipped genes left out:\n"); print(sapply(INTR.GO.CLEAN, function(s) sapply(s, n_sig_terms, q = GO.FDR)))
 
 # Checkpoint
 save(GO.SETS, GO.ENRICH, GO.SUMMARY, GO.GSE,
-     INTR.SETS, INTR.SETS.CLEAN, INTR.GO, INTR.GO.CLEAN,
+     INTR.SETS, INTR.GO,
      file = ckpt_path(8))
 
 cat(sprintf("figures written to figures/main, figures/extended, figures/extra  (%s)\n", date()))

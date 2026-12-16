@@ -2,11 +2,11 @@
 ### go_enrich.R
 ### Every Section 8 enrichment, run on forked workers:
 ### 8.4 over-representation for GO.SETS, 8.6 rank-based gseGO,
-### 8.7 over-representation for the intrinsic-fraction sets.
+### 8.7 over-representation for the intrinsic-fraction (omega) sets.
 ###
 ### Inputs  : go_enrich_inputs.rda (GO.INPUTS, KEGG.DATA)
 ### Output  : go_enrich_output.rda
-###           (GO.ENRICH, INTR.GO, INTR.GO.CLEAN, GO.GSE, GO.KEY)
+###           (GO.ENRICH, INTR.GO, GO.GSE, GO.KEY)
 ###
 ### GO simplification and gseGO permutations dominate run time, and
 ### each set is independent, so each set is one job. KEGG runs offline
@@ -32,8 +32,7 @@ NUM.CORES <- as.integer(Sys.getenv("SLURM_CPUS_PER_TASK", unset = detectCores())
 GSE.JOBS <- unlist(lapply(names(GO.INPUTS$GSE.LISTS), gse_job_set, ranks_lists = GO.INPUTS$GSE.LISTS), recursive = FALSE)
 JOBS <- c(GSE.JOBS,
           ora_jobs(GO.INPUTS$GO.SETS,         GO.INPUTS$GO.UNIVERSE,         "GO"),
-          ora_jobs(GO.INPUTS$INTR.SETS,       GO.INPUTS$INTR.UNIVERSE,       "INTR"),
-          ora_jobs(GO.INPUTS$INTR.SETS.CLEAN, GO.INPUTS$INTR.UNIVERSE.CLEAN, "INTR.CLEAN"))
+          ora_jobs(GO.INPUTS$INTR.SETS,       GO.INPUTS$INTR.UNIVERSE,       "INTR"))
 
 cat(sprintf("enrichment start: %d jobs (%d rank-based), %d cores\n", length(JOBS), length(GSE.JOBS), NUM.CORES)); flush.console()
 T0 <- Sys.time()
@@ -48,8 +47,7 @@ cat(sprintf("enrichment done in %.1f min\n", as.numeric(difftime(Sys.time(), T0,
 RES.GROUPS    <- lapply(split(RES, sub("::.*$", "", names(RES))), function(r) setNames(r, sub("^[^:]+::", "", names(r))))
 GO.ENRICH     <- RES.GROUPS$GO[names(GO.INPUTS$GO.SETS)]
 INTR.GO       <- RES.GROUPS$INTR[names(GO.INPUTS$INTR.SETS)]
-INTR.GO.CLEAN <- RES.GROUPS$INTR.CLEAN[names(GO.INPUTS$INTR.SETS.CLEAN)]
 GO.GSE        <- RES.GROUPS$GSE
 GO.KEY        <- GO.INPUTS
 
-save(GO.ENRICH, INTR.GO, INTR.GO.CLEAN, GO.GSE, GO.KEY, file = "go_enrich_output.rda")
+save(GO.ENRICH, INTR.GO, GO.GSE, GO.KEY, file = "go_enrich_output.rda")
