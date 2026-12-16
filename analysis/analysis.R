@@ -812,12 +812,19 @@ CLASS.MARGIN <- local({
   res <- PILOT.SE$gene %in% PILOT.RESOLVED
   se_mu  <- median(sqrt(PILOT.SE$MIX.SC_logmu_se^2 + PILOT.SE$MIX.SE_logmu_se^2)[res], na.rm = TRUE)
   se_phi <- median(sqrt(PILOT.SE$MIX.SC_logdisp_se^2 + PILOT.SE$MIX.SE_logdisp_se^2)[res], na.rm = TRUE)
-  c(mean = CLASS.DELTA.PHI * se_mu / se_phi, disp = CLASS.DELTA.PHI, bsize = CLASS.DELTA.PHI, kbal = 2 * CLASS.DELTA.PHI)
+  c(mean = CLASS.DELTA.PHI * se_mu / se_phi, disp = CLASS.DELTA.PHI, bsize = CLASS.DELTA.PHI, kbal = 2 * CLASS.DELTA.PHI, mdisp = CLASS.DELTA.PHI)
 })
 stopifnot(all(names(CLASS.MARGIN) == .CLASS.QUANTITIES), all(is.finite(CLASS.MARGIN) & CLASS.MARGIN > 0),
           "the mean margin must be below the dispersion margin, so the margins of burst size and kinetic balance can rest on their phi part" =
             CLASS.MARGIN[["mean"]] < CLASS.MARGIN[["disp"]])
 cat("Margins of the equivalence tests (log2):\n"); print(round(CLASS.MARGIN, 4))
+
+## Mean-adjusted dispersion (Methods: Mean-adjusted dispersion; supplement). log2 phi falls with log2 mu across genes, so a gene whose mean changes also moves
+## its expected phi. Each group (Pc, Pe, Hc, He) gets its own trend of log2 phi in log2 mu, fitted once on the observed fits of all its cells (the hybrid
+## alleles on all hybrid cells, split-corrected and unscaled) and held fixed; every replicate takes the residual of log2 phi from its group's trend at its own
+## mean (boot_contrasts_one(trend = )), giving the quantity mdisp. Group-specific trends remove any shift shared by the hybrid alleles, so mdisp needs no
+## shared shift and its inheritance contrasts compare each genome with its own trend.
+MDISP.TREND <- lapply(c(Pc = "MIX.SC", Pe = "MIX.SE", Hc = "HYB.SC", He = "HYB.SE"), function(k) mdisp_trend_fit(CONTRAST.FITS.INFER[[k]]))
 
 ## ---- Cluster round trip 1: Rscript gene_boot.R, stage 1 (job array, one task per seed replicate) ----
 ## gene_boot.R reads gene_boot_inputs.rda and writes gene_boot_output_<k>of<K>.rda (BOOT.CONTRASTS) for seed replicate k, unshifted.
@@ -826,8 +833,9 @@ cat("Margins of the equivalence tests (log2):\n"); print(round(CLASS.MARGIN, 4))
 ## The cluster scripts read the objects under their plain names, with GENES the genes to run, so the inputs are saved from an environment that
 ## holds the inference-set objects under those names.
 JOB.INPUTS <- list2env(list(CONTRAST.MATS = CONTRAST.MATS.INFER, CONTRAST.EXPOS = CONTRAST.EXPOS, CONTRAST.FITS = CONTRAST.FITS.INFER, GENES = GENES.INFER,
-                            BOOT.PLANS = BOOT.PLANS, N.BOOT = N.BOOT, CONTRAST.ETAS = CONTRAST.ETAS, GATES = GATES, CLASS.MARGIN = CLASS.MARGIN))
-save(list = c("CONTRAST.MATS", "CONTRAST.EXPOS", "CONTRAST.FITS", "GENES", "BOOT.PLANS", "N.BOOT", "CONTRAST.ETAS", "GATES", "CLASS.MARGIN"), envir = JOB.INPUTS, file = file.path(INPUT.DIR, "gene_boot_inputs.rda"))
+                            BOOT.PLANS = BOOT.PLANS, N.BOOT = N.BOOT, CONTRAST.ETAS = CONTRAST.ETAS, GATES = GATES, CLASS.MARGIN = CLASS.MARGIN,
+                            MDISP.TREND = MDISP.TREND))
+save(list = c("CONTRAST.MATS", "CONTRAST.EXPOS", "CONTRAST.FITS", "GENES", "BOOT.PLANS", "N.BOOT", "CONTRAST.ETAS", "GATES", "CLASS.MARGIN", "MDISP.TREND"), envir = JOB.INPUTS, file = file.path(INPUT.DIR, "gene_boot_inputs.rda"))
 BOOT.CONTRASTS.REPS.INFER <- load_replicates("gene_boot", "BOOT.CONTRASTS", N.BOOT.REP, expected = length(GENES.INFER))
 stopifnot(identical(sort(BOOT.CONTRASTS.REPS.INFER[[1]]$gene), sort(GENES.INFER)))
 ## ---- end cluster round trip 1 ----
@@ -1280,7 +1288,7 @@ save(GENES, GENES.INFER, GENE.TABLE, SPLIT.FITS.W, CONTRAST.FITS.INFER, PLOIDY.S
      SPLIT.IDX.MEAN, SPLIT.IDX.DISP, SPLIT.IDX.KBAL, SPLIT.IDX.BSIZE, SPLIT.FRAC, PILOT.RESOLVED, PARTITION.REPORT, PILOT.LOGPHI.SE, APPENDIX.D, ROUTE.CHECK, PHI.MU.COR,
      STATE.PROGRAM, STATE.MEMBERS, STATE.COND, STATE.SCORE.SUMMARY, COND.CONTRASTS, STATE.FLAG.SUMMARY, STATE.FLAGGED, STATE.FLAG.SIG,
      PILOT.PRECISION, DROPOUT.AIC, DOM.ADJ.SUMMARY, DOM.ADJ.SIG, DOM.ADJ.CAL, DOM.SHIFT, DOM.SHIFT.COEF, DOM.ADJ.CAL.NONSIG, DOM.SHIFT.NONSIG, DOM.SHIFT.NONSIG.COEF, DOM.SHIFT.DECILES, BOOT.STAGE1,
-     N.BOOT.STAGE, STAGE.EPS, STAGE.GENES, BOOT.STAGE.COUNTS, FIT.STATUS.COUNTS, CLASS.DELTA.PHI, CLASS.MARGIN,
+     N.BOOT.STAGE, STAGE.EPS, STAGE.GENES, BOOT.STAGE.COUNTS, FIT.STATUS.COUNTS, CLASS.DELTA.PHI, CLASS.MARGIN, MDISP.TREND,
      file = ckpt_path(2))
 
 console_start(3)
@@ -1312,7 +1320,7 @@ set.seed(SEED.SECTION + 3)
 QUANTITIES <- .CLASS.QUANTITIES
 CLASS.GRID <- expand.grid(quantity = QUANTITIES, scheme = names(.TWO.TEST.LABELS), stringsAsFactors = FALSE)
 CLASS.TABLE <- do.call(rbind, Map(two_test_class, quantity = CLASS.GRID$quantity, scheme = CLASS.GRID$scheme, MoreArgs = list(BURST.CONTRASTS = BURST.CONTRASTS, PR = PR)))
-CLASS.GRID.UNSHIFTED <- expand.grid(quantity = setdiff(QUANTITIES, "mean"), scheme = c("inheritance", "trans_inh"), stringsAsFactors = FALSE)
+CLASS.GRID.UNSHIFTED <- expand.grid(quantity = intersect(QUANTITIES, names(.SHIFT.QUANTITIES)), scheme = c("inheritance", "trans_inh"), stringsAsFactors = FALSE)
 CLASS.TABLE.UNSHIFTED <- do.call(rbind, Map(two_test_class, quantity = CLASS.GRID.UNSHIFTED$quantity, scheme = CLASS.GRID.UNSHIFTED$scheme,
                                             MoreArgs = list(BURST.CONTRASTS = BURST.CONTRASTS, PR = PR, shifted = FALSE)))
 REG.VEC <- lapply(setNames(QUANTITIES, QUANTITIES), function(q) CLASS.TABLE$class[CLASS.TABLE$quantity == q & CLASS.TABLE$scheme == "regulation"])
@@ -1358,8 +1366,8 @@ cat("Class counts at 0.75, 1 and 1.5 times the margin:\n"); print(CLASS.COUNTS.M
 write.csv(CLASS.COUNTS.MARGIN, file.path(TABLE.DIR, "class_counts_margin.csv"), row.names = FALSE)
 
 ## Figure S: the class counts of every scheme and quantity, kinetic balance and trans inheritance included
-fig_pdf("extended/S_class_counts.pdf", 16, 15)
-par(mfrow = c(3, 4), mar = c(13, 4.5, 2, 1))
+fig_pdf("extended/S_class_counts.pdf", 4 * length(QUANTITIES), 15)
+par(mfrow = c(3, length(QUANTITIES)), mar = c(13, 4.5, 2, 1))
 for (sc in names(.TWO.TEST.LABELS)) for (q in QUANTITIES) {
   lv <- switch(sc, regulation = COLOR.LIST.1, inheritance = COLOR.LIST.2, trans_inh = COLOR.LIST.2T)
   class_count_barplot(CLASS.TABLE$class[CLASS.TABLE$quantity == q & CLASS.TABLE$scheme == sc], names(lv), lv, paste0(QUANTITY.LABEL[[q]], ": ", sc))
@@ -1369,7 +1377,7 @@ dev.off()
 ## Figure S: the inheritance and trans inheritance classes of the noise quantities before the shared shift, laid out as the shifted ones above
 fig_pdf("extended/S_class_counts_unshifted.pdf", 12, 10)
 par(mfrow = c(2, 3), mar = c(13, 4.5, 2, 1))
-for (sc in c("inheritance", "trans_inh")) for (q in setdiff(QUANTITIES, "mean")) {
+for (sc in c("inheritance", "trans_inh")) for (q in intersect(QUANTITIES, names(.SHIFT.QUANTITIES))) {
   lv <- switch(sc, inheritance = COLOR.LIST.2, trans_inh = COLOR.LIST.2T)
   class_count_barplot(CLASS.TABLE.UNSHIFTED$class[CLASS.TABLE.UNSHIFTED$quantity == q & CLASS.TABLE.UNSHIFTED$scheme == sc], names(lv), lv,
                       paste0(QUANTITY.LABEL[[q]], ": ", sc, ", before the shift"))

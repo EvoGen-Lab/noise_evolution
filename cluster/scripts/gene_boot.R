@@ -8,7 +8,8 @@
 ###   Inputs  : gene_boot_inputs.rda (CONTRAST.MATS, CONTRAST.EXPOS, CONTRAST.FITS, GENES, N.BOOT, BOOT.PLANS: the draw plans of every stage, $rep holding one
 ###             plan of N.BOOT draws per seed replicate; CONTRAST.ETAS: the split variance of every cell of every dataset, 0 for the parents, which every
 ###             replicate reads for its resampled cells; GATES: the contrasts each gene's observed fits define; CLASS.MARGIN: the margin of the equivalence
-###             tests of each classified quantity, which every stage applies, giving the _pe columns and the cis minus trans contrast _cmt)
+###             tests of each classified quantity, which every stage applies, giving the _pe columns and the cis minus trans contrast _cmt; MDISP.TREND: the
+###             group trends of log2 phi in log2 mu that give the mean-adjusted dispersion mdisp)
 ###   Output  : gene_boot_output_<k>of<K>.rda for array task k of K, holding BOOT.CONTRASTS (one row per gene) for seed replicate k, unshifted, 1,000 replicates.
 ###             Replicate 1 is the first stage; the others check seed adequacy. analysis.R picks the calibrators from the stage-1 BH q-values of the log2 total
 ###             and trans dispersion contrasts and fits the shared shift Xi once.
@@ -33,8 +34,8 @@ STAGE <- as.integer(Sys.getenv("GENE_BOOT_STAGE", unset = "1"))
 stopifnot(STAGE %in% 1:4)
 write_pkg_versions(c("gene_boot", "gene_boot_shift", "gene_boot_stage3", "gene_boot_stage4")[STAGE])   # compared with renv.lock by check_pkg_versions()
 
-load("gene_boot_inputs.rda")     # GENES is the inference set (every gene for which at least one contrast is defined). CONTRAST.MATS, CONTRAST.EXPOS, CONTRAST.FITS, GENES, BOOT.PLANS, N.BOOT, CONTRAST.ETAS, GATES, CLASS.MARGIN
-stopifnot(is.numeric(CLASS.MARGIN), all(.CLASS.QUANTITIES %in% names(CLASS.MARGIN)))
+load("gene_boot_inputs.rda")     # GENES is the inference set (every gene for which at least one contrast is defined). CONTRAST.MATS, CONTRAST.EXPOS, CONTRAST.FITS, GENES, BOOT.PLANS, N.BOOT, CONTRAST.ETAS, GATES, CLASS.MARGIN, MDISP.TREND
+stopifnot(is.numeric(CLASS.MARGIN), all(.CLASS.QUANTITIES %in% names(CLASS.MARGIN)), is.list(MDISP.TREND))
 SHIFT <- NULL
 if (STAGE >= 2) {
   load("gene_shift_inputs.rda")  # DOM.SHIFT
@@ -83,7 +84,8 @@ for (fam in names(JOBS)) {
     ## One gene's paired bootstrap: refits the contrast groups of its family on each draw of the plan with the split variances of its cells, forms every
     ## contrast per replicate, and returns the estimate, bootstrap SE, percentile interval and sign-test p-value of every contrast (with the shift from stage 2).
     results[[k]] <- parLapply(cl, chunks[[k]], boot_contrasts_one, expos = CONTRAST.EXPOS, fits = CONTRAST.FITS, mats = CONTRAST.MATS, draws = job$plan,
-                              etas = CONTRAST.ETAS, gates = GATES, methods = job$methods, shift = SHIFT, family = job$family, margin = CLASS.MARGIN)
+                              etas = CONTRAST.ETAS, gates = GATES, methods = job$methods, shift = SHIFT, family = job$family, margin = CLASS.MARGIN,
+                              trend = MDISP.TREND)
     done <- done + length(chunks[[k]])
     el   <- as.numeric(difftime(Sys.time(), t0, units = "mins"))
     eta  <- if (el > 0) (length(job$genes) - done) * (el / done) else NA_real_

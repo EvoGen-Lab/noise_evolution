@@ -122,19 +122,36 @@ stopifnot(equiv_boot_p(c(-0.1, 0, 0.1, 0.05), 0.2) == 1 / 5, equiv_boot_p(c(-0.1
 ## boot_contrasts_one(margin = ): cmt = cis - trans in the estimate and every replicate, a sign-test p-value from the product form, and equivalence p-values for
 ## total, cis, trans and cmt and the hybrid contrasts with the parents, before the shift too
 SHM <- setNames(rep(0.8, G), gn)
-MG <- c(mean = 0.15, disp = log2(1.15), bsize = log2(1.15), kbal = 2 * log2(1.15))
+MG <- c(mean = 0.15, disp = log2(1.15), bsize = log2(1.15), kbal = 2 * log2(1.15), mdisp = log2(1.15))
 bm <- do.call(rbind, lapply(gn, boot_contrasts_one, expos = E, fits = FITS, mats = M, draws = draws, etas = ET, gates = GATES, margin = MG))
-for (q in .CLASS.QUANTITIES) {
+for (q in setdiff(.CLASS.QUANTITIES, .SUPP.QUANTITIES)) {
   stopifnot(isTRUE(all.equal(bm[[paste0(q, "_cmt_est")]], bm[[paste0(q, "_cis_est")]] - bm[[paste0(q, "_trans_est")]])),
             all(paste0(q, "_", c("total", "cis", "trans", "cmt"), "_pe") %in% names(bm)),
             all(is.na(bm[[paste0(q, "_cmt_pe")]]) | (bm[[paste0(q, "_cmt_pe")]] >= 1 / (length(draws) + 1) & bm[[paste0(q, "_cmt_pe")]] <= 1)))
 }
-stopifnot(all(paste0(rep(.CLASS.QUANTITIES, each = 5), "_", .DOM.MODES, "_pe") %in% names(bm)),
+stopifnot(all(paste0(rep(setdiff(.CLASS.QUANTITIES, .SUPP.QUANTITIES), each = 5), "_", .DOM.MODES, "_pe") %in% names(bm)), !any(grepl("^mdisp_", names(bm))),
           !any(grepl("^(rdisp|rtheta|rbsize|rkbal)_.*_pe$", names(bm))), isTRUE(all.equal(bm[names(bo)[names(bo) %in% names(bm) & !grepl("^w", names(bo))]],
                                                                                               bo[names(bo)[names(bo) %in% names(bm) & !grepl("^w", names(bo))]], check.attributes = FALSE)))
+## the mean-adjusted dispersion: with a flat zero trend in every group it equals the dispersion contrasts exactly (estimate, SE, p-value); with a constant
+## trend c per group it moves each contrast by minus the same contrast of the constants (total -(cPc - cPe), cis -(cHc - cHe), inh_c -(cHc - cPc), and so on)
+flat <- lapply(c(Pc = 0, Pe = 0, Hc = 0, He = 0), function(v) list(x = c(-20, 20), y = c(v, v)))
+bt0 <- boot_contrasts_one("g1", E, FITS, M, draws, ET, gates = GATES, margin = MG, trend = flat)
+stopifnot(all(paste0("mdisp_", .OUT_MODES, "_est") %in% names(bt0)), all(paste0("mdisp_", c("total", "cis", "trans", "cmt", .DOM.MODES), "_pe") %in% names(bt0)),
+          isTRUE(all.equal(unlist(bt0[paste0("mdisp_", .OUT_MODES, "_est")]), unlist(bt0[paste0("disp_", .OUT_MODES, "_est")]), check.attributes = FALSE)),
+          isTRUE(all.equal(unlist(bt0[paste0("mdisp_", .OUT_MODES, "_p")]), unlist(bt0[paste0("disp_", .OUT_MODES, "_p")]), check.attributes = FALSE)),
+          isTRUE(all.equal(unlist(bt0[paste0("mdisp_", .OUT_MODES, "_se")]), unlist(bt0[paste0("disp_", .OUT_MODES, "_se")]), check.attributes = FALSE)))
+cst <- lapply(c(Pc = 0.5, Pe = 0, Hc = 0.3, He = 0.1), function(v) list(x = c(-20, 20), y = c(v, v)))
+btc <- boot_contrasts_one("g1", E, FITS, M, draws, ET, gates = GATES, margin = MG, trend = cst)
+dv <- function(md) btc[[paste0("mdisp_", md, "_est")]] - btc[[paste0("disp_", md, "_est")]]
+stopifnot(abs(dv("total") + 0.5) < 1e-10, abs(dv("cis") + 0.2) < 1e-10, abs(dv("trans") + 0.3) < 1e-10, abs(dv("mid") - 0.05) < 1e-10,
+          abs(dv("inh_c") - 0.2) < 1e-10, abs(dv("inh_e") + 0.1) < 1e-10, abs(btc$mdisp_cmt_est - (btc$mdisp_cis_est - btc$mdisp_trans_est)) < 1e-10)
+## mdisp_trend_fit(): a grid over the genes' range of log2 mu that recovers a smooth planted trend
+tf <- with_local_seed(4, { mu <- 2^runif(400, -3, 6); data.frame(MU = mu, DISP = 2^(1 - 0.4 * log2(mu) + rnorm(400, 0, 0.2))) })
+tr <- mdisp_trend_fit(tf)
+stopifnot(length(tr$x) == 200, abs(min(tr$x) - min(log2(tf$MU))) < 1e-12, max(abs(tr$y - (1 - 0.4 * tr$x))[tr$x > -2 & tr$x < 5]) < 0.1)
 ## the cmt replicates and their signs: the product form agrees with the sign of every finite replicate value
 gv_t <- fit_group_values(FITS[.CONTRAST.GROUPS], "g1"); ac <- .all_contrasts(gv_t$mu, gv_t$disp); cs <- .cmt_signs(gv_t$mu, gv_t$disp)
-stopifnot(all(cs == sign(ac[paste0(.CLASS.QUANTITIES, "_cis")] - ac[paste0(.CLASS.QUANTITIES, "_trans")])))
+stopifnot(all(cs == sign(ac[paste0(names(cs), "_cis")] - ac[paste0(names(cs), "_trans")])))
 ## the equivalence p-value of a contrast is the one equiv_boot_p() gives on its replicates (disp_total of g1, refitted as above), also at the sensitivity
 ## multiples of the margin (.MARGIN.SENS), and a smaller margin never gives a smaller p-value
 stopifnot(abs(bm$disp_total_pe[1] - equiv_boot_p(bt, MG[["disp"]])) < 1e-12,

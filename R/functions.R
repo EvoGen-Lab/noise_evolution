@@ -874,7 +874,7 @@ umap_plot <- function(obj, title = NULL, group.by = NULL) {
 }
 
 ## Labels of the burst quantities, shared by the figure functions below.
-QUANTITY.LABEL <- c(mean = "mean", disp = "dispersion", bsize = "burst size", kbal = "frequency-size balance")
+QUANTITY.LABEL <- c(mean = "mean", disp = "dispersion", bsize = "burst size", kbal = "frequency-size balance", mdisp = "mean-adjusted dispersion")
 
 ## fig_pdf: opens a PDF at path (relative to FIGURE.DIR) with the pipeline's figure settings.
 fig_pdf <- function(path, width, height, useDingbats = FALSE) {
@@ -4004,7 +4004,7 @@ fit_group_values <- function(fits, g) {
 ## estimates (w<quantity>) and the shifted contrasts (a<quantity>) need the flags of their quantity.
 .QUANTITY.GATE <- local({
   base <- list(mean = "mean", disp = "log", rdisp = "raw", rtheta = "log", bsize = "bsize", rbsize = "rbsize", kbal = "kbal", rkbal = "kbal")
-  c(base, setNames(base[-1], paste0("w", names(base)[-1])), setNames(base[-1], paste0("a", names(base)[-1])))
+  c(base, setNames(base[-1], paste0("w", names(base)[-1])), setNames(base[-1], paste0("a", names(base)[-1])), list(mdisp = "log"))
 })
 
 ## apply_gate: sets to NA every output of a gene whose contrast is not defined. out is the list of one gene's columns (boot_contrasts_one() or
@@ -4056,7 +4056,38 @@ equiv_boot_p <- function(x, delta) {
 ## .CLASS.QUANTITIES: the log2 quantities that are classified (Section 3) and get equivalence p-values (_pe) against the margin of each (CLASS.MARGIN). .CMT.SOURCE:
 ## the source mode of the cis minus trans contrast of each, from the partition of the quantity (cis and trans of disp, bsize and kbal come from their own
 ## partitions, .DISP_SOURCE, .BSIZE_SOURCE, .KBAL_SOURCE).
-.CLASS.QUANTITIES <- c("mean", "disp", "bsize", "kbal")
+.CLASS.QUANTITIES <- c("mean", "disp", "bsize", "kbal", "mdisp")
+## .trend_group: the group of a contrast dataset for the mean-adjusted dispersion: Pc and Pe the parents, Hc and He every dataset of that hybrid allele.
+.trend_group <- function(grp) if (grp == "MIX.SC") "Pc" else if (grp == "MIX.SE") "Pe" else if (grepl(".SC", grp, fixed = TRUE)) "Hc" else "He"
+
+## .trend_adjust: the dispersions of one replicate divided by 2^trend, the group's fitted log2 phi at the group's own log2 mu (linear interpolation on the
+## trend's grid, held at its ends), so that log2 of the result is the residual of log2 phi from its group's trend. A zero dispersion stays zero; a zero mean
+## takes the trend's lower end. Used for the observed fits and every replicate (boot_contrasts_one(trend = )).
+.trend_adjust <- function(gv_mu, gv_phi, trend) {
+  setNames(lapply(names(gv_phi), function(k) {
+    tr <- trend[[.trend_group(k)]]; x <- suppressWarnings(log2(gv_mu[[k]]))
+    if (!is.finite(x)) x <- if (is.na(x)) NA_real_ else min(tr$x)
+    gv_phi[[k]] / 2^approx(tr$x, tr$y, xout = x, rule = 2)$y }), names(gv_phi))
+}
+
+## mdisp_trend_fit: the trend of log2 phi in log2 mu across genes in one group (fit: a CONTRAST.FITS table with MU and DISP), from the genes with phi > 0, by
+## robust local quadratic regression (loess, family "symmetric", span), returned as its values on an evenly spaced grid of n_grid points over the genes' range
+## of log2 mu (list(x, y)), which .trend_adjust() interpolates and holds at its ends. Fitted once on the observed fits of each group and held fixed in every
+## replicate, so the residual of a contrast is the contrast of the residuals and the intervals treat the trend as known. Each group has its own trend, so any
+## rise of the trend shared by the hybrid alleles is removed with it (Methods: Mean-adjusted dispersion).
+mdisp_trend_fit <- function(fit, span = 0.5, n_grid = 200) {
+  stopifnot(all(c("MU", "DISP") %in% names(fit)), is.numeric(span), span > 0, span <= 1, n_grid >= 10)
+  ok <- is.finite(fit$MU) & fit$MU > 0 & is.finite(fit$DISP) & fit$DISP > 0
+  stopifnot("too few genes with phi > 0 for the trend" = sum(ok) >= 50)
+  x <- log2(fit$MU[ok]); y <- log2(fit$DISP[ok])
+  lo <- stats::loess(y ~ x, span = span, degree = 2, family = "symmetric")
+  gx <- seq(min(x), max(x), length.out = n_grid)
+  list(x = gx, y = as.vector(predict(lo, data.frame(x = gx))))
+}
+
+## .SUPP.QUANTITIES: classified quantities reported as a supplement. Their tests do not decide how many replicates a gene receives (stage_unsettled()).
+## mdisp is the mean-adjusted dispersion, log2 phi minus a trend of log2 phi in log2 mu fitted once for each group (mdisp_trend_fit(), .trend_adjust()).
+.SUPP.QUANTITIES <- "mdisp"
 ## .MARGIN.SENS: the multiples of the margin at which every equivalence test is also stored (_pe_lo, _pe_hi), so the classes can be rebuilt locally at a
 ## smaller and a larger margin (Section 3, CLASS.COUNTS.MARGIN): for phi about log2(1.11) and log2(1.23) beside log2(1.15). Only the main margin decides
 ## staging, so the sensitivity classes may rest on fewer replicates where a split is close to its cutoff.
@@ -4180,7 +4211,7 @@ equiv_boot_p <- function(x, delta) {
 ## needs more replicates forces no dispersion refits. boot_family_cols() picks a family's bootstrap columns (SE, interval, sign-test and equivalence p-values,
 ## and for the dispersion family the degrees of dominance and the fit-status counts) from a table of boot_contrasts_one() output, the cis minus trans contrast
 ## (cmt) included; the estimates are the observed contrasts and stay as they are.
-.BOOT.FAMILIES <- list(mean = "mean", disp = setdiff(names(.NB.QUANTITIES), "mean"))
+.BOOT.FAMILIES <- list(mean = "mean", disp = c(setdiff(names(.NB.QUANTITIES), "mean"), "mdisp"))
 boot_family_cols <- function(nm, family = names(.BOOT.FAMILIES)) {
   family <- match.arg(family)
   q <- .BOOT.FAMILIES[[family]]
@@ -4215,15 +4246,15 @@ boot_family_cols <- function(nm, family = names(.BOOT.FAMILIES)) {
 ## for each classified quantity of the family and each scheme the split tests of the gene's current branch (.two_test_branch() from the current q-values),
 ## each within its branch as classify_two_test() adjusts it: the equivalence tests of X and Y in the neither branch, that of Y (X only) or X (Y only), and
 ## the sign and equivalence tests of X - Y (one sign) or X + Y (opposite signs). A clearly significant, clearly equivalent or clearly null test stops at the
-## stage it reached. eps is the Monte Carlo error level of the bound (STAGE.EPS). B_only (optional) restricts the result to the genes whose family ran B_only
+## stage it reached. The supplementary quantities (.SUPP.QUANTITIES) decide nothing. eps is the Monte Carlo error level of the bound (STAGE.EPS). B_only (optional) restricts the result to the genes whose family ran B_only
 ## replicates, so a stage continues only the genes that reached the stage before it.
 stage_unsettled <- function(bc, family, eps, sig = 0.05, B_only = NULL) {
   nb <- bc[[paste0("n_boot_", family)]]
   stopifnot(!is.null(nb), is.numeric(eps), length(eps) == 1, eps > 0, eps < 1)
   all_g <- rep(TRUE, nrow(bc)); hit <- rep(FALSE, nrow(bc))
   pc <- grep("_p$", boot_family_cols(names(bc), family), value = TRUE)
-  for (k in pc[!grepl("_cmt_p$", pc)]) hit <- hit | .mc_unsettled(bc[[k]], nb, 2, all_g, eps, sig)
-  for (q in intersect(.CLASS.QUANTITIES, .BOOT.FAMILIES[[family]])) for (sc in names(.TWO.TEST.LABELS)) {
+  for (k in pc[!grepl("_cmt_p$", pc) & !startsWith(pc, paste0(.SUPP.QUANTITIES, "_"))]) hit <- hit | .mc_unsettled(bc[[k]], nb, 2, all_g, eps, sig)
+  for (q in setdiff(intersect(.CLASS.QUANTITIES, .BOOT.FAMILIES[[family]]), .SUPP.QUANTITIES)) for (sc in names(.TWO.TEST.LABELS)) {
     cl <- .two_test_cols(q, sc); lab <- .TWO.TEST.LABELS[[sc]]
     need <- c(paste0(cl, "_est"), paste0(cl[c("x", "y")], "_p"), paste0(cl[c("s", "o")], "_p"), paste0(cl, "_pe"))
     stopifnot("the split tests need the equivalence columns and the shifted contrasts (gene_boot.R stage 2 with CLASS.MARGIN)" = all(need %in% names(bc)))
@@ -4303,13 +4334,18 @@ load_stage_blocks <- function(stage, n_array, key, objects, dir = OUTPUT.DIR) {
 ## the shared shift. Delta_dom (mid) is tested against half the margin, so that X + Y = 2 Delta_dom gets the margin, as X - Y and every other split do.
 ## family (the staged bootstrap) picks the columns returned: "all" every column, "mean" the mean contrasts alone (refitting the means only, with the ratio
 ## estimate), "disp" the dispersion family (boot_family_cols()); n_boot records the number of replicates.
-boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, methods = "NB", shift = NULL, family = c("all", "mean", "disp"), margin = NULL) {
+boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, methods = "NB", shift = NULL, family = c("all", "mean", "disp"), margin = NULL,
+                               trend = NULL) {
   family <- match.arg(family)
   stopifnot(all(methods %in% c("NB", "weighted")), "NB" %in% methods, is.list(etas), all(.CONTRAST.GROUPS %in% names(etas)),
             is.null(shift) || (is.numeric(shift) && !is.null(names(shift))),
-            is.null(margin) || (is.numeric(margin) && all(.CLASS.QUANTITIES %in% names(margin)) && all(is.finite(margin[.CLASS.QUANTITIES]) & margin[.CLASS.QUANTITIES] > 0)),
-            inherits(draws, "draw_plan") || is.list(draws), !("weighted" %in% methods && family != "all"))
+            is.null(margin) || (is.numeric(margin) && all(.CLASS.QUANTITIES %in% names(margin)) && all(is.finite(margin) & margin > 0)),
+            inherits(draws, "draw_plan") || is.list(draws), !("weighted" %in% methods && family != "all"),
+            is.null(trend) || (is.list(trend) && all(c("Pc", "Pe", "Hc", "He") %in% names(trend))))
   do_w <- "weighted" %in% methods; fit_disp <- family != "mean"
+  ## the mean-adjusted dispersion (mdisp) with the group trends: the dispersion contrasts of every mode on phi / 2^trend(log2 mu), so on the log2 scale
+  ## log2 phi minus each group's trend at its own mean, with the same product-form signs; it carries no shared shift, since each group has its own trend
+  do_m <- !is.null(trend) && fit_disp; mcols <- paste0("disp_", .OUT_MODES); mnames <- paste0("mdisp_", .OUT_MODES)
   B <- if (inherits(draws, "draw_plan")) draws$B else length(draws)
   grp_all <- .CONTRAST.GROUPS; hyb <- grp_all[startsWith(grp_all, "HY")]; cn <- .ALL.CONTRAST.NAMES
   xi <- if (is.null(shift)) NULL else if (g %in% names(shift)) unname(shift[[g]]) else NA_real_
@@ -4317,6 +4353,7 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
   scale_hyb <- function(gv, x) { gv[hyb] <- lapply(gv[hyb], function(v) v * 2^(-x)); gv }
   D <- matrix(NA_real_, B, length(cn), dimnames = list(NULL, cn)); SG <- D; DW <- if (do_w) D; DA <- if (!is.null(xi)) D; SA <- DA
   CS <- matrix(NA_real_, B, length(.CLASS.QUANTITIES), dimnames = list(NULL, .CLASS.QUANTITIES))
+  MD <- matrix(NA_real_, B, length(mnames), dimnames = list(NULL, mnames)); MS <- MD
   fs <- matrix(0L, length(grp_all), 3, dimnames = list(grp_all, c("fit", "bnd", "fail")))
   nas <- setNames(as.list(rep(NA_real_, length(grp_all))), grp_all)
   for (b in seq_len(B)) {
@@ -4333,7 +4370,9 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
       gv.mu <- lapply(setNames(grp_all, grp_all), function(grp) { ix <- d[[.DRAW.KEY[[grp]]]]; .ratio_mean(mats[[grp]][g, ix], expos[[grp]][ix]) })
       gv.bf <- nas
     }
-    D[b, ] <- .all_contrasts(gv.mu, gv.bf); SG[b, ] <- .all_signs(gv.mu, gv.bf, D[b, ]); CS[b, ] <- .cmt_signs(gv.mu, gv.bf)
+    D[b, ] <- .all_contrasts(gv.mu, gv.bf); SG[b, ] <- .all_signs(gv.mu, gv.bf, D[b, ]); cs <- .cmt_signs(gv.mu, gv.bf); CS[b, names(cs)] <- cs
+    if (do_m) { pa <- .trend_adjust(gv.mu, gv.bf, trend); am <- .all_contrasts(gv.mu, pa)
+      MD[b, ] <- am[mcols]; MS[b, ] <- .all_signs(gv.mu, pa, am)[mcols]; CS[b, "mdisp"] <- .cmt_signs(gv.mu, pa)[["disp"]] }
     if (!is.null(xi)) { sb <- scale_hyb(gv.bf, xi); DA[b, ] <- .all_contrasts(gv.mu, sb); SA[b, ] <- .all_signs(gv.mu, sb, DA[b, ]) }
     if (do_w) {
       gv.w <- lapply(setNames(grp_all, grp_all), function(grp) { ix <- d[[.DRAW.KEY[[grp]]]]
@@ -4345,6 +4384,7 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
   ## rest of the contrast's columns.
   fv <- fit_group_values(fits[grp_all], g)
   o <- .all_contrasts(fv$mu, fv$disp)
+  om <- if (do_m) setNames(.all_contrasts(fv$mu, .trend_adjust(fv$mu, fv$disp, trend))[mcols], mnames) else NULL
   if (!is.null(xi)) oa <- .all_contrasts(fv$mu, scale_hyb(fv$disp, xi))
   if (do_w) {
     fw <- lapply(setNames(grp_all, grp_all), function(grp) unname(fit_dispersion(mats[[grp]][g, ], expos[[grp]], eta_at(grp, NULL), "weighted")[["disp"]]))
@@ -4366,7 +4406,7 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
   ## The margin of a contrast that the classes test for equivalence: total, cis and trans, and the hybrid against the parents, before and after the shared
   ## shift (the unshifted classes are a supplement). Every split contrast X +- Y of every scheme gets the margin of its quantity; Delta_dom is (X + Y) / 2 in
   ## both inheritance schemes, so it is tested against half the margin.
-  dlt <- function(q, md) if (is.null(margin) || !q %in% .CLASS.QUANTITIES || !md %in% c("total", "cis", "trans", .DOM.MODES)) NULL else
+  dlt <- function(q, md) if (is.null(margin) || !q %in% names(margin) || !md %in% c("total", "cis", "trans", .DOM.MODES)) NULL else
     unname(margin[[q]]) * (if (md == "mid") 0.5 else 1)
   cor_fin <- function(x, y) { ok <- is.finite(x) & is.finite(y); if (sum(ok) > 2) cor(x[ok], y[ok]) else NA_real_ }
   for (md in .OUT_MODES) {
@@ -4383,6 +4423,7 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
     ## cor_<md>: correlation of the mean and disp bootstrap draws. Every hybrid dataset of a replicate is built from the same resampled cell IDs
     ## (make_draws()), and the parents are shared, so the mean contrast of a mode and the disp contrast of its source mode share cells (Methods Appendix F).
     ## NA only when fewer than three draws give finite values for both.
+    if (do_m) put(paste0("mdisp_", md), om[[paste0("mdisp_", md)]], MD[, paste0("mdisp_", md)], TRUE, MS[, paste0("mdisp_", md)], dlt("mdisp", md))
     out[[paste0("cor_", md)]] <- cor_fin(D[, paste0("mean_", md)], D[, paste0("disp_", md)])
     if (do_w) out[[paste0("wcor_", md)]] <- cor_fin(D[, paste0("mean_", md)], DW[, paste0("disp_", md)])
   }
@@ -4392,9 +4433,11 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
   out <- apply_gate(out, if (is.null(gates)) NULL else gates[g, ])
   ## cis minus trans of the classified quantities, from the gated cis and trans: defined when both are. Its replicate values are the differences of the cis and
   ## trans replicates and its sides of zero come from the product form (.cmt_signs()); it carries no shift, which cancels between cis and trans.
+  oo <- c(o, om); DD <- cbind(D, MD)
   for (q in .CLASS.QUANTITIES) {
+    if (!paste0(q, "_cis_est") %in% names(out)) next                    # a quantity this call does not compute (mdisp without a trend)
     nm <- paste0(q, "_cmt"); ok <- !is.na(out[[paste0(q, "_cis_est")]]) && !is.na(out[[paste0(q, "_trans_est")]])
-    put(nm, if (ok) o[[paste0(q, "_cis")]] - o[[paste0(q, "_trans")]] else NA_real_, D[, paste0(q, "_cis")] - D[, paste0(q, "_trans")], TRUE, CS[, q],
+    put(nm, if (ok) oo[[paste0(q, "_cis")]] - oo[[paste0(q, "_trans")]] else NA_real_, DD[, paste0(q, "_cis")] - DD[, paste0(q, "_trans")], TRUE, CS[, q],
         if (is.null(margin)) NULL else unname(margin[[q]]))
     if (!ok) for (s in c("se", "lo", "hi")) out[[paste0(nm, "_", s)]] <- NA_real_
   }
@@ -4409,7 +4452,7 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
     }
   }
   keep <- switch(family, all = names(out), mean = c("gene", "n_boot", grep("^mean_", names(out), value = TRUE)),
-                 disp = c("gene", "n_boot", grep("^(a?(disp|rdisp|rtheta|bsize|rbsize|kbal|rkbal)_|kt?_|fs_)", names(out), value = TRUE)))
+                 disp = c("gene", "n_boot", grep("^(a?(disp|rdisp|rtheta|bsize|rbsize|kbal|rkbal)_|mdisp_|kt?_|fs_)", names(out), value = TRUE)))
   data.frame(out[keep], row.names = NULL, check.names = FALSE)
 }
 
