@@ -46,15 +46,16 @@ for (d in c(INPUT.DIR, OUTPUT.DIR, CHECKPOINT.DIR, CONSOLE.DIR, TABLE.DIR,
 # and the figures label bars by sub-label under a group heading (class_count_barplot()). An open split is "inconclusive", as when neither primary test
 # differs. In regulation the groups follow the primary tests, and an inconclusive class sits beside its resolved class and next to its mirror (Cis: only,
 # Cis: trans inconclusive, Trans: cis inconclusive, Trans: only). In inheritance the groups follow the direction of the hybrid, from Sc to Se: the degree of
-# dominance toward a parent is the sub-label (complete; complete or partial; partial), with additive and inconclusive genes between the parents. An
-# inconclusive or partial class takes a lighter or greyer tint of the colour of its group.
+# dominance toward a parent is the sub-label (complete; complete or partial; partial), with additive and inconclusive genes between the parents, and
+# Overdominant and Underdominant are single classes. An inconclusive or partial class takes a lighter or greyer tint of the colour of its group. Trans
+# inheritance uses the classes of inheritance (TDOM.CLASS).
 REG.CLASS <- c("No difference: conserved", "No difference: inconclusive", "Cis: only", "Cis: trans inconclusive", "Trans: cis inconclusive", "Trans: only",
                "Cis + trans: cis", "Cis + trans: equal", "Cis + trans: trans", "Cis + trans: inconclusive",
                "Opposing: compensatory", "Opposing: cis x trans", "Opposing: inconclusive")
 DOM.CLASS <- c("No difference: conserved", "No difference: inconclusive", "Sc dominant: complete", "Sc dominant: complete or partial", "Sc dominant: partial",
                "Between parents: additive", "Between parents: inconclusive", "Se dominant: partial", "Se dominant: complete or partial", "Se dominant: complete",
-               paste0(rep(c("Overdominant", "Underdominant"), each = 3), ": ", c("parents alike", "parents differ", "parents inconclusive")))
-TDOM.CLASS <- sub("parents (alike|inconclusive)", "trans \\1", sub("parents differ", "trans differs", DOM.CLASS))
+               "Overdominant", "Underdominant")
+TDOM.CLASS <- DOM.CLASS
 # The groups of the classes (CLASS.TABLE$group). Co-expression pairs, which carry no equivalence tests, are classed into the regulatory groups without the
 # inconclusive split, and by the k-interval inheritance scheme (classify_dom()) with its own classes.
 REG.GROUP <- c("No difference", "Cis", "Trans", "Cis + trans", "Opposing")
@@ -71,7 +72,7 @@ COLOR.LIST.1 <- setNames(c("#D4D4CF", "#ECECE7", "#A3201E", "#D59A99", "#9AAFCB"
 # Inheritance classes: each parent's colour for its dominance, a light tint for complete or partial and a greyer shade for partial, grey between the
 # parents, plum for overdominance and pink for underdominance; inconclusive classes are tints. Trans inheritance uses the same colours in the same order.
 COLOR.LIST.2 <- setNames(c("#D4D4CF", "#ECECE7", SPECIES.COLOR[["Sc"]], "#DDB1A7", "#A06F61", "#8C8C86", "#B8B8B2", "#657B80", "#A8BCC3", SPECIES.COLOR[["Se"]],
-                           "#7A2E4E", "#552036", "#C3A0AF", "#D9A7BF", "#BC829D", "#EDD7E2"), DOM.CLASS)
+                           "#7A2E4E", "#D9A7BF"), DOM.CLASS)
 COLOR.LIST.2T <- setNames(unname(COLOR.LIST.2), TDOM.CLASS)
 # Co-expression pairs: the group colours of the regulatory classes; partially dominant pairs take the colour of the dominant class toward the same parent.
 COLOR.LIST.COEXPR.REG <- setNames(unname(COLOR.LIST.1[c("No difference: conserved", "Cis: only", "Trans: only", "Cis + trans: equal", "Opposing: compensatory")]), COEXPR.REG.CLASS)

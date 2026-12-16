@@ -880,15 +880,18 @@ fig_pdf <- function(path, width, height, useDingbats = FALSE) {
 
 ## class_count_barplot: number of genes (or pairs, via ylab) in each class of cls, bars colored by class.
 ## With levels written "<group>: <sub-label>" (the two-test classes), each bar is labelled by its sub-label and each run of bars of one group by the group
-## name beneath them, over a rule that spans the run (broken onto one word per line when it is wider than its bars); other levels are labelled as they are.
+## name beneath them, over a rule that spans the run (broken onto one word per line when it is wider than its bars); a level with no sub-label (a group of
+## one class, such as Overdominant) carries its own name on the bar and no heading. Levels with no "<group>: " at all (co-expression pairs) are labelled as
+## they are.
 class_count_barplot <- function(cls, levels, cols, main, ylab = "# of genes") {
   tab <- table(factor(cls, levels = levels))
-  if (!all(grepl(": ", levels, fixed = TRUE))) return(invisible(barplot(tab, col = cols, las = 2, ylab = ylab, border = NA, main = main)))
-  grp <- sub(": .*$", "", levels); lab <- sub("^[^:]*: ", "", levels)
+  if (!any(grepl(": ", levels, fixed = TRUE))) return(invisible(barplot(tab, col = cols, las = 2, ylab = ylab, border = NA, main = main)))
+  sub_ok <- grepl(": ", levels, fixed = TRUE); grp <- sub(": .*$", "", levels); lab <- ifelse(sub_ok, sub("^[^:]*: ", "", levels), levels)
   bp <- barplot(tab, col = cols, las = 2, ylab = ylab, border = NA, main = main, names.arg = lab)
   line <- max(strwidth(lab, units = "inches", cex = par("cex.axis"))) / par("csi") + 1.3
   r <- rle(grp); end <- cumsum(r$lengths); start <- end - r$lengths + 1
   for (k in seq_along(r$values)) {
+    if (!any(sub_ok[start[k]:end[k]])) next
     axis(1, at = c(bp[start[k]] - 0.4, bp[end[k]] + 0.4), labels = FALSE, line = line, tck = 0)
     g <- r$values[k]; if (strwidth(g, units = "user", cex = 0.75) > bp[end[k]] - bp[start[k]] + 0.8) g <- gsub(" ", "\n", g, fixed = TRUE)
     mtext(g, side = 1, line = line + 0.3, at = mean(bp[start[k]:end[k]]), cex = 0.75, padj = 1)
@@ -1446,21 +1449,21 @@ dom_col <- function(q, md) if (md %in% .SHIFT.QUANTITIES[[q]]) paste0("a", q, "_
 ## "<group>: <sub-label>", and its group is the text before the colon. In regulation the groups follow the primary tests (Cis, Trans, Cis + trans,
 ## Opposing); in inheritance they follow the direction of the hybrid, so every class in which the hybrid leans toward Sc sits under "Sc dominant" with its
 ## degree of dominance as the sub-label: complete (the hybrid equals Sc), partial (it differs from both parents and lies closer to Sc), or complete or partial
-## (it differs from Se and is neither shown equal to nor shown different from Sc). An open split is "inconclusive", as when neither primary differs. "%OU"
-## stands for Overdominant (X > 0, the hybrid above both parents) or Underdominant. Sc is the Pc parent and Se the Pe parent; in trans inheritance the
-## classes describe the hybrid trans environment (Sc dominant: it acts as that of Pc).
+## (it differs from Se and is neither shown equal to nor shown different from Sc). An open split is "inconclusive", as when neither primary differs.
+## Over- and underdominance take no split: the hybrid lies beyond both parents ("%OU", Overdominant when X > 0, the hybrid above both, else Underdominant),
+## and whether the parents differ is the total (or trans) test of the regulation scheme. Inheritance and trans inheritance share their labels. Sc is the Pc
+## parent and Se the Pe parent; in trans inheritance the classes describe the hybrid trans environment (Sc dominant: it acts as that of Pc).
 .TWO.TEST.LABELS <- local({
-  inh <- function(same) c(neither_eq = "No difference: conserved", neither_u = "No difference: inconclusive", x_eq = "Sc dominant: complete",
-                          x_u = "Sc dominant: complete or partial", y_eq = "Se dominant: complete", y_u = "Se dominant: complete or partial",
-                          same_eq = paste0("%OU: ", same[1]), same_x = paste0("%OU: ", same[2]), same_y = paste0("%OU: ", same[2]), same_u = paste0("%OU: ", same[3]),
-                          opposite_eq = "Between parents: additive", opposite_x = "Sc dominant: partial", opposite_y = "Se dominant: partial",
-                          opposite_u = "Between parents: inconclusive")
+  inh <- c(neither_eq = "No difference: conserved", neither_u = "No difference: inconclusive", x_eq = "Sc dominant: complete",
+           x_u = "Sc dominant: complete or partial", y_eq = "Se dominant: complete", y_u = "Se dominant: complete or partial",
+           same_eq = "%OU", same_x = "%OU", same_y = "%OU", same_u = "%OU",
+           opposite_eq = "Between parents: additive", opposite_x = "Sc dominant: partial", opposite_y = "Se dominant: partial",
+           opposite_u = "Between parents: inconclusive")
   list(regulation = c(neither_eq = "No difference: conserved", neither_u = "No difference: inconclusive", x_eq = "Cis: only", x_u = "Cis: trans inconclusive",
                       y_eq = "Trans: only", y_u = "Trans: cis inconclusive", same_eq = "Cis + trans: equal", same_x = "Cis + trans: cis",
                       same_y = "Cis + trans: trans", same_u = "Cis + trans: inconclusive", opposite_eq = "Opposing: compensatory",
                       opposite_x = "Opposing: cis x trans", opposite_y = "Opposing: cis x trans", opposite_u = "Opposing: inconclusive"),
-       inheritance = inh(c("parents alike", "parents differ", "parents inconclusive")),
-       trans_inh = inh(c("trans alike", "trans differs", "trans inconclusive")))
+       inheritance = inh, trans_inh = inh)
 })
 
 ## .two_test_branch: the branch of every gene from the q-values (qx, qy) and estimates (ex, ey) of the two primary contrasts: neither, x (X only), y (Y only),
@@ -4144,13 +4147,15 @@ stage_unsettled <- function(bc, family, eps, sig = 0.05, B_only = NULL) {
   pc <- grep("_p$", boot_family_cols(names(bc), family), value = TRUE)
   for (k in pc[!grepl("_cmt_p$", pc)]) hit <- hit | .mc_unsettled(bc[[k]], nb, 2, all_g, eps, sig)
   for (q in intersect(.CLASS.QUANTITIES, .BOOT.FAMILIES[[family]])) for (sc in names(.TWO.TEST.LABELS)) {
-    cl <- .two_test_cols(q, sc)
+    cl <- .two_test_cols(q, sc); lab <- .TWO.TEST.LABELS[[sc]]
     need <- c(paste0(cl, "_est"), paste0(cl[c("x", "y")], "_p"), paste0(cl[c("s", "o")], "_p"), paste0(cl, "_pe"))
     stopifnot("the split tests need the equivalence columns and the shifted contrasts (gene_boot.R stage 2 with CLASS.MARGIN)" = all(need %in% names(bc)))
     br <- .two_test_branch(p.adjust(bc[[paste0(cl[["x"]], "_p")]], "BH"), p.adjust(bc[[paste0(cl[["y"]], "_p")]], "BH"), bc[[paste0(cl[["x"]], "_est")]],
                            bc[[paste0(cl[["y"]], "_est")]], sig)
     split <- list(c("neither", "x", "pe"), c("neither", "y", "pe"), c("x", "y", "pe"), c("y", "x", "pe"),
                   c("same", "s", "p"), c("same", "s", "pe"), c("opposite", "o", "p"), c("opposite", "o", "pe"))
+    ## a branch whose classes do not depend on its split (over- and underdominance) has no split test that decides a call
+    split <- Filter(function(t) length(unique(lab[paste0(t[1], c("_eq", "_u", if (t[1] %in% c("same", "opposite")) c("_x", "_y")))])) > 1, split)
     for (t in split) hit <- hit | .mc_unsettled(bc[[paste0(cl[[t[2]]], "_", t[3])]], nb, if (t[3] == "p") 2 else 1, br %in% t[1], eps, sig)
   }
   if (!is.null(B_only)) hit <- hit & nb == B_only
