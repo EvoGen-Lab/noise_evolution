@@ -3,11 +3,9 @@
 ### Functions of the tests of why the data depart from the NB (handoff "tests of why the data depart from the NB", tests T0 to T12),
 ### sourced after R/functions.R and R/functions_checks.R by analysis/checks/artefact_tests.R and cluster/scripts/artefact_null_grid.R.
 ### Groups are Pc, Pe, Hc and He; every fit is the pipeline's Cox-Reid NB fit (fit_dispersion()) with the group's library split correction unless stated:
-### eta is 0 for a parent and one split variance per cell for a hybrid allele (split_eta()), subset with the cells of every fit (.eta_at()).
+### eta is 0 for a parent and one split variance per cell for a hybrid allele (split_eta()), subset with the cells of every fit (.eta_at(), in
+### R/functions_checks.R).
 ###############################################################
-
-## .eta_at: the split variances of the cells ix of a fit: eta itself when it is one value for every cell (0 for a parent), eta[ix] otherwise.
-.eta_at <- function(eta, ix) if (length(eta) > 1) eta[ix] else eta
 
 ## BOUND.CRIT: the critical value of the likelihood bounds of dispersion_bound_stats(), twice the fall in the adjusted log-likelihood from its maximum: 2.71,
 ## the 0.90 quantile of a chi-square with one degree of freedom, which makes each bound one-sided 95%.
@@ -20,8 +18,7 @@ BOUND.CRIT <- qchisq(0.90, 1)
 ## the mean fitted count per cell. Both bounds take the library split correction like the estimate: the split bias at the bound,
 ## sum(eta M^2 / F^2) / (2 sum I(M, p)) with F = 1 + p M (nb_cell_info()), is subtracted and the result truncated at zero (eta: 0 or one value per cell); the
 ## fall comes from the fitted likelihood. A gene with no counts gives bounds 0, too few cells NA. fit is the fit_dispersion() result for these counts when the
-## caller already has it. The pipeline tests contrasts by the bootstrap sign test and does not use these bounds; the artefact tests use the lower bound as a
-## bootstrap-free marker of a dispersion above zero (bound_pos).
+## caller already has it. The artefact tests use the lower bound as a bootstrap-free marker of a dispersion above zero (bound_pos).
 dispersion_bound_stats <- function(y, expo, eta = 0, crit = BOUND.CRIT, fit = NULL) {
   out <- c(lrt = NA_real_, disp_lower = NA_real_, disp_upper = NA_real_, mbar = NA_real_)
   keep <- is.finite(y) & is.finite(expo) & expo > 0
@@ -53,7 +50,6 @@ dispersion_bound_stats <- function(y, expo, eta = 0, crit = BOUND.CRIT, fit = NU
   c(lrt = lrt, disp_lower = correct(lower), disp_upper = correct(upper), mbar = mean(m))
 }
 
-
 ## ART.GROUPS: the four groups of every test, in the order of the Section 1 matrices.
 ART.GROUPS <- c("Pc", "Pe", "Hc", "He")
 
@@ -66,22 +62,27 @@ art_trim_idx <- function(y, e, frac) order(y / e, decreasing = TRUE)[seq_len(max
 ##   log2_trim            log2(phi without the trimmed cells / phi), -Inf when the trimmed phi is 0 (kept and ranked), NA when phi is 0 (T0a);
 ##   excess_frac          the share of the excess sum((y - M)^2 - M) over all cells, M from the all-cells fit, carried by the trimmed cells; NA when the
 ##                        total excess is not positive (T0b);
-##   strat1..3, mstrat1..3  log2(phi in depth tercile s / phi) and the expected count per cell in that tercile (terc gives each cell's tercile; T3);
+##   strat1..3, mstrat1..3  log2(phi in depth tercile s / phi) and the expected count per cell in that tercile (terc gives each cell's tercile; T3),
+##                        NA when strata is FALSE;
 ##   thin_log2phi, thin_mu_ratio  log2(phi of the thinned counts / phi) and the ratio of the means, when y_thin and e_thin are given (T7a); eta_thin is the
 ##                        split variances of the thinned cells (the libraries thin with the counts), eta when the offsets are kept.
-## The trimmed cell indices are returned as attribute "trim".
-art_gene_stats <- function(y, e, eta, frac, terc, y_thin = NULL, e_thin = NULL, eta_thin = eta) {
+## The trimmed cell indices are returned as attribute "trim" and the all-cells fit (fit_dispersion() output) as attribute "fit".
+art_gene_stats <- function(y, e, eta, frac, terc, y_thin = NULL, e_thin = NULL, eta_thin = eta, strata = TRUE) {
   f <- fit_dispersion(y, e, eta); phi <- f[["disp"]]; mu <- f[["mu"]]
   tr <- art_trim_idx(y, e, frac); ft <- fit_dispersion(y[-tr], e[-tr], .eta_at(eta, -tr))
   l2 <- function(a, b) if (!is.finite(a) || !is.finite(b) || b <= 0) NA_real_ else if (a <= 0) -Inf else log2(a / b)
   M <- mu * e; ex <- (y - M)^2 - M
-  st <- vapply(1:3, function(s) l2(fit_dispersion(y[terc == s], e[terc == s], .eta_at(eta, terc == s))[["disp"]], phi), numeric(1))
+  st <- ms <- rep(NA_real_, 3)
+  if (strata) {
+    st <- vapply(1:3, function(s) l2(fit_dispersion(y[terc == s], e[terc == s], .eta_at(eta, terc == s))[["disp"]], phi), numeric(1))
+    ms <- vapply(1:3, function(s) mu * mean(e[terc == s]), numeric(1))
+  }
   out <- c(mu = mu, mbar = mu * mean(e), phi = phi, log2_trim = l2(ft[["disp"]], phi),
            excess_frac = if (sum(ex) > 0) sum(ex[tr]) / sum(ex) else NA_real_,
-           strat1 = st[1], strat2 = st[2], strat3 = st[3], mstrat1 = mu * mean(e[terc == 1]), mstrat2 = mu * mean(e[terc == 2]), mstrat3 = mu * mean(e[terc == 3]),
+           strat1 = st[1], strat2 = st[2], strat3 = st[3], mstrat1 = ms[1], mstrat2 = ms[2], mstrat3 = ms[3],
            thin_log2phi = NA_real_, thin_mu_ratio = NA_real_)
   if (!is.null(y_thin)) { fh <- fit_dispersion(y_thin, e_thin, eta_thin); out[["thin_log2phi"]] <- l2(fh[["disp"]], phi); out[["thin_mu_ratio"]] <- fh[["mu"]] / mu }
-  attr(out, "trim") <- tr
+  attr(out, "trim") <- tr; attr(out, "fit") <- f
   out
 }
 
@@ -139,17 +140,18 @@ art_null_chunk <- function(genes, mats, expos, eta, frac, terc, R, R4, R11, thin
     if (!is.finite(mu) || mu <= 0) next
     sims <- matrix(NA_real_, R, length(ob)); colnames(sims) <- names(ob)
     for (r in seq_len(R)) {
-      ys <- rpois(n, e * mu * rgamma1(n, if (is.finite(phi)) phi else 0))
+      ys <- rpois(n, e * mu * sim_pos_factor(n, "gamma", 1, if (is.finite(phi)) phi else 0))
       st <- art_gene_stats(ys, e, eta[[k]], frac, terc[[k]], rbinom(n, ys, thin_p), e)
       sims[r, ] <- st; burden[[k]][r, attr(st, "trim")] <- burden[[k]][r, attr(st, "trim")] + 1L
       if (r <= R4) t4[[length(t4) + 1]] <- c(group = match(k, ART.GROUPS), mbar = ob[["mbar"]], art_nb_models(ys, e))
       if (r <= R11) t11[[length(t11) + 1]] <- c(group = match(k, ART.GROUPS), mbar = ob[["mbar"]], art_influence(ys, e, eta[[k]]))
     }
     q <- function(v) { v <- v[!is.na(v)]; if (length(v) < 5) rep(NA_real_, 4) else c(mean(v[is.finite(v)]), quantile(v, c(0.05, 0.5, 0.95), type = 1, names = FALSE)) }
-    pc <- function(o, v) { v <- v[!is.na(v)]; if (!is.finite(o) && !is.infinite(o) || !length(v)) NA_real_ else mean(v >= o) }
+    pc <- function(o, v) { v <- v[!is.na(v)]; if (is.na(o) || !length(v)) NA_real_ else mean(v >= o) }
+    qt <- q(sims[, "log2_trim"]); qe <- q(sims[, "excess_frac"])
     stats[[length(stats) + 1]] <- data.frame(gene = g, group = k, t(ob),
-      null_trim_mean = q(sims[, "log2_trim"])[1], null_trim_q05 = q(sims[, "log2_trim"])[2], null_trim_q50 = q(sims[, "log2_trim"])[3], null_trim_q95 = q(sims[, "log2_trim"])[4],
-      null_exf_mean = q(sims[, "excess_frac"])[1], null_exf_q05 = q(sims[, "excess_frac"])[2], null_exf_q50 = q(sims[, "excess_frac"])[3], null_exf_q95 = q(sims[, "excess_frac"])[4],
+      null_trim_mean = qt[1], null_trim_q05 = qt[2], null_trim_q50 = qt[3], null_trim_q95 = qt[4],
+      null_exf_mean = qe[1], null_exf_q05 = qe[2], null_exf_q50 = qe[3], null_exf_q95 = qe[4],
       pct_trim = pc(ob[["log2_trim"]], sims[, "log2_trim"]), pct_exf = pc(ob[["excess_frac"]], sims[, "excess_frac"]),
       null_strat1 = median(sims[, "strat1"], na.rm = TRUE), null_strat2 = median(sims[, "strat2"], na.rm = TRUE), null_strat3 = median(sims[, "strat3"], na.rm = TRUE),
       null_thin_log2phi = median(sims[, "thin_log2phi"], na.rm = TRUE), null_thin_mu_ratio = median(sims[, "thin_mu_ratio"], na.rm = TRUE), row.names = NULL)
@@ -182,7 +184,7 @@ art_sim_dataset <- function(fits, expos, genes, scenario, par1 = NA, par2 = NA, 
     for (j in seq_along(genes)) {
       mu <- fits[genes[j], paste0(k, ".mu")]; ph <- if (scenario == "A") phiA[[j]] else fits[genes[j], paste0(k, ".phi")]
       if (!is.finite(mu) || mu <= 0) next
-      a <- rgamma1(n, if (is.finite(ph)) ph else 0)
+      a <- sim_pos_factor(n, "gamma", 1, if (is.finite(ph)) ph else 0)
       if (scenario == "S3") { a <- a / (1 + par1 * (par2 - 1)); a[jack[[k]]] <- a[jack[[k]]] * par2 }
       lam <- if (scenario == "S2") mu * e^par1 * a else mu * e * a
       y <- rpois(n, lam)
@@ -198,14 +200,15 @@ art_sim_dataset <- function(fits, expos, genes, scenario, par1 = NA, par2 = NA, 
 
 ## art_gene_core: the per-gene fits that the signature of a dataset is built from, for one gene: in every group the all-cells Cox-Reid fit (mu, mbar, phi)
 ## with bound_pos (1 when the lower likelihood bound on phi is above zero: phi > 0 and the boundary LRT above BOUND.CRIT, dispersion_bound_stats(); this
-## needs no bootstrap, which these Section 1 checks cannot run), the trimming statistic and excess share (art_gene_stats() without strata or thinning), the linear term a of L6 with its SE,
-## and the disjoint arm (mean on half A, phi on half B). Returns a named vector group.quantity.
+## needs no bootstrap, which these Section 1 checks cannot run; from the same all-cells fit), the trimming statistic and excess share (art_gene_stats()
+## without strata or thinning), the linear term a of L6 with its SE, and the disjoint arm (mean on half A, phi on half B). Returns a named vector
+## group.quantity.
 art_gene_core <- function(g, mats, expos, eta, halves, frac) {
   out <- c()
   for (k in ART.GROUPS) {
     y <- as.numeric(mats[[k]][g, ]); e <- expos[[k]]; A <- halves[[k]]; B <- setdiff(seq_along(e), A)
-    st <- art_gene_stats(y, e, eta[[k]], frac, rep(1:3, length.out = length(e)))
-    cl <- as.numeric(dispersion_bound_stats(y, e, eta[[k]])[["disp_lower"]] > 0)
+    st <- art_gene_stats(y, e, eta[[k]], frac, terc = NULL, strata = FALSE)
+    cl <- as.numeric(dispersion_bound_stats(y, e, eta[[k]], fit = attr(st, "fit"))[["disp_lower"]] > 0)
     le <- linear_excess_gene(1, matrix(y, 1), e)
     out[paste(k, c("mu", "mbar", "phi", "bound_pos", "log2_trim", "excess_frac", "a", "a_se", "mu_A", "phi_B"), sep = ".")] <-
       c(st[c("mu", "mbar", "phi")], cl, st[c("log2_trim", "excess_frac")], le[c("a", "a_se")], sum(y[A]) / sum(e[A]), fit_dispersion(y[B], e[B], .eta_at(eta[[k]], B))[["disp"]])
@@ -216,7 +219,8 @@ art_gene_core <- function(g, mats, expos, eta, halves, frac) {
 ## art_signature: the signature of one dataset (observed or simulated) from art_gene_core() rows (core, genes x columns): by group and mean-count bin the
 ## median trimming statistic and excess share and the median a; per group the Spearman correlation of a with the mean and the trend of log2 phi on log2 mu
 ## across genes (phi > 0); and the own slopes of Delta log2 phi on Delta log2 mu for cis and trans in the same-cell and disjoint arms, on genes whose groups
-## all have phi > 0 and a lower likelihood bound above zero (bound_pos, a bootstrap-free marker of a dispersion above zero), with a gene-bootstrap interval (B draws, indices drawn first).
+## all have phi > 0 and a lower likelihood bound above zero (bound_pos, a bootstrap-free marker of a dispersion above zero), with a gene-bootstrap interval
+## (leak_regression(), B draws, indices drawn first).
 art_signature <- function(core, mbar_breaks, B = 200, seed = 1) {
   bins <- list(); grp <- list()
   for (k in ART.GROUPS) {
@@ -230,20 +234,16 @@ art_signature <- function(core, mbar_breaks, B = 200, seed = 1) {
     grp[[k]] <- data.frame(group = k, spearman_a_mean = suppressWarnings(cor(v("a"), v("mbar"), method = "spearman", use = "complete.obs")),
                            trend_log2phi_on_log2mu = unname(coef(lm(log2(v("phi")[ok]) ~ log2(v("mu")[ok])))[2]), row.names = NULL)
   }
-  lmu <- function(k, q) core[, paste0(k, ".", q)]          # per-genome rates: each allele is offset by its own genome's library
+  core_col <- function(k, q) core[, paste0(k, ".", q)]          # per-genome rates: each allele is offset by its own genome's library
   slopes <- list()
   for (arm in c("same", "disjoint")) {
     qm <- if (arm == "same") "mu" else "mu_A"; qp <- if (arm == "same") "phi" else "phi_B"
-    L <- lapply(setNames(ART.GROUPS, ART.GROUPS), function(k) log2(lmu(k, qm)))
+    L <- lapply(setNames(ART.GROUPS, ART.GROUPS), function(k) log2(core_col(k, qm)))
     P <- lapply(setNames(ART.GROUPS, ART.GROUPS), function(k) ifelse(core[, paste0(k, ".", qp)] > 0 & core[, paste0(k, ".bound_pos")] %in% 1, log2(core[, paste0(k, ".", qp)]), NA_real_))
     for (md in c("cis", "trans")) {
       x <- if (md == "cis") L$Hc - L$He else (L$Pc - L$Pe) - (L$Hc - L$He); y <- if (md == "cis") P$Hc - P$He else (P$Pc - P$Pe) - (P$Hc - P$He)
-      ok <- is.finite(x) & is.finite(y); x <- x[ok]; y <- y[ok]
-      if (length(x) < 10) { slopes[[paste(arm, md)]] <- data.frame(arm = arm, contrast = md, genes = length(x), slope = NA, lo = NA, hi = NA); next }
-      idx <- with_local_seed(seed, lapply(seq_len(B), function(b) sample.int(length(x), length(x), TRUE)))
-      bs <- vapply(idx, function(i) unname(coef(lm(y[i] ~ x[i]))[2]), numeric(1))
-      slopes[[paste(arm, md)]] <- data.frame(arm = arm, contrast = md, genes = length(x), slope = unname(coef(lm(y ~ x))[2]),
-                                             lo = unname(quantile(bs, 0.025)), hi = unname(quantile(bs, 0.975)), row.names = NULL)
+      r <- leak_regression(x, y, y, y, B, seed)
+      slopes[[paste(arm, md)]] <- data.frame(arm = arm, contrast = md, genes = r$genes, slope = r$slope, lo = r$boot_lo, hi = r$boot_hi, row.names = NULL)
     }
   }
   list(bins = do.call(rbind, bins), groups = do.call(rbind, grp), slopes = do.call(rbind, slopes))

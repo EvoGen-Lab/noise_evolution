@@ -22,36 +22,34 @@ CORES <- if (.Platform$OS.type == "windows") 1 else max(1, detectCores() - 1)   
 SEED.MID3 <- 5026
 if (!exists("MID3.REPS"))      MID3.REPS      <- 3     # thinning draws
 if (!exists("MID3.MIN.COUNT")) MID3.MIN.COUNT <- 0.1   # minimum mean count per cell in every unthinned group
+set.seed(SEED.SECTION + 43)
 
 stopifnot("mid_thin_ckpt1.R needs the Section 1 checkpoint" = file.exists(ckpt_path(1)))
 load(ckpt_path(1))      # MIX.SC, MIX.SE, HYB.SC, HYB.SE, SPLIT.ETA
 stopifnot(identical(rownames(MIX.SC), rownames(HYB.SC)), identical(rownames(MIX.SE), rownames(MIX.SC)), identical(rownames(HYB.SE), rownames(HYB.SC)))
 
 ## Genes and thinning fractions
-M3.GENE.IDS <- rownames(MIX.SC)[Reduce(`&`, lapply(list(MIX.SC, MIX.SE, HYB.SC, HYB.SE), function(m) rowMeans(m) >= MID3.MIN.COUNT))]
+M3.GENE.IDS <- informative_genes(list(MIX.SC, MIX.SE, HYB.SC, HYB.SE), MID3.MIN.COUNT)
 M3.P <- c(Pc = median(colSums(HYB.SC)) / median(colSums(MIX.SC)), Pe = median(colSums(HYB.SE)) / median(colSums(MIX.SE)))
 stopifnot("an allele library is not shallower than its parent's; thinning needs p < 1" = all(M3.P > 0 & M3.P < 1))
 cat(sprintf("%d genes; thinning fractions: Pc %.3f, Pe %.3f\n", length(M3.GENE.IDS), M3.P[["Pc"]], M3.P[["Pe"]]))
 
 ## Fits of one group: Cox-Reid phi (split corrected) of every gene, against offsets from the group's own libraries over the reference depth.
-## Offsets as in Section 2: parents library / DEPTH.REF, hybrid alleles the library of their own genome / DEPTH.REF. DEPTH.REF stays the unthinned median parental
-## library, so a thinned parent's offsets scale with its thinning and its fitted mean falls by p while phi is unchanged.
-DEPTH.REF <- median(c(colSums(MIX.SC), colSums(MIX.SE)))
+## Offsets as in Section 2 (library_offsets()): parents library / D, hybrid alleles the library of their own genome / D, with D the median library over all
+## unthinned cells. D stays fixed, so a thinned parent's offsets scale with its thinning and its fitted mean falls by p while phi is unchanged.
+M3.OFF <- library_offsets(colSums(MIX.SC), colSums(MIX.SE), colSums(HYB.SC), colSums(HYB.SE))
 M3.FIT.HYB <- sapply(c(Hc = "Hc", He = "He"), function(k) { m <- if (k == "Hc") HYB.SC else HYB.SE; eta <- if (k == "Hc") SPLIT.ETA$Hc else SPLIT.ETA$He
-  e <- colSums(m) / DEPTH.REF
-  unlist(mclapply(M3.GENE.IDS, function(g) fit_dispersion(as.numeric(m[g, ]), e, eta, "NB")[["disp"]], mc.cores = CORES)) })
+  unlist(mclapply(M3.GENE.IDS, function(g) fit_dispersion(as.numeric(m[g, ]), M3.OFF$expos[[k]], eta, "NB")[["disp"]], mc.cores = CORES)) })
 rownames(M3.FIT.HYB) <- M3.GENE.IDS
-M3.FIT.PAR.FULL <- sapply(c(Pc = "Pc", Pe = "Pe"), function(k) { m <- if (k == "Pc") MIX.SC else MIX.SE; e <- colSums(m) / DEPTH.REF
-  unlist(mclapply(M3.GENE.IDS, function(g) fit_dispersion(as.numeric(m[g, ]), e, 0, "NB")[["disp"]], mc.cores = CORES)) })
+M3.FIT.PAR.FULL <- sapply(c(Pc = "Pc", Pe = "Pe"), function(k) { m <- if (k == "Pc") MIX.SC else MIX.SE
+  unlist(mclapply(M3.GENE.IDS, function(g) fit_dispersion(as.numeric(m[g, ]), M3.OFF$expos[[k]], 0, "NB")[["disp"]], mc.cores = CORES)) })
 rownames(M3.FIT.PAR.FULL) <- M3.GENE.IDS
 
 ## Thinned parental fits, one matrix per draw. Each draw thins the whole matrix (every gene's UMIs, so the libraries and offsets thin with them) on its own stream.
 M3.FIT.PAR.THIN <- lapply(seq_len(MID3.REPS), function(r) with_local_seed(SEED.MID3 + r, {
   out <- sapply(c(Pc = "Pc", Pe = "Pe"), function(k) {
-    m <- if (k == "Pc") MIX.SC else MIX.SE
-    if (inherits(m, "sparseMatrix")) { m <- as(m, "CsparseMatrix"); m@x <- as.numeric(rbinom(length(m@x), as.integer(m@x), M3.P[[k]])); m <- drop0(m) }
-    else m[] <- rbinom(length(m), as.integer(m), M3.P[[k]])
-    e <- colSums(m) / DEPTH.REF
+    m <- thin_counts(if (k == "Pc") MIX.SC else MIX.SE, M3.P[[k]])
+    e <- colSums(m) / M3.OFF$D
     unlist(mclapply(M3.GENE.IDS, function(g) fit_dispersion(as.numeric(m[g, ]), e, 0, "NB")[["disp"]], mc.cores = CORES))
   })
   rownames(out) <- M3.GENE.IDS; out

@@ -1,10 +1,8 @@
 ###############################################################
 ### checks_data.R
-### Data checks of the methods document (docs/methods.md), one block per check ID of the validation handoff: A3, A5, A7 (data arm), A8, B1, B2 (data
-### arm), B6, C1, C2, C3, C6, D9, E4, F1(b, c), F5 and G1, and a local bootstrap of a gene subsample for A4, A6, C7 and D8. E2 and E3 (data arm), which
-### read the resolution rule and the likelihood bounds, were retired with them; B5 (the per-genome hybrid mean from the summed rescaled counts) was retired
-### with the abundance factors, since the allele offsets make each allele mean a per-genome rate; D8 now compares the split correction recomputed on each
-### replicate's resampled cells with the correction left out.
+### Data checks of the methods document (docs/methods.md), one block per check ID: A3, A5, A7 (data arm), A8, A11, B1, B2 (data arm), B6, C1, C2, C3, C6,
+### D9, E4, F1(b, c), F5 and G1, and a local bootstrap of a gene subsample for A4, A6, C7, D8 and F5_routes (D8 compares the split correction recomputed on
+### each replicate's resampled cells with the correction left out).
 ### Reads the Section 1 and Section 2 checkpoints (results/checkpoints/section1_checkpoint.rda, section2_checkpoint.rda); a check whose inputs are
 ### missing is recorded as "not run" with the reason. The checks that read the bootstrap outputs (C3, D9) use the
 ### cluster results already merged into the Section 2 checkpoint (BOOT.CONTRASTS, PR); the local bootstrap needs no cluster output.
@@ -21,16 +19,15 @@ N.CHECK.BOOT  <- 200      # bootstrap replicates per gene in the local bootstrap
 set.seed(SEED.SECTION + 21)
 
 have1 <- file.exists(ckpt_path(1)); have2 <- file.exists(ckpt_path(2))
-if (have1) { E1.ENV <- new.env(); load(ckpt_path(1), envir = E1.ENV) }
+if (have1) { CK1.ENV <- new.env(); load(ckpt_path(1), envir = CK1.ENV) }
 if (have2) load(ckpt_path(2))
 if (!have2) {
-  for (id in c("A3", "A5", "A7_data", "A8", "B1", "B2_data", "B6", "C1", "C2", "C3", "C6", "D9", "E2", "E3_data", "E4", "F1_data", "F5", "G1", "A4_data", "A6", "C7_data", "D8"))
+  for (id in c("A3", "A5", "A7_data", "A8", "A11", "B1", "B2_data", "B6", "C1", "C2", "C3", "C6", "D9", "E4", "F1_data", "F5", "G1", "A4_data", "A6", "C7_data", "D8", "F5_routes"))
     check_save(id, NULL, "not run", headline = "the Section 2 checkpoint is missing; run analysis.R Sections 1 and 2 first", script = CHECK.SCRIPT)
   stop("checks_data.R needs the Section 2 checkpoint")
 }
 FIT.GROUPS <- names(SPLIT.FITS)
 SUB.GENES  <- with_local_seed(SEED.CHECKS, sample(GENES, min(N.CHECK.GENES, length(GENES))))
-dir.create(CHECK.FIG.DIR, recursive = TRUE, showWarnings = FALSE)
 
 ##############################################################################
 ## A3. Fits whose maximum reaches either end of the search range (Methods: Estimating phi)
@@ -62,10 +59,9 @@ check_save("A5", A5, "run", headline = sprintf("%s: CV(O) %.2f, cap %.3f, ratio 
 
 ##############################################################################
 ## A7 (data arm). Offset adequacy by depth tercile, and the largest library share of each gene
-A7.GROUPS <- c(MIX.SC = "MIX.SC", MIX.SE = "MIX.SE", HYB.SC = "HYB.SC", HYB.SE = "HYB.SE")
 A7 <- list()
-for (k in names(A7.GROUPS)) {
-  m <- if (k == "HYB.SC") HYB.SC else if (k == "HYB.SE") HYB.SE else if (have1) get(k, E1.ENV) else NULL
+for (k in c("MIX.SC", "MIX.SE", "HYB.SC", "HYB.SE")) {
+  m <- switch(k, HYB.SC = HYB.SC, HYB.SE = HYB.SE, if (have1) get(k, CK1.ENV))      # the parental counts are in the Section 1 checkpoint
   if (is.null(m)) next
   e <- CONTRAST.EXPOS[[k]]
   stopifnot(ncol(m) == length(e))
@@ -85,13 +81,14 @@ if (is.null(A7)) check_save("A7_data", NULL, "not run", headline = "count matric
 ##############################################################################
 ## A8. Binomial thinning invariance of the parental fits (UMI capture): keep each UMI with probability 0.5, recompute libraries and offsets, refit
 if (have1) {
-  # Thinning halves every library and the reference depth D with it, so the offsets are unchanged while the counts halve: mu-hat halves and phi-hat stays.
+  # Thinning halves every parental library and their median D with it, so the offsets are unchanged while the counts halve: mu-hat halves and phi-hat
+  # stays. D here is the parents' own median, since only the parents are thinned.
   A8 <- list(); set.seed(SEED.CHECKS + 8)
-  D0 <- median(c(colSums(get("MIX.SC", E1.ENV)), colSums(get("MIX.SE", E1.ENV))))
-  TH <- lapply(c(MIX.SC = "MIX.SC", MIX.SE = "MIX.SE"), function(k) { m <- as.matrix(get(k, E1.ENV)); matrix(rbinom(length(m), m, 0.5), nrow(m), dimnames = dimnames(m)) })
+  D0 <- median(c(colSums(get("MIX.SC", CK1.ENV)), colSums(get("MIX.SE", CK1.ENV))))
+  TH <- lapply(c(MIX.SC = "MIX.SC", MIX.SE = "MIX.SE"), function(k) thin_counts(as.matrix(get(k, CK1.ENV)), 0.5))
   D1 <- median(c(colSums(TH$MIX.SC), colSums(TH$MIX.SE)))
   for (k in c("MIX.SC", "MIX.SE")) {
-    m <- as.matrix(get(k, E1.ENV)); e0 <- colSums(m) / D0; e1 <- colSums(TH[[k]]) / D1
+    m <- as.matrix(get(k, CK1.ENV)); e0 <- colSums(m) / D0; e1 <- colSums(TH[[k]]) / D1
     f0 <- t(vapply(SUB.GENES, function(g) fit_dispersion(m[g, ], e0)[c("mu", "disp")], numeric(2)))
     f1 <- t(vapply(SUB.GENES, function(g) fit_dispersion(TH[[k]][g, ], e1)[c("mu", "disp")], numeric(2)))
     strat <- cut(log10(f0[, 1] * mean(e0)), c(-Inf, -0.5, 0, 0.5, Inf), labels = c("<0.3", "0.3-1", "1-3", ">3"))
@@ -119,7 +116,7 @@ if (have1) {
 A11.GROUPS <- c("MIX.SC", "MIX.SE", "HYB.SC", "HYB.SE"); A11.SIM <- 200
 A11 <- list(table = list(), tests = list(), summary = list())
 for (k in A11.GROUPS) {
-  m <- if (k == "HYB.SC") HYB.SC else if (k == "HYB.SE") HYB.SE else if (have1) get(k, E1.ENV) else NULL
+  m <- switch(k, HYB.SC = HYB.SC, HYB.SE = HYB.SE, if (have1) get(k, CK1.ENV))
   if (is.null(m)) next
   e <- CONTRAST.EXPOS[[k]]; cls1 <- GENE.TABLE$gene[(GENE.TABLE[[paste0(k, ".info_ok")]] & GENE.TABLE[[paste0(k, ".disp")]] > 0) %in% TRUE]     # genes with an informative mean and phi > 0 in this dataset
   tab <- factor_moment_table(m, e, genes = cls1)
@@ -249,17 +246,24 @@ check_save("C6", C6, "run", headline = c(sprintf("KS p (depth, cis vs trans) %s:
 
 ##############################################################################
 ## D9. Genes at the p-value floor 2 / (B + 1) of the bootstrap sign test, and whether BH at q = 0.05 can reach it (Methods: Tests of contrasts; Multiple testing)
-# B is N.BOOT, the bootstrap replicates of every test. With m tests, k genes at the floor are all rejected by BH when floor <= 0.05 k / m.
+# B is the replicate count of each gene's final bootstrap stage in the test's family (n_boot_mean for the mean contrasts, n_boot_disp for the others:
+# 1,000, 10,000 or 100,000), so the floor is read per stage. With m tests, k p-values at or below a stage's floor are all rejected by BH when
+# floor <= 0.05 k / m.
+stopifnot(identical(PR$gene, BURST.CONTRASTS$gene))
+D9.MEAN.COLS <- boot_family_cols(names(PR), "mean")
 D9 <- list()
 for (cn in grep("_p$", names(PR), value = TRUE)) {
-  p <- PR[[cn]]; p <- p[is.finite(p)]
-  if (!length(p)) next
-  fl <- 2 / (N.BOOT + 1); k <- sum(p <= fl * (1 + 1e-9))
-  D9[[cn]] <- data.frame(test = cn, m = length(p), B = N.BOOT, floor = fl, at_floor = k, min_p = min(p), bh_reaches_floor = k > 0 && fl <= 0.05 * k / length(p),
-                         bh_one_gene = fl <= 0.05 / length(p), row.names = NULL)
+  ok <- is.finite(PR[[cn]]); m <- sum(ok)
+  if (!m) next
+  B <- BURST.CONTRASTS[[if (cn %in% D9.MEAN.COLS) "n_boot_mean" else "n_boot_disp"]]
+  for (b in sort(unique(B[ok]))) {
+    p <- PR[[cn]][ok & B == b]; fl <- 2 / (b + 1); k <- sum(PR[[cn]][ok] <= fl * (1 + 1e-9))
+    D9[[paste(cn, b)]] <- data.frame(test = cn, m = m, B = b, genes = length(p), floor = fl, at_floor = sum(p <= fl * (1 + 1e-9)), min_p = min(p),
+                                     bh_reaches_floor = k > 0 && fl <= 0.05 * k / m, bh_one_gene = fl <= 0.05 / m, row.names = NULL)
+  }
 }
 D9 <- do.call(rbind, D9)
-check_save("D9", D9, "run", headline = sprintf("%s: %d of %d at the floor %.2g; BH reaches the floor: %s", D9$test, D9$at_floor, D9$m, D9$floor, D9$bh_reaches_floor),
+check_save("D9", D9, "run", headline = sprintf("%s, B = %d: %d of %d genes at the floor %.2g; BH reaches the floor: %s", D9$test, D9$B, D9$at_floor, D9$genes, D9$floor, D9$bh_reaches_floor),
            mc_error = "exact counts", script = CHECK.SCRIPT)
 
 ##############################################################################
@@ -279,7 +283,7 @@ for (k in FIT.GROUPS) {
                          loa_low = mean(d) - 1.96 * sd(d), loa_high = mean(d) + 1.96 * sd(d), row.names = NULL)
 }
 F1D <- do.call(rbind, F1D)
-# The weighted estimator of the code is not the Appendix C estimator as documented (mismatches.md); F1_sim reports both.
+# The weighted estimator is the Appendix C estimator (fit_dispersion(method = "weighted")); F1_sim checks its bias in simulation.
 check_save("F1_data", F1D, "run", headline = sprintf("%s: converged %.4f, boundary %.3f; log2(weighted / Cox-Reid) mean %.3f (limits %.2f to %.2f)", F1D$dataset, F1D$converged, F1D$boundary,
                                                      F1D$mean_log2_diff, F1D$loa_low, F1D$loa_high),
            mc_error = "exact", script = CHECK.SCRIPT)
@@ -310,28 +314,32 @@ G1 <- local({
              text = c(NA, NA, NA, NA, NA, NA, NA, NA, NA, 800),
              pipeline = c(mean(S.HAT), median(SPLIT.ETA$Hc), median(SPLIT.ETA$He), med_c, med_e, med_c_all, med_e_all, bias_c, bias_e, nmin), row.names = NULL)
 })
+check_save("G1", G1, "run", headline = sprintf("%s: pipeline %.4g%s", G1$quantity, G1$pipeline, ifelse(is.na(G1$text), "", sprintf(" (text %g)", G1$text))),
+           mc_error = "exact", script = CHECK.SCRIPT)
+
 ##############################################################################
-## Local bootstrap of a gene subsample: A4 (data), A6, C7 (data) and D8
+## Local bootstrap of a gene subsample: A4 (data), A6, C7 (data), D8 and F5_routes
 # The indices are drawn first for every replicate (make_draws(), as in gene_boot: the undivided hybrid cells resampled once, each copy keeping its partition
-# memberships), so the hybrid partitions share their resampled cells.
+# memberships), so the hybrid partitions share their resampled cells. Beside the contrast datasets, the allele fits of all hybrid cells (HYB.SC, HYB.SE)
+# and the summed counts (HYB.COMB, refitted without a split correction, as the pipeline fits them) are refitted for A6 and F5_routes.
 # D8 refits each replicate twice from the same draws: with the split correction recomputed on the resampled cells (the pipeline) and without it (eta 0).
-# The summed counts HYB.COMB are refitted without a split correction, as the pipeline fits them.
 NCELLS.CK <- vapply(CONTRAST.EXPOS[names(.DRAW.KEY)], length, integer(1))
 DRAWS.CK <- make_draws(NCELLS.CK, N.CHECK.BOOT, SEED.CHECKS + 30, splits = list(HYC = SPLIT.IDX.MEAN$c, HYC.N = SPLIT.IDX.DISP$c, HYC.K = SPLIT.IDX.KBAL$c, HYC.Z = SPLIT.IDX.BSIZE$c))
-CK.GROUPS <- c(.CONTRAST.GROUPS, "HYB.COMB")
+CK.GROUPS <- c(.CONTRAST.GROUPS, "HYB.SC", "HYB.SE", "HYB.COMB")
 MATS.CK <- lapply(setNames(CK.GROUPS, CK.GROUPS), function(k) as.matrix(CONTRAST.MATS[[k]][SUB.GENES, , drop = FALSE]))
 ETAS.CK <- SPLIT.FIT.ETAS[CK.GROUPS]
 BOOT.CK <- mclapply(SUB.GENES, data_boot_gene, mats = MATS.CK, expos = CONTRAST.EXPOS, etas = ETAS.CK, draws = DRAWS.CK, groups = CK.GROUPS, mc.cores = CORES)
 BOOT.CK.FIXED <- mclapply(SUB.GENES, data_boot_gene, mats = MATS.CK, expos = CONTRAST.EXPOS, etas = lapply(ETAS.CK, function(e) 0), draws = DRAWS.CK, groups = CK.GROUPS, mc.cores = CORES)
-STATS.CK <- do.call(rbind, mclapply(BOOT.CK, boot_gene_stats, mc.cores = CORES)); rownames(STATS.CK) <- SUB.GENES
-STATS.CK.FIXED <- do.call(rbind, mclapply(BOOT.CK.FIXED, boot_gene_stats, mc.cores = CORES)); rownames(STATS.CK.FIXED) <- SUB.GENES
+CK.DATASETS <- c(.CONTRAST.GROUPS, "HYB.SC", "HYB.SE")      # the datasets whose own fits A4 and A6 summarize
+STATS.CK <- do.call(rbind, mclapply(BOOT.CK, boot_gene_stats, datasets = CK.DATASETS, mc.cores = CORES)); rownames(STATS.CK) <- SUB.GENES
+STATS.CK.FIXED <- do.call(rbind, mclapply(BOOT.CK.FIXED, boot_gene_stats, datasets = CK.DATASETS, mc.cores = CORES)); rownames(STATS.CK.FIXED) <- SUB.GENES
 A4D <- list(within = col_quartiles(STATS.CK, grep("^cor_mu_phi_(raw|log2)\\.", colnames(STATS.CK))), contrasts = col_quartiles(STATS.CK, grep("^cor_dmu_dphi_", colnames(STATS.CK))))
 check_save("A4_data", A4D, "run",
            headline = c(sprintf("within-group cor(mu, phi) raw: median over datasets of gene medians %.3f (range %.3f to %.3f)", median(A4D$within[grepl("raw", rownames(A4D$within)), 2]),
                                 min(A4D$within[grepl("raw", rownames(A4D$within)), 2]), max(A4D$within[grepl("raw", rownames(A4D$within)), 2])),
                         sprintf("%s: median %.3f (IQR %.3f to %.3f)", sub("^cor_dmu_dphi_", "", rownames(A4D$contrasts)), A4D$contrasts[, 2], A4D$contrasts[, 1], A4D$contrasts[, 3])),
            mc_error = sprintf("%d genes, %d replicates; SE of one gene's correlation about %.3f", length(SUB.GENES), N.CHECK.BOOT, 1 / sqrt(N.CHECK.BOOT - 3)), script = CHECK.SCRIPT)
-A6 <- col_quartiles(STATS.CK, grep("^(cor_beta_theta|cor_kappa_mu|se_ratio_kappa_theta|se_ratio_logphi_logmu)\\.(MIX|HYB)\\.", colnames(STATS.CK)))
+A6 <- col_quartiles(STATS.CK, grep("^(cor_beta_theta|cor_kappa_mu|se_ratio_kappa_theta|se_ratio_logphi_logmu)\\.(MIX\\.S[CE]|HYB\\.S[CE])$", colnames(STATS.CK)))
 check_save("A6", A6, "run", headline = sprintf("%s: median %.3f (IQR %.3f to %.3f)", rownames(A6), A6[, 2], A6[, 1], A6[, 3]),
            mc_error = sprintf("%d genes, %d replicates", length(SUB.GENES), N.CHECK.BOOT), script = CHECK.SCRIPT)
 C7D <- col_quartiles(STATS.CK, c("cor_mu_Hc_phi_He_kbal", "cor_mu_He_phi_Hc_kbal", "cor_mu_Hc_phi_He_bsize", "cor_mu_He_phi_Hc_bsize"))
@@ -348,11 +356,11 @@ check_save("D8", D8, "run", headline = sprintf("%s mean count %s: SE ratio (spli
            mc_error = sprintf("same draws in both arms; %d genes, %d replicates", length(SUB.GENES), N.CHECK.BOOT), script = CHECK.SCRIPT)
 
 ##############################################################################
-## F5 and B5, the two routes to the per-genome hybrid dispersion on the local bootstrap (Cox-Reid fits)
+## F5_routes: the two routes to the per-genome hybrid dispersion on the local bootstrap (Cox-Reid fits)
 # Route A, used by every dominance contrast: log2 of the geometric mean of the two corrected allele dispersions. The summed route: log2 of the
 # summed-count dispersion plus the reported shift Lambda, which is fixed per gene, so its bootstrap SD is that of log2 phi_sum. Both come from the same
 # resampled hybrid cells. Reported: the median over genes of SD(summed route) / SD(route A), and the Spearman correlation of the two point estimates
-# (ROUTE.CHECK, all genes of the matched set). The earlier moment-based comparison (compare_phiG_routes.R) gave 0.965 and 0.97.
+# (ROUTE.CHECK, all genes of the matched set).
 ROUTE.SD <- t(vapply(BOOT.CK, function(D) c(allele = sd(0.5 * (log2(D[, "phi.HYB.SC"]) + log2(D[, "phi.HYB.SE"]))[is.finite(log2(D[, "phi.HYB.SC"]) + log2(D[, "phi.HYB.SE"]))]),
                                              summed = sd(log2(D[, "phi.HYB.COMB"])[is.finite(log2(D[, "phi.HYB.COMB"]))])), numeric(2)))
 RC.CK <- if (exists("ROUTE.CHECK")) ROUTE.CHECK else list(spearman = NA_real_, n_genes = NA_integer_)

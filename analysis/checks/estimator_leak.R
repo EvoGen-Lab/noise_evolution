@@ -5,9 +5,9 @@
 ###   L1  estimator comparison: log2(phi Cox-Reid / phi moment) per gene and group, summarized in bins of the mean count per cell and of phi;
 ###   L2  leak test: across genes, Delta log2 phi (Cox-Reid) - Delta log2 phi (moment) regressed on Delta log2 mu for the cis and trans
 ###       contrasts. A slope near zero means the shape assumption of the NB fit does not carry mean differences into the dispersion.
-### The offsets and split corrections are those of analysis.R Section 2: a parent's offset is its library over the median parental library,
-### each hybrid allele's is the library of its own genome over the same reference (so its mean is a per-genome rate), and the allele dispersions
-### carry the library split correction with the split variances SPLIT.ETA of their cells. The contrasts use all hybrid cells: cis compares the two alleles and
+### The offsets and split corrections are those of analysis.R Section 2 (library_offsets()): a parent's offset is its library over D, the median library
+### over all cells (parents and whole hybrid cells), each hybrid allele's is the library of its own genome over D (so its mean is a per-genome rate), and
+### the allele dispersions carry the library split correction with the split variances SPLIT.ETA of their cells. The contrasts use all hybrid cells: cis compares the two alleles and
 ### trans is the parental log2 ratio minus the allele log2 ratio.
 ### Mean and dispersion fitted on the same cells have correlated errors unless the counts follow the NB (docs/validation_checks.md, check A10),
 ### and the two estimators carry that covariance to different degrees, which alone can give the leak regression a slope. The test is therefore
@@ -41,23 +41,18 @@ stopifnot("estimator_leak.R needs the Section 1 checkpoint" = file.exists(ckpt_p
 load(ckpt_path(1))      # MIX.SC, MIX.SE, HYB.SC, HYB.SE (cells after QC, genes after the union filter), S.HAT, SPLIT.ETA
 
 ## Offsets and split variances of Section 2. The hybrid cells keep their Section 1 order; nothing here depends on the depth order Section 2 uses.
-DEPTH.REF.L <- median(c(colSums(MIX.SC), colSums(MIX.SE)))
 LEAK.MATS  <- list(Pc = MIX.SC, Pe = MIX.SE, Hc = HYB.SC, He = HYB.SE)
-LEAK.EXPOS <- list(Pc = colSums(MIX.SC) / DEPTH.REF.L, Pe = colSums(MIX.SE) / DEPTH.REF.L,
-                   Hc = colSums(HYB.SC) / DEPTH.REF.L, He = colSums(HYB.SE) / DEPTH.REF.L)
+LEAK.EXPOS <- library_offsets(colSums(MIX.SC), colSums(MIX.SE), colSums(HYB.SC), colSums(HYB.SE))$expos
 LEAK.ETA   <- list(Pc = 0, Pe = 0, Hc = SPLIT.ETA$Hc, He = SPLIT.ETA$He)
 
 ## Genes with data in all four groups: a mean count of LEAK.MIN.MEAN per cell and LEAK.MIN.CELLS cells with a count in every group.
-LEAK.GENES <- rownames(MIX.SC)[Reduce(`&`, lapply(LEAK.MATS, function(m) rowMeans(m) >= LEAK.MIN.MEAN & rowSums(m > 0) >= LEAK.MIN.CELLS))]
+LEAK.GENES <- informative_genes(LEAK.MATS, LEAK.MIN.MEAN, LEAK.MIN.CELLS)
 if (is.finite(LEAK.MAX.GENES) && length(LEAK.GENES) > LEAK.MAX.GENES) LEAK.GENES <- with_local_seed(SEED.LEAK, sample(LEAK.GENES, LEAK.MAX.GENES))
 cat(sprintf("Estimator comparison: %d genes; cells Pc %d, Pe %d, hybrid %d; s-bar %.4f, median eta_Hc %.3g, eta_He %.3g\n", length(LEAK.GENES),
             ncol(MIX.SC), ncol(MIX.SE), ncol(HYB.SC), mean(S.HAT), median(SPLIT.ETA$Hc), median(SPLIT.ETA$He)))
 
 ## Random halves of each group's cells for the disjoint arm, drawn once; the two hybrid alleles share their halves because they share cells.
-LEAK.HALVES <- with_local_seed(SEED.LEAK + 1, local({
-  h <- sample.int(ncol(HYB.SC), floor(ncol(HYB.SC) / 2))
-  list(Pc = sample.int(ncol(MIX.SC), floor(ncol(MIX.SC) / 2)), Pe = sample.int(ncol(MIX.SE), floor(ncol(MIX.SE) / 2)), Hc = h, He = h)
-}))
+LEAK.HALVES <- with_local_seed(SEED.LEAK + 1, random_halves(ncol(MIX.SC), ncol(MIX.SE), ncol(HYB.SC)))
 
 LEAK.FITS <- do.call(rbind, mclapply(LEAK.GENES, estimator_pair_gene, mats = LEAK.MATS, expos = LEAK.EXPOS, eta = LEAK.ETA, halves = LEAK.HALVES, mc.cores = CORES))
 rownames(LEAK.FITS) <- LEAK.GENES
@@ -134,8 +129,8 @@ L3.GAP <- list()
 for (k in names(LEAK.MATS)) {
   bp <- cut(LEAK.FITS[, paste0("same.", k, ".phi_cr")], PHI.BREAKS, right = FALSE)
   for (fits in c("all cells", "trimmed")) {
-    F <- if (fits == "all cells") LEAK.FITS else LEAK.FITS.TRIM
-    cr <- F[, paste0("same.", k, ".phi_cr")]; mo <- F[, paste0("same.", k, ".phi_mom")]; ok <- cr > 0 & mo > 0
+    fx <- if (fits == "all cells") LEAK.FITS else LEAK.FITS.TRIM
+    cr <- fx[, paste0("same.", k, ".phi_cr")]; mo <- fx[, paste0("same.", k, ".phi_mom")]; ok <- cr > 0 & mo > 0
     L3.GAP[[paste(k, fits)]] <- data.frame(group = k, fits = fits, phi_cr_bin = levels(bp), genes = as.vector(table(bp[ok])),
                                            median_log2_ratio = vapply(levels(bp), function(l) median(log2(cr / mo)[ok & bp == l]), numeric(1)),
                                            median_log2_trim_over_all_cr = vapply(levels(bp), function(l) median(log2(LEAK.FITS.TRIM[, paste0("same.", k, ".phi_cr")] / LEAK.FITS[, paste0("same.", k, ".phi_cr")])[ok & bp == l]), numeric(1)),
@@ -260,19 +255,16 @@ print(L7.SUMMARY, digits = 3, row.names = FALSE)
 ## Refit without the outlier cells
 L7.MATS <- lapply(setNames(names(LEAK.MATS), names(LEAK.MATS)), function(k) if (length(L7.OUT[[k]])) LEAK.MATS[[k]][, -L7.OUT[[k]], drop = FALSE] else LEAK.MATS[[k]])
 L7.EXPOS <- lapply(setNames(names(LEAK.EXPOS), names(LEAK.EXPOS)), function(k) if (length(L7.OUT[[k]])) LEAK.EXPOS[[k]][-L7.OUT[[k]]] else LEAK.EXPOS[[k]])
-L7.ETA <- lapply(setNames(names(LEAK.ETA), names(LEAK.ETA)), function(k) if (length(LEAK.ETA[[k]]) > 1 && length(L7.OUT[[k]])) LEAK.ETA[[k]][-L7.OUT[[k]]] else LEAK.ETA[[k]])
-L7.HALVES <- with_local_seed(SEED.LEAK + 9, local({
-  h <- sample.int(ncol(L7.MATS$Hc), floor(ncol(L7.MATS$Hc) / 2))
-  list(Pc = sample.int(ncol(L7.MATS$Pc), floor(ncol(L7.MATS$Pc) / 2)), Pe = sample.int(ncol(L7.MATS$Pe), floor(ncol(L7.MATS$Pe) / 2)), Hc = h, He = h)
-}))
+L7.ETA <- lapply(setNames(names(LEAK.ETA), names(LEAK.ETA)), function(k) if (length(L7.OUT[[k]])) .eta_at(LEAK.ETA[[k]], -L7.OUT[[k]]) else LEAK.ETA[[k]])
+L7.HALVES <- with_local_seed(SEED.LEAK + 9, random_halves(ncol(L7.MATS$Pc), ncol(L7.MATS$Pe), ncol(L7.MATS$Hc)))
 L7.FITS <- do.call(rbind, mclapply(LEAK.GENES, estimator_pair_gene, mats = L7.MATS, expos = L7.EXPOS, eta = L7.ETA, halves = L7.HALVES, mc.cores = CORES))
 rownames(L7.FITS) <- LEAK.GENES
 L7.GAP <- list(); L7.SLOPES <- list(); L7.A <- list()
 for (k in names(LEAK.MATS)) {
   bp <- cut(LEAK.FITS[, paste0("same.", k, ".phi_cr")], PHI.BREAKS, right = FALSE)
   for (fits in c("all cells", "outlier cells removed")) {
-    F <- if (fits == "all cells") LEAK.FITS else L7.FITS
-    cr <- F[, paste0("same.", k, ".phi_cr")]; mo <- F[, paste0("same.", k, ".phi_mom")]; ok <- cr > 0 & mo > 0
+    fx <- if (fits == "all cells") LEAK.FITS else L7.FITS
+    cr <- fx[, paste0("same.", k, ".phi_cr")]; mo <- fx[, paste0("same.", k, ".phi_mom")]; ok <- cr > 0 & mo > 0
     L7.GAP[[paste(k, fits)]] <- data.frame(group = k, fits = fits, phi_cr_bin = levels(bp), genes = as.vector(table(bp[ok])),
                                            median_log2_ratio = vapply(levels(bp), function(l) median(log2(cr / mo)[ok & bp == l]), numeric(1)),
                                            median_log2_phi_cr_change = vapply(levels(bp), function(l) median(log2(L7.FITS[, paste0("same.", k, ".phi_cr")] / LEAK.FITS[, paste0("same.", k, ".phi_cr")])[ok & bp == l]), numeric(1)),

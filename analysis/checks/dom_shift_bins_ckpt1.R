@@ -8,7 +8,8 @@
 ### compared: a difference beyond 2 SE (SE of a median about 1.2533 MAD / sqrt(n)) marks a decile whose shift slopes, which one median would under- or
 ### over-correct at its edges (split it, or use a smooth fit). With 30 deciles tested at 2 SE, about 1 to 2 flags arise by chance; a slope that matters is
 ### large against its SE and agrees with the loess fit in the figure.
-### Fits: the pipeline's Cox-Reid NB on all cells of each group, offsets of Section 2, the library split correction (SPLIT.ETA). Genes need phi > 0 and a mean count
+### Fits: the pipeline's Cox-Reid NB on all cells of each group (fit_groups()), offsets of Section 2 (library_offsets(): D the median library over all cells),
+### the library split correction (SPLIT.ETA). Genes need phi > 0 and a mean count
 ### of at least MID5.MIN.COUNT per cell in all four groups. Section 1 checkpoint only. Point estimates.
 ### Writes results/checks/MID5_dom_bins.csv, MID5.rds, a row in summary.csv and figures/extra/check_MID5_dom_shift.pdf.
 ###############################################################
@@ -19,28 +20,25 @@ CHECK.SCRIPT <- "analysis/checks/dom_shift_bins_ckpt1.R"
 CORES <- if (.Platform$OS.type == "windows") 1 else max(1, detectCores() - 1)   # mclapply forks, so Windows runs on one core
 if (!exists("MID5.MIN.COUNT")) MID5.MIN.COUNT <- 0.1
 if (!exists("MID5.BINS"))      MID5.BINS      <- 10    # equal-count bins of log2 mu_H
+set.seed(SEED.SECTION + 45)
 
 stopifnot("dom_shift_bins_ckpt1.R needs the Section 1 checkpoint" = file.exists(ckpt_path(1)))
 load(ckpt_path(1))      # MIX.SC, MIX.SE, HYB.SC, HYB.SE, SPLIT.ETA
 stopifnot(identical(rownames(MIX.SC), rownames(HYB.SC)), identical(rownames(MIX.SE), rownames(MIX.SC)), identical(rownames(HYB.SE), rownames(HYB.SC)))
 
 ## Fits of the four groups (as MID1): per-genome mean rate and split-corrected phi
-DEPTH.REF <- median(c(colSums(MIX.SC), colSums(MIX.SE)))
 M5.MATS  <- list(Pc = MIX.SC, Pe = MIX.SE, Hc = HYB.SC, He = HYB.SE)
-M5.EXPOS <- list(Pc = colSums(MIX.SC) / DEPTH.REF, Pe = colSums(MIX.SE) / DEPTH.REF, Hc = colSums(HYB.SC) / DEPTH.REF, He = colSums(HYB.SE) / DEPTH.REF)
+M5.EXPOS <- library_offsets(colSums(MIX.SC), colSums(MIX.SE), colSums(HYB.SC), colSums(HYB.SE))$expos
 M5.ETA   <- list(Pc = 0, Pe = 0, Hc = SPLIT.ETA$Hc, He = SPLIT.ETA$He)
-M5.GENE.IDS <- rownames(MIX.SC)[Reduce(`&`, lapply(M5.MATS, function(m) rowMeans(m) >= MID5.MIN.COUNT))]
-M5.FIT <- lapply(setNames(names(M5.MATS), names(M5.MATS)), function(k) {
-  f <- do.call(rbind, mclapply(M5.GENE.IDS, function(g) fit_dispersion(as.numeric(M5.MATS[[k]][g, ]), M5.EXPOS[[k]], M5.ETA[[k]], "NB")[c("mu", "disp")], mc.cores = CORES))
-  cbind(mu = f[, "mu"], phi = f[, "disp"])
-})
+M5.GENE.IDS <- informative_genes(M5.MATS, MID5.MIN.COUNT)
+M5.FIT <- fit_groups(M5.MATS, M5.EXPOS, M5.ETA, M5.GENE.IDS, CORES)
 
 ## Per gene: log2 mu_H and the three dominance contrasts of log2 phi, on the genes with phi > 0 in every group
 M5.GENES <- local({
-  lm <- sapply(M5.FIT, function(f) log2(f[, "mu"])); lp <- suppressWarnings(sapply(M5.FIT, function(f) log2(f[, "phi"])))
-  ok <- rowSums(is.finite(lm) & is.finite(lp)) == 4
+  lmu <- sapply(M5.FIT, function(f) log2(f[, "mu"])); lp <- suppressWarnings(sapply(M5.FIT, function(f) log2(f[, "phi"])))
+  ok <- rowSums(is.finite(lmu) & is.finite(lp)) == 4
   hp <- 0.5 * (lp[, "Hc"] + lp[, "He"])
-  data.frame(gene = M5.GENE.IDS, log2_mu_H = 0.5 * (lm[, "Hc"] + lm[, "He"]), mid = hp - 0.5 * (lp[, "Pc"] + lp[, "Pe"]), par_sc = hp - lp[, "Pc"], par_se = hp - lp[, "Pe"],
+  data.frame(gene = M5.GENE.IDS, log2_mu_H = 0.5 * (lmu[, "Hc"] + lmu[, "He"]), mid = hp - 0.5 * (lp[, "Pc"] + lp[, "Pe"]), par_sc = hp - lp[, "Pc"], par_se = hp - lp[, "Pe"],
              stringsAsFactors = FALSE)[ok, ]
 })
 cat(sprintf("%d genes with phi > 0 in every group (of %d with a mean count of at least %g)\n", nrow(M5.GENES), length(M5.GENE.IDS), MID5.MIN.COUNT))
@@ -59,8 +57,7 @@ print(MID5.BINS.TAB, digits = 3, row.names = FALSE)
 
 ## Figure: each dominance contrast against log2 mu_H, decile medians as horizontal segments over each decile's range, the half medians of every decile,
 ## a loess fit, and the deciles whose halves differ by more than 2 SE marked in red
-dir.create(CHECK.FIG.DIR, recursive = TRUE, showWarnings = FALSE)
-pdf(file.path(CHECK.FIG.DIR, "check_MID5_dom_shift.pdf"), width = 12, height = 4.2, useDingbats = FALSE)
+fig_pdf("extra/check_MID5_dom_shift.pdf", 12, 4.2)
 par(mfrow = c(1, 3), mar = c(4, 4, 2.5, 1), mgp = c(2.2, 0.6, 0))
 for (q in c("mid", "par_sc", "par_se")) {
   x <- M5.GENES$log2_mu_H; y <- M5.GENES[[q]]; tb <- MID5.BINS.TAB[MID5.BINS.TAB$contrast == q, ]

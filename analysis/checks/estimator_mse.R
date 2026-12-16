@@ -4,9 +4,9 @@
 ### NB likelihood (fit_dispersion(method = "NB")) and the Appendix C weighted method of moments (method = "weighted"), both truncated at zero as in the
 ### pipeline. The comparison bears on the choice of the primary estimator (Notes for revision: Cox-Reid adjustment): Cox-Reid is the more precise when the
 ### counts are NB, and the moment estimator the less biased when the expression factor is not gamma.
-### Needs only the Section 1 checkpoint. The depths are the Section 2 offsets of the observed cells: a parent's library over the median parental library
-### (Pc, Pe) and the library of the Sc genome for a hybrid allele (H, both simulated alleles of a cell sharing it); every simulated dataset uses all the
-### observed cells of its group. The mu and phi values span
+### Needs only the Section 1 checkpoint. The depths are the Section 2 offsets of the observed cells (library_offsets()): a parent's library over D, the median
+### library over all cells (Pc, Pe), and the library of the Sc genome over D for a hybrid allele (H, both simulated alleles of a cell sharing it); every
+### simulated dataset uses all the observed cells of its group. The mu and phi values span
 ### the data: mu (the expected count of a cell at the reference depth) runs over MSE.N.MU log-spaced values between the MSE.MU.Q quantiles of the genes'
 ### fitted rates, and phi takes the MSE.PHI.Q quantiles of the positive Cox-Reid fits of MSE.FIT.GENES genes per group (split corrected in the hybrid).
 ### Each cell of the grid (group x factor family x mu x phi) simulates MSE.R datasets (mse_cell()); the bias, variance and MSE are averaged over
@@ -46,10 +46,10 @@ set.seed(SEED.SECTION + 25)
 stopifnot("estimator_mse.R needs the Section 1 checkpoint" = file.exists(ckpt_path(1)))
 load(ckpt_path(1))      # MIX.SC, MIX.SE, HYB.SC, HYB.SE (cells after QC), SPLIT.ETA
 
-## Offsets of Section 2: D is the median parental library; a hybrid allele is offset by the library of its own genome over D. The simulations give both alleles
-## of a hybrid cell the Sc allele's offset (H), an allele depth; the fits of the data below use each allele's own offset.
-DEPTH.REF.M <- median(c(colSums(MIX.SC), colSums(MIX.SE)))
-MSE.EXPOS <- list(Pc = colSums(MIX.SC) / DEPTH.REF.M, Pe = colSums(MIX.SE) / DEPTH.REF.M, H = colSums(HYB.SC) / DEPTH.REF.M)
+## Offsets of Section 2: D is the median library over all cells (parents and whole hybrid cells); a hybrid allele is offset by the library of its own genome
+## over D. The simulations give both alleles of a hybrid cell the Sc allele's offset (H), an allele depth; the fits of the data below use each allele's own offset.
+MSE.OFF   <- library_offsets(colSums(MIX.SC), colSums(MIX.SE), colSums(HYB.SC), colSums(HYB.SE))$expos
+MSE.EXPOS <- list(Pc = MSE.OFF$Pc, Pe = MSE.OFF$Pe, H = MSE.OFF$Hc)
 cat(sprintf("Cells: Pc %d, Pe %d, hybrid %d; offset CV %.2f, %.2f, %.2f\n", length(MSE.EXPOS$Pc), length(MSE.EXPOS$Pe), length(MSE.EXPOS$H),
             sd(MSE.EXPOS$Pc) / mean(MSE.EXPOS$Pc), sd(MSE.EXPOS$Pe) / mean(MSE.EXPOS$Pe), sd(MSE.EXPOS$H) / mean(MSE.EXPOS$H)))
 
@@ -57,7 +57,7 @@ cat(sprintf("Cells: Pc %d, Pe %d, hybrid %d; offset CV %.2f, %.2f, %.2f\n", leng
 ## sum(y) / sum(O) (the two hybrid alleles pooled, each on its own offset with its split correction for phi); a random MSE.FIT.GENES of them per group are fitted
 ## with the Cox-Reid estimator for the dispersion quantiles.
 MSE.DATA <- list(Pc = list(MIX.SC), Pe = list(MIX.SE), H = list(HYB.SC, HYB.SE))
-MSE.DATA.EXPOS <- list(Pc = list(MSE.EXPOS$Pc), Pe = list(MSE.EXPOS$Pe), H = list(colSums(HYB.SC) / DEPTH.REF.M, colSums(HYB.SE) / DEPTH.REF.M))
+MSE.DATA.EXPOS <- list(Pc = list(MSE.OFF$Pc), Pe = list(MSE.OFF$Pe), H = list(MSE.OFF$Hc, MSE.OFF$He))
 MSE.ETA  <- list(Pc = list(0), Pe = list(0), H = list(SPLIT.ETA$Hc, SPLIT.ETA$He))
 MU.OBS <- list(); PHI.OBS <- list()
 for (k in MSE.GROUPS) for (a in seq_along(MSE.DATA[[k]])) {
@@ -233,7 +233,7 @@ if ("M2" %in% MSE.RUN) {
 # or more isolates the case of concern. Runtime grows with M3.R x M3.B x 6 fits per estimator; on 8 cores the defaults take roughly half an hour.
 if ("M3" %in% MSE.RUN) {
   M3.R     <- 200                         # datasets per cell
-  M3.B     <- 199                         # bootstrap replicates per dataset (smallest p-value 2 / (B + 1) = 0.01)
+  M3.B     <- 199                         # bootstrap replicates per dataset (smallest p-value 2 / (B + 1) = 0.01, rejected at 0.01 by p <= alpha)
   M3.P     <- c(0, 0.001, 0.003, 0.01)    # rare-state frequency per cell
   M3.J     <- c(10, 50)                   # fold of expression in the rare state
   M3.MU    <- MSE.MU[unique(round(quantile(seq_along(MSE.MU), c(0.3, 0.7))))]   # two mu values of the M1 grid
@@ -253,11 +253,11 @@ if ("M3" %in% MSE.RUN) {
              headline = c(sprintf("%s %s, p %g, J %g, mu %s, phi %s: tested %.2f, type I %.3f (SE %.3f), SD ratio %.2f", M3$estimator, M3$contrast, M3$p, M3$J, M3$mu, M3$phi,
                                   M3$tested, M3$type1_05, M3$type1_05_se, M3$sd_ratio),
                           sprintf("type I above 0.05 by more than 2 SE in %d of %d cells", nrow(M3.FLAG), nrow(M3))),
-             mc_error = sprintf("binomial SE over the tested datasets of %d per cell; %d null draws per dataset", M3.R, M3.B), script = CHECK.SCRIPT)
+             mc_error = sprintf("binomial SE over the tested datasets of %d per cell; %d bootstrap replicates per dataset", M3.R, M3.B), script = CHECK.SCRIPT)
 
   ## Figure (figures/extra/check_M3_type1.pdf): page 1 the type I error at 0.05 against the rare-state frequency p, one line per fold J (single-hue ramp), the
   ## mean solid and +- 1 SE light, the nominal 0.05 dashed; panels by contrast (rows) and (mu, phi) (columns). p is drawn at equal spacing with p = 0 first.
-  ## Page 2 the SD ratio of the observed contrast to its null on the same layout (1 dashed).
+  ## Page 2 the ratio of the SD of the observed contrast to its median bootstrap SD on the same layout (1 dashed).
   M3.COLS <- colorRampPalette(c("#6BAED6", "#08306B"))(length(M3.J))
   M3.CELLS <- unique(M3.GRID[, c("mu", "phi")])
   fig_pdf("extra/check_M3_type1.pdf", 3 * nrow(M3.CELLS) + 0.5, 2.6 * 3 + 0.8)
@@ -268,7 +268,7 @@ if ("M3" %in% MSE.RUN) {
       d <- M3[M3$estimator == est & M3$contrast == cn & M3$mu == M3.CELLS$mu[q] & M3$phi == M3.CELLS$phi[q], ]
       base <- d[d$p == 0, ]
       yr <- if (ms == "type1_05") range(c(0, 0.1, d$type1_05 + d$type1_05_se), na.rm = TRUE) else range(c(0.8, 1.2, d$sd_ratio), na.rm = TRUE)
-      plot(NA, xlim = c(1, length(M3.P)), ylim = yr, xaxt = "n", xlab = "rare-state frequency p", ylab = if (ms == "type1_05") "type I error at 0.05" else "SD(observed) / SD(null)",
+      plot(NA, xlim = c(1, length(M3.P)), ylim = yr, xaxt = "n", xlab = "rare-state frequency p", ylab = if (ms == "type1_05") "type I error at 0.05" else "SD(observed) / bootstrap SD",
            main = sprintf("%s, mu %s, phi %s (%s)", cn, M3.CELLS$mu[q], M3.CELLS$phi[q], est), cex.main = 0.85, las = 1)
       axis(1, at = seq_along(M3.P), labels = M3.P)
       abline(h = if (ms == "type1_05") 0.05 else 1, col = "grey55", lty = 2)
@@ -283,7 +283,7 @@ if ("M3" %in% MSE.RUN) {
     }
     par(mar = c(0, 0, 0, 0)); plot.new()
     legend("center", legend = sprintf("J = %s", M3.J), col = M3.COLS, lwd = 2, horiz = TRUE, bty = "n", cex = 0.85,
-           title = if (ms == "type1_05") "solid: rejection rate among tested datasets; light: +- 1 binomial SE" else "SD ratio of the observed contrast to its shifted bootstrap null")
+           title = if (ms == "type1_05") "solid: rejection rate among tested datasets; light: +- 1 binomial SE" else "SD of the observed contrast over its median bootstrap SD")
   }
   dev.off()
 }

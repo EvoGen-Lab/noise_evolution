@@ -16,7 +16,8 @@
 ###                   calibrators and their median bootstrap SE of d.
 ### The calibrator median is also given by tercile of mean expression, since a capture or culture shift on the log2 mean should not depend on expression.
 ### Decision read from the table: a calibrator median small against the typical significant d and with an interval that covers zero leaves d unadjusted;
-### otherwise subtracting it (recomputed in each replicate) removes the shared shift.
+### otherwise a shared shift is subtracted (the pipeline fits Xi once, a robust line in log2 mu_H over equivalent calibrators, and holds it fixed in every
+### replicate).
 ### d is recomputed here from the observed allele fits of all hybrid cells (CONTRAST.FITS) with the current contrast definition (geometric midpoints on the
 ### log2 scale); its PR q-values (trans, total, mid) and SEs come from the checkpoint as written (the pipeline's mid contrast uses the trans cells).
 ### Needs the Section 2 checkpoint (GENES, BURST.CONTRASTS, PR, CONTRAST.FITS, CONTRAST.MATS, CONTRAST.EXPOS, SPLIT.FIT.ETAS). Runs locally; no cluster output.
@@ -105,8 +106,7 @@ MID.TERC <- do.call(rbind, lapply(MID.Q, function(q) {
 cat("\nCalibrator median d by tercile of mean expression:\n"); print(MID.TERC, digits = 3, row.names = FALSE)
 
 ## Figure: d of the calibrator genes, of all matched-set genes and of the significant genes, with the calibrator median and its gene-bootstrap interval
-dir.create(CHECK.FIG.DIR, recursive = TRUE, showWarnings = FALSE)
-pdf(file.path(CHECK.FIG.DIR, "check_MID1_mid_shift.pdf"), width = 9, height = 4, useDingbats = FALSE)
+fig_pdf("extra/check_MID1_mid_shift.pdf", 9, 4)
 par(mfrow = c(1, 2), mar = c(4, 4, 2.5, 1), mgp = c(2.2, 0.6, 0))
 for (q in MID.Q) {
   s <- MID.SETS[[q]]; r <- MID1[MID1$quantity == q, ]

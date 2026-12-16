@@ -1,8 +1,9 @@
 ###############################################################
 ### functions_checks.R
-### Functions of the validation checks of the methods document (docs/methods.md): the shared simulation generator, the result writer and the
-### per-row units of work that the check scripts apply across their grids. Sourced after R/functions.R by analysis/checks/checks_sim.R,
-### analysis/checks/checks_data.R, analysis/checks/checks_text.R and the check scripts of analysis/checks/ and analysis/doc_checks.R.
+### Functions of the validation checks of the methods document (docs/methods.md): the result writer, the offsets, gene filter and fits from the
+### Section 1 checkpoint, the shared simulation generator and the per-row units of work that the check scripts apply across their grids. Sourced after
+### R/functions.R by the check scripts of analysis/checks/, analysis/doc_checks.R, analysis/cox_reid_check.R and the cluster arrays
+### cluster/scripts/sign_boot_grid.R and cluster/scripts/artefact_null_grid.R.
 ### Notation follows the document: parents Pc and Pe, hybrid alleles Hc and He, dispersion phi, burst frequency theta = 1 / phi, burst size beta,
 ### kinetic balance kappa, transcriptome share s with mean s-bar and variance sigma2_s, split variances eta (split_eta()).
 ###############################################################
@@ -11,9 +12,8 @@
 ## Results, Monte Carlo error and random streams
 ## ============================================================
 
-## CHECK.DIR holds one <ID>.rds per check and summary.csv; CHECK.FIG.DIR the check figures.
-CHECK.DIR     <- file.path("results", "checks")
-CHECK.FIG.DIR <- file.path("figures", "extra")
+## CHECK.DIR holds one <ID>.rds per check and summary.csv; the check figures go to figures/extra/ through fig_pdf().
+CHECK.DIR <- file.path("results", "checks")
 
 ## check_save: writes one check's result to <dir>/<id>.rds and its one-row summary to <dir>/summary.csv, replacing an earlier row of the same ID, so a
 ## rerun of one check updates its row and keeps the others. headline and mc_error are short text: the numbers the criterion reads and their Monte Carlo
@@ -66,23 +66,86 @@ with_stream <- function(stream, expr) {
 }
 
 ## ============================================================
-## Shared simulation generator (handoff section 3)
+## Offsets, gene filter and fits from the Section 1 checkpoint
 ## ============================================================
-## The observed design: offsets of the parental cells, depth factors S_H = L_H / D and libraries L_H of the hybrid cells, s-bar and sigma2_s. check_design_pools()
-## takes them from the Section 2 checkpoint objects when they are loaded and otherwise builds stand-in pools whose offset coefficients of variation are
-## those reported for the data (Pc 0.72, Pe 0.87, hybrid 0.44; Methods, Notes for revision). The stand-in median hybrid library is a placeholder. From the
+
+## library_offsets: the offsets of analysis.R Section 2 from the libraries of the four groups (Methods: Sequencing depth offset; Library split correction).
+## D is the median library size over all cells, both parents and the whole hybrid cells (L_H = L_Hc + L_He), as DEPTH.REF in Section 2, so a fitted mean
+## is the expected count of a cell at the pipeline's reference depth. A parent's offset is its library over D; each hybrid allele is offset by the library
+## of its own genome, L_Hc / D or L_He / D, so its mean is a per-genome rate; H is the whole hybrid depth L_H / D. lib_hc and lib_he hold the same hybrid
+## cells in the same order. Returns D, expos (Pc, Pe, Hc, He) and H.
+library_offsets <- function(lib_pc, lib_pe, lib_hc, lib_he) {
+  libs <- c(lib_pc, lib_pe, lib_hc, lib_he)
+  stopifnot(is.numeric(libs), all(is.finite(libs)), all(libs >= 0), length(lib_hc) == length(lib_he))
+  lib_h <- lib_hc + lib_he
+  D <- median(c(lib_pc, lib_pe, lib_h))
+  stopifnot(D > 0)
+  list(D = D, expos = list(Pc = lib_pc / D, Pe = lib_pe / D, Hc = lib_hc / D, He = lib_he / D), H = lib_h / D)
+}
+
+## informative_genes: the genes (rownames of the first matrix) with a mean count of at least min_mean per cell and at least min_cells cells with a count in
+## every matrix of mats, so every group of a gene carries data for its contrasts.
+informative_genes <- function(mats, min_mean, min_cells = 0) {
+  stopifnot(is.list(mats), length(mats) >= 1, is.numeric(min_mean), length(min_mean) == 1, is.numeric(min_cells), length(min_cells) == 1)
+  rownames(mats[[1]])[Reduce(`&`, lapply(mats, function(m) rowMeans(m) >= min_mean & rowSums(m > 0) >= min_cells))]
+}
+
+## random_halves: a random half of each group's cells (indices) for the disjoint arms, where the mean comes from one half and the dispersion from the
+## other, so their errors share no cells. The two hybrid alleles share their half because they share cells. Draws the hybrid half first, then Pc and Pe,
+## from the caller's random state (with_local_seed()).
+random_halves <- function(n_pc, n_pe, n_h) {
+  stopifnot(is.numeric(c(n_pc, n_pe, n_h)), n_pc >= 2, n_pe >= 2, n_h >= 2)
+  h <- sample.int(n_h, floor(n_h / 2))
+  list(Pc = sample.int(n_pc, floor(n_pc / 2)), Pe = sample.int(n_pe, floor(n_pe / 2)), Hc = h, He = h)
+}
+
+## thin_counts: binomial thinning of a count matrix (dense or sparse), every UMI kept with probability p, as a lower capture would. A thinned NB count is NB
+## with the same phi and a mean scaled by p (check A8).
+thin_counts <- function(m, p) {
+  stopifnot(is.numeric(p), length(p) == 1, p > 0, p <= 1)
+  if (inherits(m, "sparseMatrix")) {
+    m <- as(m, "CsparseMatrix"); m@x <- as.numeric(rbinom(length(m@x), as.integer(m@x), p))
+    return(Matrix::drop0(m))
+  }
+  m[] <- rbinom(length(m), as.integer(m), p)
+  m
+}
+
+## .eta_at: the split variances of the cells ix of a fit: eta itself when it is one value for every cell (0 for a parent), eta[ix] otherwise.
+.eta_at <- function(eta, ix) if (length(eta) > 1) eta[ix] else eta
+
+## fit_groups: the pipeline's Cox-Reid NB fit (fit_dispersion(), split corrected with eta[[k]]: 0, or one split variance per cell) of every gene of genes in
+## every group of mats, on all cells, the genes spread over cores. Returns, per group, a genes x (mu, phi) matrix.
+fit_groups <- function(mats, expos, eta, genes, cores = 1) {
+  stopifnot(all(names(mats) %in% names(expos)), all(names(mats) %in% names(eta)), is.character(genes), is.numeric(cores), cores >= 1)
+  lapply(setNames(names(mats), names(mats)), function(k) {
+    f <- do.call(rbind, parallel::mclapply(genes, function(g) fit_dispersion(as.numeric(mats[[k]][g, ]), expos[[k]], eta[[k]], "NB")[c("mu", "disp")], mc.cores = cores))
+    dimnames(f) <- list(genes, c("mu", "phi"))
+    f
+  })
+}
+
+## ============================================================
+## Shared simulation generator
+## ============================================================
+
+## The observed design: offsets of the parental cells, depth factors S_H = L_H / D, Sc allele offsets O_H = L_Hc / D and libraries L_H of the hybrid cells,
+## s-bar and sigma2_s. check_design_pools() takes them from the Section 2 checkpoint objects when they are loaded and otherwise builds stand-in pools
+## whose offset coefficients of variation are those reported for the data (Pc 0.72, Pe 0.87, hybrid 0.44; Methods, Notes for revision), with the stand-in
+## allele offsets at the mean share. The stand-in median hybrid library is a placeholder. From the
 ## data, s-bar is the mean observed share s-hat = L_Hc / L_H and sigma2_s the variance of the true share: the variance of s-hat less its mean binomial
 ## sampling variance, s-hat (1 - s-hat) / (L_H - 1) (law of total variance, the L_H - 1 making the binomial term unbiased), truncated at zero.
 check_design_pools <- function(env = .GlobalEnv, n_stand = c(Pc = 1000, Pe = 1000, H = 2000), lib_h_median = 2e4) {
   have <- all(vapply(c("EXPO.MIX.SC", "EXPO.MIX.SE", "EXPO.HYB", "HYB.SC", "HYB.SE"), exists, logical(1), envir = env))
   if (have) {
     Lc <- colSums(get("HYB.SC", env)); L <- Lc + colSums(get("HYB.SE", env)); sh <- Lc / L
-    return(list(O_Pc = get("EXPO.MIX.SC", env), O_Pe = get("EXPO.MIX.SE", env), S = get("EXPO.HYB", env), L = L,
+    S <- get("EXPO.HYB", env)
+    return(list(O_Pc = get("EXPO.MIX.SC", env), O_Pe = get("EXPO.MIX.SE", env), S = S, O_H = S * sh, L = L,
                 sbar = mean(sh), var_s = max(var(sh) - mean(sh * (1 - sh) / (L - 1)), 0), source = "observed"))
   }
   ln <- function(n, cv) { s <- sqrt(log(1 + cv^2)); exp(rnorm(n, -s^2 / 2, s)) }
   S <- ln(n_stand[["H"]], 0.44) * 2
-  list(O_Pc = ln(n_stand[["Pc"]], 0.72), O_Pe = ln(n_stand[["Pe"]], 0.87), S = S, L = round(S * lib_h_median / 2),
+  list(O_Pc = ln(n_stand[["Pc"]], 0.72), O_Pe = ln(n_stand[["Pe"]], 0.87), S = S, O_H = S * 0.5024, L = round(S * lib_h_median / 2),
        sbar = 0.5024, var_s = 1.9e-5, source = "stand-in")
 }
 
@@ -121,8 +184,29 @@ sim_hybrid_dataset <- function(design, mu, phi, omega = 0.5, family = "gamma", s
        s2d = s2d, s2q = vq)
 }
 
-## rgamma1: n gamma draws with mean 1 and variance v (shape = rate = 1 / v); all ones when v is 0. The expression factor of the check simulations.
-rgamma1 <- function(n, v) if (v > 0) rgamma(n, shape = 1 / v, rate = 1 / v) else rep(1, n)
+## fit_six: the six fits of one simulated dataset of the cis and trans checks (M2, M3, M4, P1): each parent on its cells (ix$Pc, ix$Pe) and each hybrid
+## allele on the cis cells (ix$c) and on the trans cells (ix$t), by fit_dispersion() with the given method and no split error. y holds the counts (Pc,
+## Pe, Hc, He), e the offsets (Pc, Pe, H: one allele offset that both alleles of a cell share) and z, for the state-conditioned fit, a score per cell (Pc,
+## Pe, H). Returns a 6 x 2 matrix, rows Pc, Pe, Hcc, Hec, Hct, Het and columns mu, phi.
+fit_six <- function(y, e, ix, method = "NB", z = NULL) {
+  stopifnot(all(c("Pc", "Pe", "Hc", "He") %in% names(y)), all(c("Pc", "Pe", "H") %in% names(e)), all(c("Pc", "Pe", "c", "t") %in% names(ix)))
+  sets <- list(Pc = c("Pc", "Pc", "Pc"), Pe = c("Pe", "Pe", "Pe"), Hcc = c("Hc", "H", "c"), Hec = c("He", "H", "c"), Hct = c("Hc", "H", "t"), Het = c("He", "H", "t"))
+  f <- t(vapply(sets, function(s) {
+    i <- ix[[s[3]]]
+    fit_dispersion(y[[s[1]]][i], e[[s[2]]][i], 0, method, z = if (is.null(z)) NULL else z[[s[2]]][i])[c("mu", "disp")]
+  }, numeric(2)))
+  colnames(f) <- c("mu", "phi")
+  f
+}
+
+## six_contrasts: the log2 dispersion contrasts of the six fits (phi named Pc, Pe, Hcc, Hec, Hct, Het; fit_six()): total = log2 phi_Pc - log2 phi_Pe, cis
+## on the cis cells, and trans = total minus the allele ratio on the trans cells. A zero phi gives +-Inf, and +Inf - Inf, undefined, gives NA.
+six_contrasts <- function(phi) {
+  l <- log2(phi)
+  x <- c(total = l[["Pc"]] - l[["Pe"]], cis = l[["Hcc"]] - l[["Hec"]], trans = (l[["Pc"]] - l[["Pe"]]) - (l[["Hct"]] - l[["Het"]]))
+  x[is.nan(x)] <- NA
+  x
+}
 
 ## ============================================================
 ## Estimators compared with the pipeline's
@@ -150,39 +234,20 @@ profile_ml_phi <- function(y, O) {
   exp(optimize(k_ll, -rev(LOG.THETA.RANGE), maximum = TRUE)$maximum)
 }
 
-## appendixC_phi: the weighted method of moments of Appendix C as the document states it. With p_i = O_i / sum O, A_i = M_i (1 - p_i),
-## B_i = M_i^2 (1 - 2 p_i) + p_i^2 sum M^2 and weights w_i = 1 / (1 + phi M_i)^2, phi-check = sum w ((y - M)^2 - A) / sum w B and
-## phi-hat = (1 + 1 / sum y) phi-check / (1 - h phi-check), h = sum p^2, restricted to [0, upper], iterated from phi = 0 until the change is below tol.
-## Returns phi (truncated), raw (the last untruncated value), converged, iter and boundary.
-appendixC_phi <- function(y, O, maxit = 100, tol = 1e-8, upper = exp(-LOG.THETA.RANGE[[1]])) {
-  out <- c(phi = NA_real_, raw = NA_real_, converged = NA_real_, iter = NA_real_, boundary = NA_real_)
-  if (sum(y) == 0 || length(y) < 2) return(out)
-  p <- O / sum(O); M <- sum(y) * p; A <- M * (1 - p); B <- M^2 * (1 - 2 * p) + p^2 * sum(M^2); h <- sum(p^2); r2 <- (y - M)^2
-  phi <- 0; conv <- 0; raw <- NA_real_
-  for (it in seq_len(maxit)) {
-    w <- 1 / (1 + phi * M)^2
-    chk <- sum(w * (r2 - A)) / sum(w * B)
-    raw <- if (h * chk < 1) (1 + 1 / sum(y)) * chk / (1 - h * chk) else upper
-    new <- min(max(raw, 0), upper)
-    if (abs(new - phi) <= tol * (1 + phi)) { phi <- new; conv <- 1; break }
-    phi <- new
-  }
-  c(phi = phi, raw = raw, converged = conv, iter = it, boundary = as.numeric(phi == 0))
-}
-
 ## ============================================================
 ## Simulation check rows (checks_sim.R)
 ## ============================================================
 
 ## a1_row: grid row i of A1 (N, Mbar, phi). NREP genes are simulated as NB (gamma factor) counts with offsets resampled from the pool and fitted with the
-## Cox-Reid estimator (pipeline), the unadjusted profile ML at the same mean, the code's weighted moment estimator and the Appendix C estimator.
-## Returns the Monte Carlo statistics of each against phi, plus the relative bias times N Mbar phi, the scale on which the 1 / (N Mbar phi) bias is flat.
+## Cox-Reid estimator (pipeline), the unadjusted profile ML at the same mean and the Appendix C weighted moment estimator (fit_dispersion(method =
+## "weighted")). Returns the Monte Carlo statistics of each against phi, plus the relative bias times N Mbar phi, the scale on which the 1 / (N Mbar phi)
+## bias is flat.
 a1_row <- function(i, grid, nrep, offsets, streams) with_stream(streams[[i]], {
-  g <- grid[i, ]; est <- matrix(NA_real_, nrep, 4, dimnames = list(NULL, c("cox_reid", "profile_ml", "weighted_code", "appendixC")))
+  g <- grid[i, ]; est <- matrix(NA_real_, nrep, 3, dimnames = list(NULL, c("cox_reid", "profile_ml", "appendixC")))
   for (r in seq_len(nrep)) {
     O <- sample(offsets, g$N, replace = TRUE); mu <- g$Mbar / mean(O)
     y <- rpois(g$N, O * mu * sim_pos_factor(g$N, "gamma", 1, g$phi))
-    est[r, ] <- c(fit_dispersion(y, O)[["disp"]], profile_ml_phi(y, O), fit_dispersion(y, O, method = "weighted")[["disp"]], appendixC_phi(y, O)[["phi"]])
+    est[r, ] <- c(fit_dispersion(y, O)[["disp"]], profile_ml_phi(y, O), fit_dispersion(y, O, method = "weighted")[["disp"]])
   }
   do.call(rbind, lapply(colnames(est), function(k) {
     s <- mc_stats(est[, k], g$phi)
@@ -200,7 +265,7 @@ a2_one <- function(i, streams, h = 1e-8, n_grid = 2000, tol = 1e-7) with_stream(
   s <- sqrt(log(1 + cv^2)); O <- exp(rnorm(N, -s^2 / 2, s))
   y <- rpois(N, O * Mbar * sim_pos_factor(N, "gamma", 1, phi))
   if (sum(y) == 0) return(data.frame(i = i, N = N, Mbar = Mbar, phi = phi, cv = cv, empty = TRUE, slope_cf = NA, slope_fd = NA, slope_fd_lgamma = NA,
-                                     sign_disagree = NA, rel_err = NA, phi_hat = NA, ll_fit = NA, ll_grid = NA, phi_grid = NA, grid_better = NA))
+                                     sign_disagree = NA, rel_err = NA, phi_hat = NA, ll_fit = NA, ll_grid = NA, phi_grid = NA, grid_better = NA, grid_interior = NA))
   m <- sum(y) / sum(O) * O
   ll <- .cr_loglik_stable(y, m); llg <- .cr_loglik(y, m)
   cf <- 0.5 * (sum((y - m)^2) - sum(m) + sum(m^2) / sum(m))
@@ -238,16 +303,16 @@ b3_row <- function(i, grid, nrep, pools, streams) with_stream(streams[[i]], {
 
 ## b4_row: grid row i of B4 (family, Mbar, phi, allele weight pi, sigma2_s). The count factor is t a, with t = s / pi a share multiplier of mean one
 ## (s beta with mean pi and variance sigma2_s), a factor that is not gamma, and a of the given family with variance phi. The truth is Var[t a] from 1e6
-## latent draws. NREP genes are fitted by the Cox-Reid NB fit, the code's weighted moment estimator and the Appendix C
-## estimator, which all target Var[t a]. Returns each estimator's statistics against the truth.
+## latent draws. NREP genes are fitted by the Cox-Reid NB fit and the Appendix C weighted moment estimator (fit_dispersion(method = "weighted")), which
+## both target Var[t a]. Returns each estimator's statistics against the truth.
 b4_row <- function(i, grid, nrep, N, offsets, streams) with_stream(streams[[i]], {
   g <- grid[i, ]
   fac <- function(n) (sim_draw_share(n, g$pi, g$var_s) / g$pi) * sim_pos_factor(n, as.character(g$family), 1, g$phi)
   truth <- var(fac(1e6))
   est <- t(vapply(seq_len(nrep), function(r) {
     O <- sample(offsets, N, replace = TRUE); y <- rpois(N, O * g$Mbar / mean(O) * fac(N))
-    c(cox_reid = fit_dispersion(y, O)[["disp"]], weighted_code = fit_dispersion(y, O, method = "weighted")[["disp"]], appendixC = appendixC_phi(y, O)[["phi"]])
-  }, numeric(3)))
+    c(cox_reid = fit_dispersion(y, O)[["disp"]], appendixC = fit_dispersion(y, O, method = "weighted")[["disp"]])
+  }, numeric(2)))
   do.call(rbind, lapply(colnames(est), function(k) data.frame(g, N = N, truth_var_ta = truth, estimator = k, t(mc_stats(est[, k], truth)), row.names = NULL)))
 })
 
@@ -287,7 +352,8 @@ a4_row <- function(i, grid, nrep, pools, streams) with_stream(streams[[i]], {
 ## the mean with the moment estimate and with the Cox-Reid estimate. Family "product" is the shared-times-private gamma factor of the generator (Var d = phi / 4).
 a4_moment_row <- function(i, grid, nrep, N, streams) with_stream(streams[[i]], {
   g <- grid[i, ]
-  fac <- function(n) if (g$family == "product") rgamma1(n, g$phi / 4) * rgamma1(n, (1 + g$phi) / (1 + g$phi / 4) - 1) else sim_pos_factor(n, as.character(g$family), 1, g$phi)
+  fac <- function(n) if (g$family == "product") sim_pos_factor(n, "gamma", 1, g$phi / 4) * sim_pos_factor(n, "gamma", 1, (1 + g$phi) / (1 + g$phi / 4) - 1) else
+    sim_pos_factor(n, as.character(g$family), 1, g$phi)
   a3 <- mean((fac(4e6) - 1)^3)
   X <- t(vapply(seq_len(nrep), function(r) { y <- rpois(N, g$mu * fac(N)); m <- mean(y); c(m, (var(y) - m) / m^2, fit_dispersion(y, rep(1, N))[["disp"]]) }, numeric(3)))
   cp <- (X[, 1] - mean(X[, 1])) * (X[, 2] - mean(X[, 2]))
@@ -329,10 +395,24 @@ a10_row <- function(i, grid, nrep, N, offsets, streams) with_stream(streams[[i]]
   }))
 })
 
+## a7_self_row: A7 simulation arm, grid row i (library share s of the gene, phi). The gene's counts y are a share s of the cell's library on average;
+## the offset built from the library including y (L = L_other + y, as the data do) is compared with the offset from the other genes only. Returns the
+## relative bias of phi-hat with the self-inclusive offset against the exclusive one, with its Monte Carlo SE.
+a7_self_row <- function(i, grid, nrep, lib, n_cells, streams) with_stream(streams[[i]], {
+  g <- grid[i, ]
+  d <- t(vapply(seq_len(nrep), function(r) {
+    Lo <- sample(lib, n_cells, TRUE) * (1 - g$share); Oo <- Lo / median(Lo)
+    y <- rpois(n_cells, Lo * g$share / (1 - g$share) * sim_pos_factor(n_cells, "gamma", 1, g$phi)); Oi <- (Lo + y) / median(Lo + y)
+    c(excl = fit_dispersion(y, Oo)[["disp"]], incl = fit_dispersion(y, Oi)[["disp"]])
+  }, c(excl = 0, incl = 0)))
+  rb <- d[, "incl"] / d[, "excl"] - 1; rb <- rb[is.finite(rb)]
+  data.frame(g, rel_bias_incl_vs_excl = mean(rb), mc_se = sd(rb) / sqrt(length(rb)), median_excl = median(d[, "excl"]), median_incl = median(d[, "incl"]), row.names = NULL)
+})
+
 ## e3_row: grid row i of the simulation arm of E3 (Mbar, phi, phi ratio). NREP experiments of two parental groups with known log2 contrasts of phi, burst
 ## size (log2 mu + log2 phi) and kinetic balance (-log2 mu - 2 log2 phi); each gets B bootstrap replicates (cells resampled within group, indices drawn
-## first), refitted, with a zero phi mapped to -Inf on the log2 scale; the 95% percentile interval and SE come from .boot_summary(). Returns coverage of the
-## truth with its binomial SE, the median interval width and the mean share of replicates at zero.
+## first), refitted, with a zero phi mapped to -Inf on the log2 scale; the 95% percentile interval comes from .boot_summary(). Returns coverage of the
+## truth with its binomial SE, the median interval width and the mean share of replicates at +-Inf (a zero phi) or undefined.
 e3_row <- function(i, grid, nrep, B, offsets, n_cells, streams) with_stream(streams[[i]], {
   g <- grid[i, ]; truth <- c(disp = log2(g$ratio), bsize = log2(g$mu_ratio) + log2(g$ratio), kbal = -log2(g$mu_ratio) - 2 * log2(g$ratio))
   res <- t(vapply(seq_len(nrep), function(r) {
@@ -343,10 +423,12 @@ e3_row <- function(i, grid, nrep, B, offsets, n_cells, streams) with_stream(stre
     D <- t(vapply(idx, function(ix) {
       f1 <- fit_dispersion(y1[ix[[1]]], O1[ix[[1]]]); f2 <- fit_dispersion(y2[ix[[2]]], O2[ix[[2]]])
       lm_ <- log2(f1[["mu"]] / f2[["mu"]]); ld <- log2(f1[["disp"]]) - log2(f2[["disp"]])
-      c(disp = ld, bsize = lm_ + ld, kbal = -lm_ - 2 * log2(f1[["disp"]]) + 2 * log2(f2[["disp"]]))
+      c(disp = ld, bsize = lm_ + ld, kbal = -lm_ - 2 * ld)
     }, numeric(3)))
-    unlist(lapply(names(truth), function(k) { s <- .boot_summary(D[, k]); setNames(c(s[["lo"]] <= truth[[k]] & truth[[k]] <= s[["hi"]], s[["hi"]] - s[["lo"]], s[["zero"]]),
-                                                                                  paste0(k, c("_cover", "_width", "_zero"))) }))
+    unlist(lapply(names(truth), function(k) {
+      s <- .boot_summary(D[, k])
+      setNames(c(s[["lo"]] <= truth[[k]] & truth[[k]] <= s[["hi"]], s[["hi"]] - s[["lo"]], mean(is.infinite(D[, k]) | is.na(D[, k]))), paste0(k, c("_cover", "_width", "_zero")))
+    }))
   }, numeric(9)))
   do.call(rbind, lapply(names(truth), function(k) {
     cv_ <- mean(res[, paste0(k, "_cover")], na.rm = TRUE); n <- sum(is.finite(res[, paste0(k, "_cover")]))
@@ -355,16 +437,15 @@ e3_row <- function(i, grid, nrep, B, offsets, n_cells, streams) with_stream(stre
   }))
 })
 
-## f1_row: grid row i of F1(a) (N, M, phi, offset CV, counts NB or Poisson-lognormal). NREP genes fitted with the Appendix C estimator as documented and with
-## the code's weighted estimator. Returns their statistics against phi (the factor variance), with the convergence and boundary rates of Appendix C.
+## f1_row: grid row i of F1(a) (N, M, phi, offset CV, counts NB or Poisson-lognormal). NREP genes fitted with the Appendix C weighted moment estimator
+## (fit_dispersion(method = "weighted")). Returns its statistics against phi (the factor variance), with its convergence and boundary rates.
 f1_row <- function(i, grid, nrep, streams) with_stream(streams[[i]], {
   g <- grid[i, ]; s <- sqrt(log(1 + g$cv^2)); fam <- if (g$counts == "NB") "gamma" else "lognormal"
   res <- t(vapply(seq_len(nrep), function(r) {
-    O <- exp(rnorm(g$N, -s^2 / 2, s)); y <- rpois(g$N, O * g$M * sim_pos_factor(g$N, fam, 1, g$phi)); a <- appendixC_phi(y, O)
-    c(appendixC = a[["phi"]], conv = a[["converged"]], bnd = a[["boundary"]], weighted_code = fit_dispersion(y, O, method = "weighted")[["disp"]])
-  }, numeric(4)))
-  rbind(data.frame(g, estimator = "appendixC", t(mc_stats(res[, "appendixC"], g$phi)), converged = mean(res[, "conv"]), boundary = mean(res[, "bnd"]), row.names = NULL),
-        data.frame(g, estimator = "weighted_code", t(mc_stats(res[, "weighted_code"], g$phi)), converged = NA, boundary = NA, row.names = NULL))
+    O <- exp(rnorm(g$N, -s^2 / 2, s)); y <- rpois(g$N, O * g$M * sim_pos_factor(g$N, fam, 1, g$phi)); a <- fit_dispersion(y, O, method = "weighted")
+    c(appendixC = a[["disp"]], conv = a[["converged"]], bnd = a[["boundary"]])
+  }, numeric(3)))
+  data.frame(g, estimator = "appendixC", t(mc_stats(res[, "appendixC"], g$phi)), converged = mean(res[, "conv"]), boundary = mean(res[, "bnd"]), row.names = NULL)
 })
 
 ## f2_rep: one replicate of F2, the large-N limits of the Appendix D estimators of the extrinsic and intrinsic variances with the library split correction,
@@ -440,7 +521,8 @@ f34_row <- function(i, grid, nrep, pools, streams) with_stream(streams[[i]], {
 ## design; the cis fraction f is estimated as in analysis.R 2.1 from B_pilot bootstrap replicates of all cells (Var of the hybrid log2 allele ratio and of
 ## the parental log2 ratio, pooled by medians across genes) or fixed in advance (f_fixed). Each gene's log2 mean cis and trans contrasts (allele means
 ## on their own library offsets, per-genome rates) are tested with the pipeline's bootstrap sign test (sign_boot_p()): B replicates resample each parent and the
-## undivided hybrid cells, each copy keeping its cis or trans membership. Returns the p-values of both arms and the estimated f.
+## undivided hybrid cells, each copy keeping its cis or trans membership. The cis and trans cells alternate along the depth order of the hybrid cells
+## (split_indices_by_depth(), as Section 2.2), so both span the full depth range. Returns the p-values of both arms and the estimated f.
 c4_dataset <- function(i, G, mu_grid, phi, B_pilot, B, f_fixed, pools, streams) with_stream(streams[[i]], {
   ds <- sim_design(pools); nH <- length(ds$S)
   genes <- lapply(seq_len(G), function(j) { m <- sample(mu_grid, 1); sim_hybrid_dataset(ds, mu = c(Pc = m, Pe = m, Hc = m, He = m), phi = c(Pc = phi, Pe = phi, Hc = phi, He = phi)) })
@@ -455,7 +537,7 @@ c4_dataset <- function(i, G, mu_grid, phi, B_pilot, B, f_fixed, pools, streams) 
   r <- median(AB[, "B"], na.rm = TRUE) * nH / median(AB[, "A"], na.rm = TRUE); f_est <- fstar_from_r(r)
   bx <- lapply(seq_len(B), function(b) list(h = sample.int(nH, nH, TRUE), c = sample.int(length(ds$O_Pc), length(ds$O_Pc), TRUE), e = sample.int(length(ds$O_Pe), length(ds$O_Pe), TRUE)))
   pv <- function(f) {
-    sp <- split_indices_by_depth(nH, f); is_c <- seq_len(nH) %in% sp$c
+    sp <- split_indices_by_depth(nH, f); is_c <- seq_len(nH) %in% order(ds$S, decreasing = TRUE)[sp$c]
     ## contr: the log2 mean cis and trans contrasts from the parental cells pc, pe and the hybrid cells h (with repeats), split by membership
     contr <- function(x, pc, pe, h) {
       hc <- h[is_c[h]]; ht <- h[!is_c[h]]
@@ -494,6 +576,10 @@ size_table <- function(p, levels = c(0.05, 0.01, 0.001)) {
              ks_p = suppressWarnings(ks.test(p, "punif")$p.value))
 }
 
+## ============================================================
+## Estimator comparison and leak tests (estimator_leak.R; also artefact_tests.R, state_conditioned.R, mid_excess_ckpt1.R, checks_data.R A11)
+## ============================================================
+
 ## estimator_pair_gene: one gene's fits for the estimator comparison and leak test (analysis/checks/estimator_leak.R). For each group (Pc, Pe, Hc, He) the
 ## ratio mean and the dispersion by the Cox-Reid NB fit and by the Appendix C moment estimator, both with the group's split correction (eta[[k]]: 0, or one
 ## split variance per cell of the group, subset with the cells of each fit), in two arms:
@@ -511,7 +597,7 @@ estimator_pair_gene <- function(g, mats, expos, eta, halves, trim = 0) {
         ix <- get(s); drop <- ix[order(y[ix] / e[ix], decreasing = TRUE)][seq_len(max(1, ceiling(trim * length(ix))))]
         assign(s, setdiff(ix, drop))
       }
-      mu <- sum(y[im]) / sum(e[im]); et <- if (length(eta[[k]]) > 1) eta[[k]][ip] else eta[[k]]
+      mu <- sum(y[im]) / sum(e[im]); et <- .eta_at(eta[[k]], ip)
       out[paste(arm, k, c("mu", "mbar", "phi_cr", "phi_mom"), sep = ".")] <-
         c(mu, mu * mean(e[ip]), fit_dispersion(y[ip], e[ip], et, "NB")[["disp"]], fit_dispersion(y[ip], e[ip], et, "weighted")[["disp"]])
     }
@@ -525,14 +611,14 @@ estimator_pair_gene <- function(g, mats, expos, eta, halves, trim = 0) {
 ## diff = Cox-Reid minus moment. tercile splits the genes by their mean count per cell averaged over the four groups.
 leak_contrasts <- function(fits, arm, scale = c("log2", "raw")) {
   scale <- match.arg(scale)
-  F <- fits[, startsWith(colnames(fits), paste0(arm, ".")), drop = FALSE]; colnames(F) <- sub(paste0("^", arm, "\\."), "", colnames(F))
-  lmu <- list(Pc = log2(F[, "Pc.mu"]), Pe = log2(F[, "Pe.mu"]), Hc = log2(F[, "Hc.mu"]), He = log2(F[, "He.mu"]))
+  fx <- fits[, startsWith(colnames(fits), paste0(arm, ".")), drop = FALSE]; colnames(fx) <- sub(paste0("^", arm, "\\."), "", colnames(fx))
+  lmu <- list(Pc = log2(fx[, "Pc.mu"]), Pe = log2(fx[, "Pe.mu"]), Hc = log2(fx[, "Hc.mu"]), He = log2(fx[, "He.mu"]))
   tr <- function(v) if (scale == "log2") ifelse(v > 0, log2(v), NA_real_) else v
-  ph <- lapply(c(cr = "phi_cr", mom = "phi_mom"), function(q) lapply(c(Pc = "Pc", Pe = "Pe", Hc = "Hc", He = "He"), function(k) tr(F[, paste0(k, ".", q)])))
-  terc <- cut(rank(rowMeans(F[, paste0(c("Pc", "Pe", "Hc", "He"), ".mbar")]), ties.method = "first"), 3, labels = c("low", "mid", "high"))
+  ph <- lapply(c(cr = "phi_cr", mom = "phi_mom"), function(q) lapply(c(Pc = "Pc", Pe = "Pe", Hc = "Hc", He = "He"), function(k) tr(fx[, paste0(k, ".", q)])))
+  terc <- cut(rank(rowMeans(fx[, paste0(c("Pc", "Pe", "Hc", "He"), ".mbar")]), ties.method = "first"), 3, labels = c("low", "mid", "high"))
   do.call(rbind, lapply(c("cis", "trans"), function(md) {
     d <- function(l) if (md == "cis") l$Hc - l$He else (l$Pc - l$Pe) - (l$Hc - l$He)
-    data.frame(gene = rownames(F), arm = arm, scale = scale, contrast = md, dlog2mu = d(lmu), dphi_cr = d(ph$cr), dphi_mom = d(ph$mom),
+    data.frame(gene = rownames(fx), arm = arm, scale = scale, contrast = md, dlog2mu = d(lmu), dphi_cr = d(ph$cr), dphi_mom = d(ph$mom),
                diff = d(ph$cr) - d(ph$mom), tercile = terc, row.names = NULL)
   }))
 }
@@ -540,14 +626,16 @@ leak_contrasts <- function(fits, arm, scale = c("log2", "raw")) {
 ## linear_excess_gene: L6 for one gene in one group, a test for a variance term linear in the mean that the NB lacks. Under Var(Y_i) = (1 + a) M_i + phi M_i^2
 ## with M_i = O_i mu and mu fitted as sum(y) / sum(O), E[(y_i - M_i)^2] = (1 + a) A_i + phi B_i with A_i = M_i (1 - p_i), B_i = M_i^2 (1 - 2 p_i) + p_i^2 sum M^2
 ## and p_i = O_i / sum O (Appendix C). So z_i = (y_i - M_i)^2 - A_i has expectation a A_i + phi B_i, and a and phi follow from a regression of z on A and B
-## without intercept, identified by the spread of the offsets. Weights 1 / [M_i (1 + phi0 M_i)]^2 with phi0 the Cox-Reid fit; SEs by the sandwich (HC0).
+## without intercept, identified by the spread of the offsets. Weights 1 / [M_i (1 + phi0 M_i)]^2 with phi0 the Cox-Reid fit (0 when that fit fails); SEs by
+## the sandwich (HC0).
 ## An NB gene has a = 0; a > 0 gives the NB fit phi-hat of about phi + a / M, a dispersion that falls with the mean. beta (named by gene) replaces the
 ## offsets by O^beta, the gene's own depth scaling (depth_slope_gene()). Returns a, its SE, phi_lin, mbar.
 linear_excess_gene <- function(g, mat, expo, beta = NULL) {
   y <- as.numeric(mat[g, ]); if (!is.null(beta)) expo <- expo^beta[[g]]; mu <- sum(y) / sum(expo)
   if (!(mu > 0)) return(c(a = NA, a_se = NA, phi_lin = NA, mbar = NA))
   M <- mu * expo; p <- expo / sum(expo); A <- M * (1 - p); B <- M^2 * (1 - 2 * p) + p^2 * sum(M^2)
-  phi0 <- max(fit_dispersion(y, expo)[["disp"]], 0); w <- 1 / (M * (1 + phi0 * M))^2; z <- (y - M)^2 - A
+  phi0 <- fit_dispersion(y, expo)[["disp"]]; if (!is.finite(phi0)) phi0 <- 0
+  w <- 1 / (M * (1 + phi0 * M))^2; z <- (y - M)^2 - A
   X <- cbind(A, B); XtWX <- crossprod(X * w, X); bhat <- solve(XtWX, crossprod(X * w, z)); r <- as.vector(z - X %*% bhat)
   V <- solve(XtWX) %*% crossprod(X * (w * r)) %*% solve(XtWX)
   c(a = bhat[1], a_se = sqrt(V[1, 1]), phi_lin = bhat[2], mbar = mu * mean(expo))
@@ -565,105 +653,6 @@ leak_regression <- function(x, y, y_cr, y_mom, B = 1000, seed = 1) {
   data.frame(genes = n, slope = f[2, 1], slope_se = f[2, 2], boot_lo = unname(quantile(bs, 0.025)), boot_hi = unname(quantile(bs, 0.975)),
              spearman = cor(x, y, method = "spearman"), slope_cr = unname(coef(lm(y_cr ~ x))[2]), slope_mom = unname(coef(lm(y_mom ~ x))[2]))
 }
-
-## ============================================================
-## Data check helpers (checks_data.R)
-## ============================================================
-
-## data_boot_gene: B bootstrap replicates of one gene's fits in every contrast dataset, from pre-drawn indices (make_draws()). Each replicate refits mu and
-## phi with the pipeline estimator and the split variances of its resampled cells (etas: per dataset 0 or one value per cell in the dataset's column order,
-## as boot_contrasts_one() takes them), so the split correction is recomputed on every replicate. Returns a B x (2 x datasets) matrix of mu and phi.
-data_boot_gene <- function(g, mats, expos, etas, draws, groups = .CONTRAST.GROUPS) {
-  out <- matrix(NA_real_, length(draws), 2 * length(groups), dimnames = list(NULL, c(paste0("mu.", groups), paste0("phi.", groups))))
-  for (b in seq_along(draws)) {
-    d <- draws[[b]]
-    for (k in groups) {
-      ix <- d[[.DRAW.KEY[[k]]]]; et <- if (length(etas[[k]]) > 1) etas[[k]][ix] else etas[[k]]
-      f <- fit_dispersion(mats[[k]][g, ix], expos[[k]][ix], et, "NB")
-      out[b, paste0("mu.", k)] <- f[["mu"]]; out[b, paste0("phi.", k)] <- f[["disp"]]
-    }
-  }
-  out
-}
-
-## boot_gene_stats: the summaries of one gene's bootstrap replicates (data_boot_gene()) that A4, A6, C7 and D8 read. Per dataset: cor(mu, phi) on the raw
-## scale (a zero phi included) and on the log2 scale (finite only), cor(log2 beta, log2 theta) and cor(log2 kappa, log2 mu) with beta = mu phi,
-## theta = 1 / phi and kappa = theta / beta, and the SE ratios SE(log2 kappa) / SE(log2 theta) and SE(log phi) / SE(log mu) (SDs of finite log values).
-## Per reported mode: cor(Delta mu, Delta phi) of the mean contrast (mean partition) with the dispersion contrast of its noise source and of its kinetic
-## balance source and of its burst size source (each from one partition's cells), and the SE of the log2 dispersion contrast (finite replicates). The allele
-## means are per-genome rates, so the contrasts take them as fitted.
-boot_gene_stats <- function(D, groups = .CONTRAST.GROUPS) {
-  cf <- function(a, b) { ok <- is.finite(a) & is.finite(b); if (sum(ok) > 3 && sd(a[ok]) > 0 && sd(b[ok]) > 0) cor(a[ok], b[ok]) else NA_real_ }
-  sdf <- function(a) { a <- a[is.finite(a)]; if (length(a) > 3) sd(a) else NA_real_ }
-  out <- list()
-  for (k in groups) {
-    mu <- D[, paste0("mu.", k)]; ph <- D[, paste0("phi.", k)]; lm_ <- log2(mu); lp <- ifelse(ph > 0, log2(ph), NA_real_)
-    out[[paste0("cor_mu_phi_raw.", k)]] <- cf(mu, ph); out[[paste0("cor_mu_phi_log2.", k)]] <- cf(lm_, lp)
-    out[[paste0("cor_beta_theta.", k)]] <- cf(lm_ + lp, -lp); out[[paste0("cor_kappa_mu.", k)]] <- cf(-lm_ - 2 * lp, lm_)
-    out[[paste0("se_ratio_kappa_theta.", k)]] <- sdf(-lm_ - 2 * lp) / sdf(-lp); out[[paste0("se_ratio_logphi_logmu.", k)]] <- sdf(lp) / sdf(lm_)
-  }
-  mc <- lapply(seq_len(nrow(D)), function(b) .mode_contrasts(as.list(D[b, paste0("mu.", groups)]) |> setNames(groups), as.list(D[b, paste0("phi.", groups)]) |> setNames(groups)))
-  arr <- function(md, col) vapply(mc, function(m) m[md, col], numeric(1))
-  for (md in .OUT_MODES) {
-    dm <- arr(md, "mean")
-    out[[paste0("cor_dmu_dphi_noise.", md)]] <- cf(dm, arr(.DISP_SOURCE[[md]], "disp"))
-    out[[paste0("cor_dmu_dphi_kbal.", md)]] <- cf(arr(.KBAL_SOURCE[[md]], "mean"), arr(.KBAL_SOURCE[[md]], "disp"))
-    out[[paste0("cor_dmu_dphi_bsize.", md)]] <- cf(arr(.BSIZE_SOURCE[[md]], "mean"), arr(.BSIZE_SOURCE[[md]], "disp"))
-    out[[paste0("se_disp.", md)]] <- sdf(arr(.DISP_SOURCE[[md]], "disp"))
-  }
-  out$cor_mu_Hc_phi_He_kbal <- cf(D[, "mu.HYC.SC.K"], D[, "phi.HYC.SE.K"]); out$cor_mu_He_phi_Hc_kbal <- cf(D[, "mu.HYC.SE.K"], D[, "phi.HYC.SC.K"])
-  out$cor_mu_Hc_phi_He_bsize <- cf(D[, "mu.HYC.SC.Z"], D[, "phi.HYC.SE.Z"]); out$cor_mu_He_phi_Hc_bsize <- cf(D[, "mu.HYC.SE.Z"], D[, "phi.HYC.SC.Z"])
-  unlist(out)
-}
-
-## tercile_phi_gene: A7 data arm for one gene in one group: phi fitted within each depth tercile of the cells, with the depth offset and with a constant
-## offset. With an adequate offset the fit with offsets is flat across terciles; the constant-offset fit absorbs the depth variation within a tercile.
-tercile_phi_gene <- function(g, mat, expo, terc) {
-  y <- as.numeric(mat[g, ])
-  c(vapply(1:3, function(t) fit_dispersion(y[terc == t], expo[terc == t])[["disp"]], numeric(1)),
-    vapply(1:3, function(t) fit_dispersion(y[terc == t], rep(1, sum(terc == t)))[["disp"]], numeric(1)))
-}
-
-## a7_self_row: A7 simulation arm, grid row i (library share s of the gene, phi). The gene's counts y are a share s of the cell's library on average;
-## the offset built from the library including y (L = L_other + y, as the data do) is compared with the offset from the other genes only. Returns the
-## relative bias of phi-hat with the self-inclusive offset against the exclusive one, with its Monte Carlo SE.
-a7_self_row <- function(i, grid, nrep, lib, n_cells, streams) with_stream(streams[[i]], {
-  g <- grid[i, ]
-  d <- t(vapply(seq_len(nrep), function(r) {
-    Lo <- sample(lib, n_cells, TRUE) * (1 - g$share); Oo <- Lo / median(Lo)
-    y <- rpois(n_cells, Lo * g$share / (1 - g$share) * sim_pos_factor(n_cells, "gamma", 1, g$phi)); Oi <- (Lo + y) / median(Lo + y)
-    c(excl = fit_dispersion(y, Oo)[["disp"]], incl = fit_dispersion(y, Oi)[["disp"]])
-  }, c(excl = 0, incl = 0)))
-  rb <- d[, "incl"] / d[, "excl"] - 1; rb <- rb[is.finite(rb)]
-  data.frame(g, rel_bias_incl_vs_excl = mean(rb), mc_se = sd(rb) / sqrt(length(rb)), median_excl = median(d[, "excl"]), median_incl = median(d[, "incl"]), row.names = NULL)
-})
-
-## subsample_cis_var_gene: C2 for one gene: for each subsample of hybrid cells (a list of index vectors, one per fraction), the bootstrap variance of the cis
-## log2 contrasts of the mean and of phi (both alleles refitted on the same resampled cells, each on its own library offset expos$HYB.SC or expos$HYB.SE with the
-## split variances eta$HYB.SC or eta$HYB.SE of those cells; boot holds B resample vectors per subsample). The hybrid part of the trans contrast is the same allele
-## ratio on the trans cells, so its variance follows the same 1 / n law.
-subsample_cis_var_gene <- function(g, yc, ye, expos, eta, subs, boot) {
-  t(vapply(seq_along(subs), function(j) {
-    v <- t(vapply(boot[[j]], function(ix) { ii <- subs[[j]][ix]
-      fc <- fit_dispersion(yc[g, ii], expos$HYB.SC[ii], eta$HYB.SC[ii]); fe <- fit_dispersion(ye[g, ii], expos$HYB.SE[ii], eta$HYB.SE[ii])
-      c(mean = log2(fc[["mu"]] / fe[["mu"]]), disp = if (fc[["disp"]] > 0 && fe[["disp"]] > 0) log2(fc[["disp"]] / fe[["disp"]]) else NA_real_) }, c(mean = 0, disp = 0)))
-    c(n = length(subs[[j]]), var_mean = var(v[is.finite(v[, "mean"]), "mean"]), var_disp = var(v[is.finite(v[, "disp"]), "disp"]))
-  }, c(n = 0, var_mean = 0, var_disp = 0)))
-}
-
-## split_mean_calls: C6, one random partition of the hybrid cells at fraction f within depth deciles: the cis and trans log2 mean contrasts of every gene
-## (allele means of each subset on their own library offsets expo_c and expo_e, per-genome rates) and their calls |estimate / se| > 1.96 with the observed
-## bootstrap SEs of BOOT.CONTRASTS (a Wald approximation of the sign tests, enough to read call stability). Returns a genes x 2 logical matrix of calls.
-split_mean_calls <- function(s, genes, yc, ye, expo_c, expo_e, depth, f, mu_pc, mu_pe, se_cis, se_trans, streams) with_stream(streams[[s]], {
-  dec <- cut(rank(depth, ties.method = "first"), 10, labels = FALSE)
-  cc <- unlist(lapply(split(seq_along(depth), dec), function(ix) ix[sample.int(length(ix), round(f * length(ix)))])); tt <- setdiff(seq_along(depth), cc)
-  m <- function(y, ix, e) rowSums(y[genes, ix, drop = FALSE]) / sum(e[ix])
-  cis <- log2(m(yc, cc, expo_c) / m(ye, cc, expo_e)); trans <- log2(mu_pc / mu_pe) - log2(m(yc, tt, expo_c) / m(ye, tt, expo_e))
-  cbind(cis = abs(cis / se_cis) > 1.96, trans = abs(trans / se_trans) > 1.96)
-})
-
-## col_quartiles: the 25%, 50% and 75% quantiles across genes (rows) of the selected columns of a statistics matrix, one row per column.
-col_quartiles <- function(M, cols) t(apply(M[, cols, drop = FALSE], 2, quantile, c(0.25, 0.5, 0.75), na.rm = TRUE))
 
 ## factor_moment_table: A11, the second and third moments of each gene's expression factor in one group, from factorial moments. For Y_i ~ Poisson(M_i a_i)
 ## with M_i = O_i mu-hat, E[Y(Y - 1)] = M^2 E[a^2] and E[Y(Y - 1)(Y - 2)] = M^3 E[a^3], so the ratios of sums m2 = sum y(y - 1) / sum M^2 and
@@ -724,6 +713,91 @@ depth_slope_gene <- function(g, mat, expo) {
   V <- tryCatch(solve(crossprod(cbind(1, lo) * sqrt(f$weights))) * disp, error = function(e) NULL)
   c(beta = unname(f$coefficients[2]), beta_se = if (is.null(V)) NA else sqrt(V[2, 2]), mbar = mean(y))
 }
+
+## ============================================================
+## Data check helpers (checks_data.R)
+## ============================================================
+
+## data_boot_gene: B bootstrap replicates of one gene's fits in every contrast dataset, from pre-drawn indices (make_draws()). Each replicate refits mu and
+## phi with the pipeline estimator and the split variances of its resampled cells (etas: per dataset 0 or one value per cell in the dataset's column order,
+## as boot_contrasts_one() takes them), so the split correction is recomputed on every replicate. Returns a B x (2 x datasets) matrix of mu and phi.
+data_boot_gene <- function(g, mats, expos, etas, draws, groups = .CONTRAST.GROUPS) {
+  out <- matrix(NA_real_, length(draws), 2 * length(groups), dimnames = list(NULL, c(paste0("mu.", groups), paste0("phi.", groups))))
+  for (b in seq_along(draws)) {
+    d <- draws[[b]]
+    for (k in groups) {
+      ix <- d[[.DRAW.KEY[[k]]]]; et <- .eta_at(etas[[k]], ix)
+      f <- fit_dispersion(mats[[k]][g, ix], expos[[k]][ix], et, "NB")
+      out[b, paste0("mu.", k)] <- f[["mu"]]; out[b, paste0("phi.", k)] <- f[["disp"]]
+    }
+  }
+  out
+}
+
+## boot_gene_stats: the summaries of one gene's bootstrap replicates (data_boot_gene()) that A4, A6, C7 and D8 read. Per dataset of datasets: cor(mu, phi) on the raw
+## scale (a zero phi included) and on the log2 scale (finite only), cor(log2 beta, log2 theta) and cor(log2 kappa, log2 mu) with beta = mu phi,
+## theta = 1 / phi and kappa = theta / beta, and the SE ratios SE(log2 kappa) / SE(log2 theta) and SE(log phi) / SE(log mu) (SDs of finite log values).
+## Per reported mode (from the contrast datasets, groups): cor(Delta mu, Delta phi) of the mean contrast (mean partition) with the dispersion contrast of its noise source and of its kinetic
+## balance source and of its burst size source (each from one partition's cells), and the SE of the log2 dispersion contrast (finite replicates). The allele
+## means are per-genome rates, so the contrasts take them as fitted.
+boot_gene_stats <- function(D, groups = .CONTRAST.GROUPS, datasets = groups) {
+  cf <- function(a, b) { ok <- is.finite(a) & is.finite(b); if (sum(ok) > 3 && sd(a[ok]) > 0 && sd(b[ok]) > 0) cor(a[ok], b[ok]) else NA_real_ }
+  sdf <- function(a) { a <- a[is.finite(a)]; if (length(a) > 3) sd(a) else NA_real_ }
+  out <- list()
+  for (k in datasets) {
+    mu <- D[, paste0("mu.", k)]; ph <- D[, paste0("phi.", k)]; lm_ <- log2(mu); lp <- ifelse(ph > 0, log2(ph), NA_real_)
+    out[[paste0("cor_mu_phi_raw.", k)]] <- cf(mu, ph); out[[paste0("cor_mu_phi_log2.", k)]] <- cf(lm_, lp)
+    out[[paste0("cor_beta_theta.", k)]] <- cf(lm_ + lp, -lp); out[[paste0("cor_kappa_mu.", k)]] <- cf(-lm_ - 2 * lp, lm_)
+    out[[paste0("se_ratio_kappa_theta.", k)]] <- sdf(-lm_ - 2 * lp) / sdf(-lp); out[[paste0("se_ratio_logphi_logmu.", k)]] <- sdf(lp) / sdf(lm_)
+  }
+  mc <- lapply(seq_len(nrow(D)), function(b) .mode_contrasts(as.list(D[b, paste0("mu.", groups)]) |> setNames(groups), as.list(D[b, paste0("phi.", groups)]) |> setNames(groups)))
+  arr <- function(md, col) vapply(mc, function(m) m[md, col], numeric(1))
+  for (md in .OUT_MODES) {
+    dm <- arr(md, "mean")
+    out[[paste0("cor_dmu_dphi_noise.", md)]] <- cf(dm, arr(.DISP_SOURCE[[md]], "disp"))
+    out[[paste0("cor_dmu_dphi_kbal.", md)]] <- cf(arr(.KBAL_SOURCE[[md]], "mean"), arr(.KBAL_SOURCE[[md]], "disp"))
+    out[[paste0("cor_dmu_dphi_bsize.", md)]] <- cf(arr(.BSIZE_SOURCE[[md]], "mean"), arr(.BSIZE_SOURCE[[md]], "disp"))
+    out[[paste0("se_disp.", md)]] <- sdf(arr(.DISP_SOURCE[[md]], "disp"))
+  }
+  out$cor_mu_Hc_phi_He_kbal <- cf(D[, "mu.HYC.SC.K"], D[, "phi.HYC.SE.K"]); out$cor_mu_He_phi_Hc_kbal <- cf(D[, "mu.HYC.SE.K"], D[, "phi.HYC.SC.K"])
+  out$cor_mu_Hc_phi_He_bsize <- cf(D[, "mu.HYC.SC.Z"], D[, "phi.HYC.SE.Z"]); out$cor_mu_He_phi_Hc_bsize <- cf(D[, "mu.HYC.SE.Z"], D[, "phi.HYC.SC.Z"])
+  unlist(out)
+}
+
+## tercile_phi_gene: A7 data arm for one gene in one group: phi fitted within each depth tercile of the cells, with the depth offset and with a constant
+## offset. With an adequate offset the fit with offsets is flat across terciles; the constant-offset fit absorbs the depth variation within a tercile.
+tercile_phi_gene <- function(g, mat, expo, terc) {
+  y <- as.numeric(mat[g, ])
+  c(vapply(1:3, function(t) fit_dispersion(y[terc == t], expo[terc == t])[["disp"]], numeric(1)),
+    vapply(1:3, function(t) fit_dispersion(y[terc == t], rep(1, sum(terc == t)))[["disp"]], numeric(1)))
+}
+
+## subsample_cis_var_gene: C2 for one gene: for each subsample of hybrid cells (a list of index vectors, one per fraction), the bootstrap variance of the cis
+## log2 contrasts of the mean and of phi (both alleles refitted on the same resampled cells, each on its own library offset expos$HYB.SC or expos$HYB.SE with the
+## split variances eta$HYB.SC or eta$HYB.SE of those cells; boot holds B resample vectors per subsample). The hybrid part of the trans contrast is the same allele
+## ratio on the trans cells, so its variance follows the same 1 / n law.
+subsample_cis_var_gene <- function(g, yc, ye, expos, eta, subs, boot) {
+  t(vapply(seq_along(subs), function(j) {
+    v <- t(vapply(boot[[j]], function(ix) { ii <- subs[[j]][ix]
+      fc <- fit_dispersion(yc[g, ii], expos$HYB.SC[ii], eta$HYB.SC[ii]); fe <- fit_dispersion(ye[g, ii], expos$HYB.SE[ii], eta$HYB.SE[ii])
+      c(mean = log2(fc[["mu"]] / fe[["mu"]]), disp = if (fc[["disp"]] > 0 && fe[["disp"]] > 0) log2(fc[["disp"]] / fe[["disp"]]) else NA_real_) }, c(mean = 0, disp = 0)))
+    c(n = length(subs[[j]]), var_mean = var(v[is.finite(v[, "mean"]), "mean"]), var_disp = var(v[is.finite(v[, "disp"]), "disp"]))
+  }, c(n = 0, var_mean = 0, var_disp = 0)))
+}
+
+## split_mean_calls: C6, one random partition of the hybrid cells at fraction f within depth deciles: the cis and trans log2 mean contrasts of every gene
+## (allele means of each subset on their own library offsets expo_c and expo_e, per-genome rates) and their calls |estimate / se| > 1.96 with the observed
+## bootstrap SEs of BOOT.CONTRASTS (a Wald approximation of the sign tests, enough to read call stability). Returns a genes x 2 logical matrix of calls.
+split_mean_calls <- function(s, genes, yc, ye, expo_c, expo_e, depth, f, mu_pc, mu_pe, se_cis, se_trans, streams) with_stream(streams[[s]], {
+  dec <- cut(rank(depth, ties.method = "first"), 10, labels = FALSE)
+  cc <- unlist(lapply(split(seq_along(depth), dec), function(ix) ix[sample.int(length(ix), round(f * length(ix)))])); tt <- setdiff(seq_along(depth), cc)
+  m <- function(y, ix, e) rowSums(y[genes, ix, drop = FALSE]) / sum(e[ix])
+  cis <- log2(m(yc, cc, expo_c) / m(ye, cc, expo_e)); trans <- log2(mu_pc / mu_pe) - log2(m(yc, tt, expo_c) / m(ye, tt, expo_e))
+  cbind(cis = abs(cis / se_cis) > 1.96, trans = abs(trans / se_trans) > 1.96)
+})
+
+## col_quartiles: the 25%, 50% and 75% quantiles across genes (rows) of the selected columns of a statistics matrix, one row per column.
+col_quartiles <- function(M, cols) t(apply(M[, cols, drop = FALSE], 2, quantile, c(0.25, 0.5, 0.75), na.rm = TRUE))
 
 ## var_ratio_gene: A5 for one gene in one group, the variance ratio of the ratio mean mu-hat to the NB maximum likelihood mean mu-tilde at the fitted
 ## M_i and phi, sum M (1 + phi M) sum M / (1 + phi M) / (sum M)^2, and the document's cap 1 + CV^2(O) (population CV of the offsets).
@@ -835,7 +909,7 @@ state_gene <- function(g, mats, expos, eta, totals, members, zexpos = expos) {
 }
 
 ## ============================================================
-## Estimator mean squared error (estimator_mse.R)
+## Estimator mean squared error and rare states (estimator_mse.R M1 to M3; M4 run by analysis/doc_checks.R)
 ## ============================================================
 
 ## mse_cell: one cell of the estimator comparison, row i of grid (group, family, mu, phi). R datasets are simulated on the group's observed offsets
@@ -881,7 +955,8 @@ mse_contrast_cell <- function(i, grid, expos, hyb_split, R, nbatch, ext_share, s
                 trans = c(Pc = g$phi, Pe = g$phi / r, Hc = g$phi, He = g$phi))
   truth <- c(total = log2(phi[["Pc"]] / phi[["Pe"]]), cis = log2(phi[["Hc"]] / phi[["He"]]),
              trans = log2(phi[["Pc"]] / phi[["Pe"]]) - log2(phi[["Hc"]] / phi[["He"]]))
-  eP1 <- expos$Pc; eP2 <- expos$Pe; eH <- expos$H; nH <- length(eH); ic <- hyb_split$c; it <- hyb_split$t
+  eP1 <- expos$Pc; eP2 <- expos$Pe; eH <- expos$H; nH <- length(eH)
+  e <- list(Pc = eP1, Pe = eP2, H = eH); all_ix <- list(Pc = seq_along(eP1), Pe = seq_along(eP2), c = hyb_split$c, t = hyb_split$t)
   s2d <- ext_share * min(phi[["Hc"]], phi[["He"]]); vq <- function(p) max((1 + p) / (1 + s2d) - 1, 0)
   ests <- c("NB", "weighted"); cons <- c("total", "cis", "trans")
   est <- vapply(seq_len(R), function(rep) {
@@ -890,12 +965,8 @@ mse_contrast_cell <- function(i, grid, expos, hyb_split, R, nbatch, ext_share, s
     d <- sim_pos_factor(nH, fam, 1, s2d)
     yHc <- rpois(nH, g$mu * eH * d * sim_pos_factor(nH, fam, 1, vq(phi[["Hc"]])))
     yHe <- rpois(nH, g$mu * eH * d * sim_pos_factor(nH, fam, 1, vq(phi[["He"]])))
-    unlist(lapply(ests, function(m) {
-      l <- log2(c(Pc = fit_dispersion(yPc, eP1, 0, m)[["disp"]], Pe = fit_dispersion(yPe, eP2, 0, m)[["disp"]],
-                  Hcc = fit_dispersion(yHc[ic], eH[ic], 0, m)[["disp"]], Hec = fit_dispersion(yHe[ic], eH[ic], 0, m)[["disp"]],
-                  Hct = fit_dispersion(yHc[it], eH[it], 0, m)[["disp"]], Het = fit_dispersion(yHe[it], eH[it], 0, m)[["disp"]]))
-      c(l[["Pc"]] - l[["Pe"]], l[["Hcc"]] - l[["Hec"]], (l[["Pc"]] - l[["Pe"]]) - (l[["Hct"]] - l[["Het"]]))
-    }))
+    y <- list(Pc = yPc, Pe = yPe, Hc = yHc, He = yHe)
+    unlist(lapply(ests, function(m) six_contrasts(fit_six(y, e, all_ix, m)[, "phi"])))
   }, numeric(length(ests) * length(cons)))
   rownames(est) <- paste(rep(ests, each = length(cons)), cons, sep = ".")
   b <- rep(seq_len(nbatch), length.out = R)
@@ -913,23 +984,21 @@ mse_contrast_cell <- function(i, grid, expos, hyb_split, R, nbatch, ext_share, s
 ## parents separately, and once per hybrid cell, so both alleles of a hybrid cell share it) and multiplies their expression factor by J; the bulk factor is
 ## gamma with dispersion phi (the hybrid alleles share an extrinsic part of variance ext_share x phi). All groups have the same mu, phi, p and J, so every
 ## true contrast is zero and any rejection is a false positive. The hybrid cells are split into cis and trans cells (hyb_split). For each estimator the
-## observed log2 contrasts are total (Pc - Pe), cis (alleles of the cis cells) and trans (total minus the allele ratio of the trans cells). The test is the
-## pipeline's bootstrap sign test (sign_boot_p()): B resamples of the parents and of the undivided hybrid cells (each copy keeping its cis or trans membership),
-## every group refitted, a failed refit counting as zero and a zero as -Inf on the log2 scale. A contrast is tested, as in analysis.R, when every group it uses
-## has an observed phi > 0. Returns, per estimator and contrast: the share of datasets tested, the rejection rate at 0.05 and 0.01 among them with binomial SEs,
-## the ratio of the SD of the observed contrast over the tested datasets to their median bootstrap SD (above 1 means the bootstrap is too narrow), and the
-## rejection rate among tested datasets whose rare-cell counts differ between the parents by at least two (rare_split).
+## observed log2 contrasts are total (Pc - Pe), cis (alleles of the cis cells) and trans (total minus the allele ratio of the trans cells; six_contrasts()).
+## The test is the pipeline's bootstrap sign test (sign_boot_p()): B resamples of the parents and of the undivided hybrid cells (each copy keeping its cis or
+## trans membership), every group refitted (fit_six()), a failed refit counting as zero and a zero as -Inf on the log2 scale. A contrast is tested, as in
+## analysis.R, when every group it uses has an observed phi > 0. Returns, per estimator and contrast: the share of datasets tested, the rejection rate
+## (p <= alpha, as P1) at 0.05 and 0.01 among them with binomial SEs, the ratio of the SD of the observed contrast over the tested datasets to their median
+## bootstrap SD (above 1 means the bootstrap is too narrow), and the rejection rate among tested datasets whose rare-cell counts differ between the parents by
+## at least two (rare_split).
 mse_rare_cell <- function(i, grid, expos, hyb_split, R, B, ext_share, estimators, streams) with_stream(streams[[i]], {
   g <- grid[i, ]
   stopifnot(R >= 10, B >= 20, g$mu > 0, g$phi > 0, g$p >= 0, g$p < 1, g$J >= 1, all(estimators %in% c("NB", "weighted")))
   e1 <- expos$Pc; e2 <- expos$Pe; eH <- expos$H; n1 <- length(e1); n2 <- length(e2); nH <- length(eH); ic <- hyb_split$c; it <- hyb_split$t
+  e <- list(Pc = e1, Pe = e2, H = eH); all_ix <- list(Pc = seq_len(n1), Pe = seq_len(n2), c = ic, t = it)
   s2d <- ext_share * g$phi; vq <- max((1 + g$phi) / (1 + s2d) - 1, 0)
-  cons <- c("total", "cis", "trans"); l2 <- function(x) ifelse(x == 0, -Inf, log2(x))
-  fit6 <- function(y, ix, m) c(Pc = fit_dispersion(y$Pc[ix$Pc], e1[ix$Pc], 0, m)[["disp"]], Pe = fit_dispersion(y$Pe[ix$Pe], e2[ix$Pe], 0, m)[["disp"]],
-                               Hcc = fit_dispersion(y$Hc[ix$c], eH[ix$c], 0, m)[["disp"]], Hec = fit_dispersion(y$He[ix$c], eH[ix$c], 0, m)[["disp"]],
-                               Hct = fit_dispersion(y$Hc[ix$t], eH[ix$t], 0, m)[["disp"]], Hec2 = fit_dispersion(y$He[ix$t], eH[ix$t], 0, m)[["disp"]])
-  contr <- function(f) { l <- l2(f); x <- c(l[["Pc"]] - l[["Pe"]], l[["Hcc"]] - l[["Hec"]], (l[["Pc"]] - l[["Pe"]]) - (l[["Hct"]] - l[["Hec2"]])); x[is.nan(x)] <- NA; x }
-  used <- list(total = c("Pc", "Pe"), cis = c("Hcc", "Hec"), trans = c("Pc", "Pe", "Hct", "Hec2"))
+  cons <- c("total", "cis", "trans")
+  used <- list(total = c("Pc", "Pe"), cis = c("Hcc", "Hec"), trans = c("Pc", "Pe", "Hct", "Het"))
   res <- array(NA_real_, c(length(estimators), length(cons), R, 4), dimnames = list(estimators, cons, NULL, c("p", "obs", "boot_sd", "tested")))
   split2 <- logical(R)
   for (r in seq_len(R)) {
@@ -941,8 +1010,9 @@ mse_rare_cell <- function(i, grid, expos, hyb_split, R, B, ext_share, estimators
     draws <- lapply(seq_len(B), function(b) { h <- sample.int(nH, nH, replace = TRUE)
       list(Pc = sample.int(n1, n1, replace = TRUE), Pe = sample.int(n2, n2, replace = TRUE), c = h[h %in% ic], t = h[h %in% it]) })
     for (m in estimators) {
-      fo <- fit6(y, list(Pc = seq_len(n1), Pe = seq_len(n2), c = ic, t = it), m); obs <- contr(fo)
-      fb <- vapply(draws, fit6, numeric(6), y = y, m = m); fb[!is.finite(fb)] <- 0; cb <- apply(fb, 2, contr)      # a failed refit counts as zero
+      fo <- fit_six(y, e, all_ix, m)[, "phi"]; obs <- six_contrasts(fo)
+      fb <- vapply(draws, function(ix) fit_six(y, e, ix, m)[, "phi"], numeric(6)); fb[!is.finite(fb)] <- 0     # a failed refit counts as zero
+      cb <- apply(fb, 2, six_contrasts)
       for (j in seq_along(cons)) {
         ok <- isTRUE(all(fo[used[[cons[j]]]] > 0))
         res[m, j, r, ] <- c(if (ok) sign_boot_p(cb[j, ], sign(obs[j])) else NA_real_, obs[j], sd(cb[j, is.finite(cb[j, ])]), ok)
@@ -950,12 +1020,64 @@ mse_rare_cell <- function(i, grid, expos, hyb_split, R, B, ext_share, estimators
     }
   }
   do.call(rbind, lapply(estimators, function(m) do.call(rbind, lapply(cons, function(cn) {
-    x <- res[m, cn, , ]; t <- x[, "tested"] == 1; pv <- x[t, "p"]; nt <- sum(t); r05 <- mean(pv < 0.05); r01 <- mean(pv < 0.01)
+    x <- res[m, cn, , ]; t <- x[, "tested"] == 1; pv <- x[t, "p"]; nt <- sum(t); r05 <- mean(pv <= 0.05); r01 <- mean(pv <= 0.01)
     ps <- x[t & split2, "p"]
     data.frame(g, estimator = m, contrast = cn, datasets = R, tested = mean(t), type1_05 = r05, type1_05_se = binom_se(r05, nt), type1_01 = r01, type1_01_se = binom_se(r01, nt),
-               sd_ratio = sd(x[t, "obs"]) / median(x[t, "boot_sd"]), rare_split_share = mean(split2[t]), type1_05_rare_split = if (length(ps)) mean(ps < 0.05) else NA_real_,
-               type1_05_rare_split_se = if (length(ps)) binom_se(mean(ps < 0.05), length(ps)) else NA_real_, row.names = NULL)
+               sd_ratio = sd(x[t, "obs"]) / median(x[t, "boot_sd"]), rare_split_share = mean(split2[t]), type1_05_rare_split = if (length(ps)) mean(ps <= 0.05) else NA_real_,
+               type1_05_rare_split_se = if (length(ps)) binom_se(mean(ps <= 0.05), length(ps)) else NA_real_, row.names = NULL)
   }))))
+})
+
+## rare_cond_cell: one cell of M4, whether the state-conditioned layer (analysis.R Section 2.5) catches the false calls that a rare state makes (M3). Row
+## i of grid gives mu, phi, the rare-state frequency p, its fold J and the scenario: "shared" (the state at frequency p in every group, as in M3) or
+## "parents" (the state in the parents only, the two-culture case of the data). Each dataset draws the state per cell (once per hybrid cell), multiplies the
+## gene's expression factor by J in state cells, and draws the cell's program-module count (the 20 markers) at 40 counts per unit offset, J_mod times higher in
+## state cells, with a gamma noise of variance 0.3; the score is the log2 module count per unit offset centred at the tube's median (each parent separately),
+## as state_scores() builds it. The gene's true contrasts are all zero. Every group is fitted without and with the score (fit_dispersion(z = )), on all cells
+## and on B resamples (parents and undivided hybrid cells, cis or trans membership kept). The unconditioned log2 dispersion contrasts (total, cis, trans) are
+## tested with the bootstrap sign test (a failed refit counting as zero, no test where an observed fit is zero, rejection at p <= 0.05), as the pipeline
+## does; a significant call is flagged when the conditioned 95% percentile interval contains zero and the interval of the paired change excludes zero. Returns, per contrast: the share tested, the type I error at 0.05, the share of
+## false calls flagged, the type I error after flagged calls are set aside, the coverage of zero by the conditioned interval, and the share of all datasets
+## flagged (the false-flag rate when p = 0).
+rare_cond_cell <- function(i, grid, expos, hyb_split, R, B, ext_share = 0.5, J_mod = 20, streams) with_stream(streams[[i]], {
+  g <- grid[i, ]
+  stopifnot(R >= 10, B >= 20, g$mu > 0, g$phi > 0, g$p >= 0, g$p < 1, g$J >= 1, g$scenario %in% c("shared", "parents"))
+  e1 <- expos$Pc; e2 <- expos$Pe; eH <- expos$H; n1 <- length(e1); n2 <- length(e2); nH <- length(eH); ic <- hyb_split$c; it <- hyb_split$t
+  e <- list(Pc = e1, Pe = e2, H = eH)
+  s2d <- ext_share * g$phi; vq <- max((1 + g$phi) / (1 + s2d) - 1, 0)
+  cons <- c("total", "cis", "trans")
+  score <- function(k, e) { L <- log2(rpois(length(e), 40 * e * ifelse(k == 1, J_mod, 1) * sim_pos_factor(length(e), "gamma", 1, 0.3)) + 0.5) - log2(e); L - median(L) }
+  used <- list(total = c("Pc", "Pe"), cis = c("Hcc", "Hec"), trans = c("Pc", "Pe", "Hct", "Het"))
+  res <- array(NA_real_, c(length(cons), R, 4), dimnames = list(cons, NULL, c("p", "tested", "flag", "cover")))
+  for (r in seq_len(R)) {
+    k1 <- rbinom(n1, 1, g$p); k2 <- rbinom(n2, 1, g$p); kH <- if (g$scenario == "shared") rbinom(nH, 1, g$p) else integer(nH)
+    d <- sim_pos_factor(nH, "gamma", 1, s2d) * ifelse(kH == 1, g$J, 1)
+    y <- list(Pc = rpois(n1, g$mu * e1 * sim_pos_factor(n1, "gamma", 1, g$phi) * ifelse(k1 == 1, g$J, 1)),
+              Pe = rpois(n2, g$mu * e2 * sim_pos_factor(n2, "gamma", 1, g$phi) * ifelse(k2 == 1, g$J, 1)),
+              Hc = rpois(nH, g$mu * eH * d * sim_pos_factor(nH, "gamma", 1, vq)), He = rpois(nH, g$mu * eH * d * sim_pos_factor(nH, "gamma", 1, vq)))
+    z <- list(Pc = score(k1, e1), Pe = score(k2, e2), H = score(kH, 2 * eH))
+    draws <- lapply(seq_len(B), function(b) { h <- sample.int(nH, nH, replace = TRUE)
+      list(Pc = sample.int(n1, n1, replace = TRUE), Pe = sample.int(n2, n2, replace = TRUE), c = h[h %in% ic], t = h[h %in% it]) })
+    all_ix <- list(Pc = seq_len(n1), Pe = seq_len(n2), c = ic, t = it)
+    fu <- fit_six(y, e, all_ix)[, "phi"]; ou <- six_contrasts(fu); oc <- six_contrasts(fit_six(y, e, all_ix, z = z)[, "phi"])
+    bu <- vapply(draws, function(ix) fit_six(y, e, ix)[, "phi"], numeric(6)); bc <- vapply(draws, function(ix) fit_six(y, e, ix, z = z)[, "phi"], numeric(6))
+    bu[!is.finite(bu)] <- 0; bc[!is.finite(bc)] <- 0                                     # a failed refit counts as zero
+    cu <- apply(bu, 2, six_contrasts); cc <- apply(bc, 2, six_contrasts)
+    for (j in seq_along(cons)) {
+      ok <- isTRUE(all(fu[used[[cons[j]]]] > 0))
+      pv <- if (ok) sign_boot_p(cu[j, ], sign(ou[j])) else NA_real_
+      ci <- quantile(cc[j, ], c(0.025, 0.975), type = 1, na.rm = TRUE, names = FALSE)
+      di <- quantile(cu[j, ] - cc[j, ], c(0.025, 0.975), type = 1, na.rm = TRUE, names = FALSE)
+      cover <- isTRUE(ci[1] <= 0 && ci[2] >= 0)
+      res[j, r, ] <- c(pv, ok, isTRUE(ok && pv <= 0.05 && cover && (di[1] > 0 || di[2] < 0)), cover)
+    }
+  }
+  do.call(rbind, lapply(cons, function(cn) {
+    x <- res[cn, , ]; t <- x[, "tested"] == 1; rej <- t & x[, "p"] <= 0.05; nt <- sum(t)
+    data.frame(g, contrast = cn, datasets = R, tested = mean(t), type1_05 = mean(x[t, "p"] <= 0.05), type1_05_se = binom_se(mean(x[t, "p"] <= 0.05), nt),
+               flagged_of_false_calls = if (sum(rej)) mean(x[rej, "flag"] == 1) else NA_real_,
+               type1_05_unflagged = mean(rej[t] & x[t, "flag"] == 0), cond_cover0 = mean(x[, "cover"] == 1), flag_rate = mean(x[, "flag"] == 1), row.names = NULL)
+  }))
 })
 
 ## ============================================================
@@ -976,7 +1098,7 @@ state_assign <- function(z, thr, cycle_levels) {
 }
 
 ## ============================================================
-## Midparent design shift (analysis/checks/mid_shift_check.R)
+## Midparent design shift and the shared shift curve (mid_shift_check.R MID1, dom_shift_bins_ckpt1.R MID5, dom_shift_fit_ckpt1.R MID6)
 ## ============================================================
 
 ## median_se: the large-sample standard error of the median of x, 1.2533 MAD / sqrt(n) (exact for normal data, the MAD being scaled to the SD).
@@ -1003,7 +1125,7 @@ shift_curve_fit <- function(curve, dd) {
 ## loess, the summed effective degrees of freedom of a gam.
 shift_curve_df <- function(fit) if (inherits(fit, "loess")) fit$enp else if (inherits(fit, "gam")) sum(fit$edf) else length(coef(fit))
 
-## shift_curve_predict: a fitted shift curve (lm, rlm, nls or loess of d on x) evaluated at x, with x held within the range r of the genes it was fitted to, so the
+## shift_curve_predict: a fitted shift curve (lm, rlm, nls, loess or gam of d on x) evaluated at x, with x held within the range r of the genes it was fitted to, so the
 ## curve keeps its end values beyond them rather than extrapolating (MID6).
 shift_curve_predict <- function(fit, x, r) {
   stopifnot(is.numeric(x), length(r) == 2, r[1] <= r[2])
@@ -1019,7 +1141,7 @@ shift_curve_predict <- function(fit, x, r) {
 mid_shift_gene <- function(g, mats, expos, etas, draws) {
   t(vapply(draws, function(d) {
     ix <- list(MIX.SC = d$Pc, MIX.SE = d$Pe, HYB.SC = d$H, HYB.SE = d$H)
-    f <- lapply(setNames(names(ix), names(ix)), function(k) { et <- etas[[k]]; .fit_one(mats[[k]][g, ix[[k]]], expos[[k]][ix[[k]]], if (length(et) > 1) et[ix[[k]]] else et) })
+    f <- lapply(setNames(names(ix), names(ix)), function(k) .fit_one(mats[[k]][g, ix[[k]]], expos[[k]][ix[[k]]], .eta_at(etas[[k]], ix[[k]])))
     mu <- lapply(f, function(x) unname(x[["mu"]])); ph <- lapply(f, function(x) { v <- unname(x[["disp"]]); if (is.finite(v)) v else 0 })
     names(mu) <- names(ph) <- c("MIX.SC", "MIX.SE", "HYT.SC", "HYT.SE")
     .mode_contrasts(mu, ph, modes = "mid")["mid", c("mean", "disp")]
@@ -1027,7 +1149,7 @@ mid_shift_gene <- function(g, mats, expos, etas, draws) {
 }
 
 ## ============================================================
-## Document checks run by analysis/doc_checks.R
+## Dominance bias run by analysis/doc_checks.R (DOM1)
 ## ============================================================
 
 ## dominance_bias_cell: one cell of DOM1, the bias of the dominance contrasts (mid, par_sc, par_se) and of the full-cell total, cis and trans contrasts when
@@ -1045,6 +1167,8 @@ dominance_bias_cell <- function(i, grid, pools, G, streams) with_stream(streams[
   ds <- sim_design(pools)
   modes <- c("total", "cis", "trans", "mid", "par_sc", "par_se", "inh_c", "inh_e")
   est <- tru <- array(NA_real_, c(G, length(modes), 4), dimnames = list(NULL, modes, c("mean", "disp", "bsize", "kbal")))
+  ## part: the all-cell allele values standing in for the cis (HYC) and trans (HYT) cells
+  part <- function(v) { v[c("HYC.SC", "HYT.SC", "HYC.SE", "HYT.SE")] <- v[c("HYB.SC", "HYB.SC", "HYB.SE", "HYB.SE")]; v }
   for (j in seq_len(G)) {
     s <- exp(rnorm(1, 0, 0.3)); mPc <- g$mean * s / mean(ds$O_Pc); mPe <- mPc * 2^rnorm(1, 0, 0.7)
     pPc <- g$phi * exp(rnorm(1, 0, 0.3)); pPe <- pPc * 2^rnorm(1, 0, 0.5)
@@ -1054,13 +1178,9 @@ dominance_bias_cell <- function(i, grid, pools, G, streams) with_stream(streams[
     f <- list(MIX.SC = .fit_one(sim$y$Pc, sim$O$Pc), MIX.SE = .fit_one(sim$y$Pe, sim$O$Pe),
               HYB.SC = .fit_one(sim$y$Hc, sim$O$Hc, sim$eta$Hc), HYB.SE = .fit_one(sim$y$He, sim$O$He, sim$eta$He))
     gm <- lapply(f, function(x) unname(x[["mu"]])); gp <- lapply(f, function(x) unname(x[["disp"]]))
-    gm[c("HYC.SC", "HYT.SC", "HYC.SE", "HYT.SE")] <- gm[c("HYB.SC", "HYB.SC", "HYB.SE", "HYB.SE")]
-    gp[c("HYC.SC", "HYT.SC", "HYC.SE", "HYT.SE")] <- gp[c("HYB.SC", "HYB.SC", "HYB.SE", "HYB.SE")]
     tm <- list(MIX.SC = mu[["Pc"]], MIX.SE = mu[["Pe"]], HYB.SC = mu[["Hc"]], HYB.SE = mu[["He"]])
     tp <- list(MIX.SC = phi[["Pc"]], MIX.SE = phi[["Pe"]], HYB.SC = phi[["Hc"]], HYB.SE = phi[["He"]])
-    tm[c("HYC.SC", "HYT.SC", "HYC.SE", "HYT.SE")] <- tm[c("HYB.SC", "HYB.SC", "HYB.SE", "HYB.SE")]
-    tp[c("HYC.SC", "HYT.SC", "HYC.SE", "HYT.SE")] <- tp[c("HYB.SC", "HYB.SC", "HYB.SE", "HYB.SE")]
-    oe <- .mode_contrasts(gm, gp, modes); ot <- .mode_contrasts(tm, tp, modes)
+    oe <- .mode_contrasts(part(gm), part(gp), modes); ot <- .mode_contrasts(part(tm), part(tp), modes)
     est[j, , ] <- cbind(oe[, "mean"], oe[, "disp"], oe[, "mean"] + oe[, "disp"], -oe[, "mean"] - 2 * oe[, "disp"])
     tru[j, , ] <- cbind(ot[, "mean"], ot[, "disp"], ot[, "mean"] + ot[, "disp"], -ot[, "mean"] - 2 * ot[, "disp"])
   }
@@ -1071,63 +1191,6 @@ dominance_bias_cell <- function(i, grid, pools, G, streams) with_stream(streams[
                                       bias_se = if (sum(fin) > 2) sd(d[fin]) / sqrt(sum(fin)) else NA_real_, sd = if (sum(fin) > 2) sd(d[fin]) else NA_real_, row.names = NULL)
   }
   out <- do.call(rbind, out); out$bias_over_sd <- out$bias / out$sd; out
-})
-
-## rare_cond_cell: one cell of M4, whether the state-conditioned layer (analysis.R Section 2.5) catches the false calls that a rare state makes (M3). Row
-## i of grid gives mu, phi, the rare-state frequency p, its fold J and the scenario: "shared" (the state at frequency p in every group, as in M3) or
-## "parents" (the state in the parents only, the two-culture case of the data). Each dataset draws the state per cell (once per hybrid cell), multiplies the
-## gene's expression factor by J in state cells, and draws the cell's program-module count (the 20 markers) at 40 counts per unit offset, J_mod times higher in
-## state cells, with a gamma noise of variance 0.3; the score is the log2 module count per unit offset centred at the tube's median (each parent separately),
-## as state_scores() builds it. The gene's true contrasts are all zero. Every group is fitted without and with the score (fit_dispersion(z = )), on all cells
-## and on B resamples (parents and undivided hybrid cells, cis or trans membership kept). The unconditioned log2 dispersion contrasts (total, cis, trans) are
-## tested with the bootstrap sign test (a failed refit counting as zero, no test where an observed fit is zero), as the pipeline does; a significant call is flagged when the conditioned 95% percentile
-## interval contains zero and the interval of the paired change excludes zero. Returns, per contrast: the share tested, the type I error at 0.05, the share of
-## false calls flagged, the type I error after flagged calls are set aside, the coverage of zero by the conditioned interval, and the share of all datasets
-## flagged (the false-flag rate when p = 0).
-rare_cond_cell <- function(i, grid, expos, hyb_split, R, B, ext_share = 0.5, J_mod = 20, streams) with_stream(streams[[i]], {
-  g <- grid[i, ]
-  stopifnot(R >= 10, B >= 20, g$mu > 0, g$phi > 0, g$p >= 0, g$p < 1, g$J >= 1, g$scenario %in% c("shared", "parents"))
-  e1 <- expos$Pc; e2 <- expos$Pe; eH <- expos$H; n1 <- length(e1); n2 <- length(e2); nH <- length(eH); ic <- hyb_split$c; it <- hyb_split$t
-  s2d <- ext_share * g$phi; vq <- max((1 + g$phi) / (1 + s2d) - 1, 0)
-  cons <- c("total", "cis", "trans"); l2 <- function(x) ifelse(x == 0, -Inf, log2(x))
-  score <- function(k, e) { L <- log2(rpois(length(e), 40 * e * ifelse(k == 1, J_mod, 1) * sim_pos_factor(length(e), "gamma", 1, 0.3)) + 0.5) - log2(e); L - median(L) }
-  fitd <- function(y, e, z) if (is.null(z)) fit_dispersion(y, e, 0, "NB")[["disp"]] else fit_dispersion(y, e, 0, "NB", z = z)[["disp"]]
-  fit6 <- function(y, z, ix, cond) { zz <- function(v, j) if (cond) v[j] else NULL
-    c(Pc = fitd(y$Pc[ix$Pc], e1[ix$Pc], zz(z$Pc, ix$Pc)), Pe = fitd(y$Pe[ix$Pe], e2[ix$Pe], zz(z$Pe, ix$Pe)),
-      Hcc = fitd(y$Hc[ix$c], eH[ix$c], zz(z$H, ix$c)), Hec = fitd(y$He[ix$c], eH[ix$c], zz(z$H, ix$c)),
-      Hct = fitd(y$Hc[ix$t], eH[ix$t], zz(z$H, ix$t)), Het = fitd(y$He[ix$t], eH[ix$t], zz(z$H, ix$t))) }
-  contr <- function(f) { l <- l2(f); x <- c(l[["Pc"]] - l[["Pe"]], l[["Hcc"]] - l[["Hec"]], (l[["Pc"]] - l[["Pe"]]) - (l[["Hct"]] - l[["Het"]])); x[is.nan(x)] <- NA; x }
-  used <- list(total = c("Pc", "Pe"), cis = c("Hcc", "Hec"), trans = c("Pc", "Pe", "Hct", "Het"))
-  res <- array(NA_real_, c(length(cons), R, 4), dimnames = list(cons, NULL, c("p", "tested", "flag", "cover")))
-  for (r in seq_len(R)) {
-    k1 <- rbinom(n1, 1, g$p); k2 <- rbinom(n2, 1, g$p); kH <- if (g$scenario == "shared") rbinom(nH, 1, g$p) else integer(nH)
-    d <- sim_pos_factor(nH, "gamma", 1, s2d) * ifelse(kH == 1, g$J, 1)
-    y <- list(Pc = rpois(n1, g$mu * e1 * sim_pos_factor(n1, "gamma", 1, g$phi) * ifelse(k1 == 1, g$J, 1)),
-              Pe = rpois(n2, g$mu * e2 * sim_pos_factor(n2, "gamma", 1, g$phi) * ifelse(k2 == 1, g$J, 1)),
-              Hc = rpois(nH, g$mu * eH * d * sim_pos_factor(nH, "gamma", 1, vq)), He = rpois(nH, g$mu * eH * d * sim_pos_factor(nH, "gamma", 1, vq)))
-    z <- list(Pc = score(k1, e1), Pe = score(k2, e2), H = score(kH, 2 * eH))
-    draws <- lapply(seq_len(B), function(b) { h <- sample.int(nH, nH, replace = TRUE)
-      list(Pc = sample.int(n1, n1, replace = TRUE), Pe = sample.int(n2, n2, replace = TRUE), c = h[h %in% ic], t = h[h %in% it]) })
-    all_ix <- list(Pc = seq_len(n1), Pe = seq_len(n2), c = ic, t = it)
-    fu <- fit6(y, z, all_ix, FALSE); ou <- contr(fu); oc <- contr(fit6(y, z, all_ix, TRUE))
-    bu <- vapply(draws, fit6, numeric(6), y = y, z = z, cond = FALSE); bc <- vapply(draws, fit6, numeric(6), y = y, z = z, cond = TRUE)
-    bu[!is.finite(bu)] <- 0; bc[!is.finite(bc)] <- 0                                     # a failed refit counts as zero
-    cu <- apply(bu, 2, contr); cc <- apply(bc, 2, contr)
-    for (j in seq_along(cons)) {
-      ok <- isTRUE(all(fu[used[[cons[j]]]] > 0))
-      pv <- if (ok) sign_boot_p(cu[j, ], sign(ou[j])) else NA_real_
-      ci <- quantile(cc[j, ], c(0.025, 0.975), type = 1, na.rm = TRUE, names = FALSE)
-      di <- quantile(cu[j, ] - cc[j, ], c(0.025, 0.975), type = 1, na.rm = TRUE, names = FALSE)
-      cover <- isTRUE(ci[1] <= 0 && ci[2] >= 0)
-      res[j, r, ] <- c(pv, ok, isTRUE(ok && pv < 0.05 && cover && (di[1] > 0 || di[2] < 0)), cover)
-    }
-  }
-  do.call(rbind, lapply(cons, function(cn) {
-    x <- res[cn, , ]; t <- x[, "tested"] == 1; rej <- t & x[, "p"] < 0.05; nt <- sum(t)
-    data.frame(g, contrast = cn, datasets = R, tested = mean(t), type1_05 = mean(x[t, "p"] < 0.05), type1_05_se = binom_se(mean(x[t, "p"] < 0.05), nt),
-               flagged_of_false_calls = if (sum(rej)) mean(x[rej, "flag"] == 1) else NA_real_,
-               type1_05_unflagged = mean(rej[t] & x[t, "flag"] == 0), cond_cover0 = mean(x[, "cover"] == 1), flag_rate = mean(x[, "flag"] == 1), row.names = NULL)
-  }))
 })
 
 ## ============================================================
@@ -1158,11 +1221,12 @@ sign_boot_stats <- function(f) {
 ## allele has ratio x phi, in the cis and the trans cells) and R, the datasets of the cell. Every group has the same per-genome rate, so with ratio 1 every
 ## quantity's true contrast is zero. Offsets are drawn from the pools (the observed depths); the hybrid alleles share an extrinsic factor of variance
 ## ext_share x the smaller allele phi and each allele carries the private variance that gives it its phi (phi = 0: Poisson counts). Each dataset fits the
-## six groups with the pipeline's NB estimator, then B bootstrap replicates resample each parent and the undivided hybrid cells (a copy keeps its cis or
-## trans membership) and refit every group, a failed refit counting as phi = 0. Following the proposal: a dataset with a failed observed fit has no
-## contrast; the log2 estimate exists only with every phi > 0; the test reads the observed sign of the log2 contrast (+-Inf allowed), or of the raw one
-## when the log2 value is undefined. Returns per statistic: the share of datasets with a contrast and with a log2 estimate, the rejection rates at 0.05 and
-## 0.01 (p <= alpha) under the proposal and under the tie-splitting variant with binomial SEs, the coverage of the true contrast by the 95% percentile
+## six groups with the pipeline's NB estimator (fit_six()), then B bootstrap replicates resample each parent and the undivided hybrid cells (a copy keeps its
+## cis or trans membership) and refit every group, a failed refit counting as phi = 0. As in the pipeline: a dataset with a failed observed fit has no
+## contrast, and the log2 estimate exists only with every phi > 0. The test reads the observed sign of the log2 contrast (+-Inf allowed), or of the raw one
+## when the log2 value is undefined, so it also tests a log2 contrast at an observed zero, which the pipeline leaves untested (log2_estimate gives the share
+## the pipeline tests). Returns per statistic: the share of datasets with a contrast and with a log2 estimate, the rejection rates at 0.05 and 0.01
+## (p <= alpha) under the pipeline's rule and under the tie-splitting variant with binomial SEs, the coverage of the true contrast by the 95% percentile
 ## interval (undefined replicates dropped; NA where the truth is undefined, log2 at phi = 0), and the mean shares of tied and undefined replicates.
 sign_boot_cell <- function(i, grid, pools, B, ext_share = 0.5, streams) with_stream(streams[[i]], {
   g <- grid[i, ]
@@ -1175,10 +1239,6 @@ sign_boot_cell <- function(i, grid, pools, B, ext_share = 0.5, streams) with_str
   ## true statistics: per-genome rate mu in every group (each hybrid allele is offset by an allele library, so the allele rate is the per-genome rate)
   tf <- cbind(mu = mu, phi = c(Pc = phi[["Pc"]], Pe = phi[["Pe"]], Hcc = phi[["Hc"]], Hec = phi[["He"]], Hct = phi[["Hc"]], Het = phi[["He"]]))
   truth <- sign_boot_stats(tf)
-  fit6 <- function(y, e, ix) { f <- rbind(Pc = fit_dispersion(y$Pc[ix$Pc], e$Pc[ix$Pc])[c("mu", "disp")], Pe = fit_dispersion(y$Pe[ix$Pe], e$Pe[ix$Pe])[c("mu", "disp")],
-                                          Hcc = fit_dispersion(y$Hc[ix$c], e$H[ix$c])[c("mu", "disp")], Hec = fit_dispersion(y$He[ix$c], e$H[ix$c])[c("mu", "disp")],
-                                          Hct = fit_dispersion(y$Hc[ix$t], e$H[ix$t])[c("mu", "disp")], Het = fit_dispersion(y$He[ix$t], e$H[ix$t])[c("mu", "disp")])
-                               colnames(f) <- c("mu", "phi"); f }
   ns <- length(SIGN.BOOT.STATS)
   res <- array(NA_real_, c(ns, g$R, 7), dimnames = list(SIGN.BOOT.STATS, NULL, c("tested", "log2_est", "p_null", "p_split", "cover", "ties", "undef")))
   for (r in seq_len(g$R)) {
@@ -1187,11 +1247,11 @@ sign_boot_cell <- function(i, grid, pools, B, ext_share = 0.5, streams) with_str
     d <- sim_pos_factor(N, "gamma", 1, s2d)
     y <- list(Pc = rpois(N, mu * e$Pc * sim_pos_factor(N, "gamma", 1, phi[["Pc"]])), Pe = rpois(N, mu * e$Pe * sim_pos_factor(N, "gamma", 1, phi[["Pe"]])),
               Hc = rpois(N, mu * e$H * d * sim_pos_factor(N, "gamma", 1, vq[["Hc"]])), He = rpois(N, mu * e$H * d * sim_pos_factor(N, "gamma", 1, vq[["He"]])))
-    fo <- fit6(y, e, list(Pc = seq_len(N), Pe = seq_len(N), c = sp$c, t = sp$t))
+    fo <- fit_six(y, e, list(Pc = seq_len(N), Pe = seq_len(N), c = sp$c, t = sp$t))
     tested <- all(is.finite(fo[, "phi"]))
     obs <- sign_boot_stats(fo)
     xb <- vapply(seq_len(B), function(b) { h <- sample.int(N, N, replace = TRUE)
-      f <- fit6(y, e, list(Pc = sample.int(N, N, replace = TRUE), Pe = sample.int(N, N, replace = TRUE), c = h[h %in% sp$c], t = h[h %in% sp$t]))
+      f <- fit_six(y, e, list(Pc = sample.int(N, N, replace = TRUE), Pe = sample.int(N, N, replace = TRUE), c = h[h %in% sp$c], t = h[h %in% sp$t]))
       f[!is.finite(f[, "phi"]), "phi"] <- 0; sign_boot_stats(f) }, numeric(ns))
     for (k in seq_len(ns)) {
       st <- SIGN.BOOT.STATS[k]; x <- xb[k, ]

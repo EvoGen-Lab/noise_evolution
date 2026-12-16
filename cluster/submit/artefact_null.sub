@@ -1,5 +1,5 @@
 #!/bin/sh -l
-# FILENAME:  artefact_null.sbatch
+# FILENAME:  artefact_null.sub
 #
 # Simulation arm of the tests of why the data depart from the NB (T0, T8, T12): gene chunks of the gene-matched NB null (200 replicates per gene and
 # group) and the simulated datasets of the null-divergence and artefact scenarios, dealt round-robin across the array tasks.

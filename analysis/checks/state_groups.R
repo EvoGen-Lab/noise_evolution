@@ -70,10 +70,11 @@ print(SYMBOL.MAP, row.names = FALSE)
 cat("Marker genes in the data per level:", paste(sprintf("%s %d", names(MEMBERS), lengths(MEMBERS)), collapse = ", "), "\n")
 stopifnot("every state level needs at least 3 marker genes in the data" = all(lengths(MEMBERS) >= 3))
 
-## Module sums and scores per group. The hybrid cell carries both alleles, summed; its depth factor is its full hybrid depth over the parental median.
+## Module sums and scores per group. The hybrid cell carries both alleles, summed; its depth factor is its full hybrid depth over D, the median library over
+## all cells (library_offsets(), Section 2's reference depth).
 DS        <- list(Pc = MIX.SC, Pe = MIX.SE, H = HYB.SC + HYB.SE)
 DEPTH     <- lapply(DS, colSums)
-DEPTH.REF <- median(c(DEPTH$Pc, DEPTH$Pe))
+DEPTH.REF <- library_offsets(DEPTH$Pc, DEPTH$Pe, colSums(HYB.SC), colSums(HYB.SE))$D
 MODTOT    <- lapply(DS, function(x) vapply(MEMBERS, function(m) colSums(x[m, , drop = FALSE]), numeric(ncol(x))))
 for (k in names(DS)) rownames(MODTOT[[k]]) <- colnames(DS[[k]])
 SCORE     <- Map(function(t, d) log2((t + STATE.PSEUDO) / (d / DEPTH.REF)), MODTOT, DEPTH)
@@ -131,7 +132,7 @@ SWEEP <- do.call(rbind, SWEEP)
 cat("\nRare levels by threshold:\n"); print(SWEEP, row.names = FALSE)
 
 ##############################################################################
-## PCA per group on log-normalized counts (each cell scaled to the parental median depth, log1p), the PCA.GENES most variable genes, each gene scaled to
+## PCA per group on log-normalized counts (each cell scaled to the reference depth D, log1p), the PCA.GENES most variable genes, each gene scaled to
 ## unit variance, so the total variance equals the number of genes and each PC's share is its variance over that number. With the marker genes left
 ## out, the states separate in the PCA only through other genes that co-vary with them.
 PCA <- list(); PCA.R2 <- list()

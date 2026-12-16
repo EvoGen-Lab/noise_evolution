@@ -53,22 +53,21 @@ set.seed(SEED.SECTION + 24)
 
 stopifnot("artefact_tests.R needs the Section 1 checkpoint" = file.exists(ckpt_path(1)))
 load(ckpt_path(1))
-dir.create(CHECK.DIR, recursive = TRUE, showWarnings = FALSE); dir.create(CHECK.FIG.DIR, recursive = TRUE, showWarnings = FALSE)
+dir.create(CHECK.DIR, recursive = TRUE, showWarnings = FALSE)
 
-## Groups, offsets and split variances as in analysis.R Section 2 and estimator_leak.R; genes with data in all four groups. LIB holds each group's libraries
-## (the whole hybrid library L_H for both alleles, against which the cells are ranked); each hybrid allele is offset by the library of its own genome.
-D.REF    <- median(c(colSums(MIX.SC), colSums(MIX.SE)))
-LIB      <- list(Pc = colSums(MIX.SC), Pe = colSums(MIX.SE), Hc = colSums(HYB.SC) + colSums(HYB.SE), He = colSums(HYB.SC) + colSums(HYB.SE))
-ART.EXPOS <- list(Pc = LIB$Pc / D.REF, Pe = LIB$Pe / D.REF, Hc = colSums(HYB.SC) / D.REF, He = colSums(HYB.SE) / D.REF)
+## Groups, offsets and split variances as in analysis.R Section 2 (library_offsets(): D the median library over all cells) and estimator_leak.R; genes with
+## data in all four groups. LIB holds each group's libraries (the whole hybrid library L_H for both alleles, against which the cells are ranked); each
+## hybrid allele is offset by the library of its own genome.
+OFF       <- library_offsets(colSums(MIX.SC), colSums(MIX.SE), colSums(HYB.SC), colSums(HYB.SE))
+D.REF     <- OFF$D
+LIB       <- list(Pc = colSums(MIX.SC), Pe = colSums(MIX.SE), Hc = colSums(HYB.SC) + colSums(HYB.SE), He = colSums(HYB.SC) + colSums(HYB.SE))
+ART.EXPOS <- OFF$expos
 ART.ETA   <- list(Pc = 0, Pe = 0, Hc = SPLIT.ETA$Hc, He = SPLIT.ETA$He)
 FULL      <- list(Pc = MIX.SC, Pe = MIX.SE, Hc = HYB.SC, He = HYB.SE)
-ART.GENES <- rownames(MIX.SC)[Reduce(`&`, lapply(FULL, function(m) rowMeans(m) >= LEAK.MIN.MEAN & rowSums(m > 0) >= LEAK.MIN.CELLS))]
+ART.GENES <- informative_genes(FULL, LEAK.MIN.MEAN, LEAK.MIN.CELLS)
 ART.MATS  <- lapply(FULL, function(m) m[ART.GENES, , drop = FALSE])
 ART.TERC  <- lapply(ART.EXPOS, function(e) cut(rank(e, ties.method = "first"), 3, labels = FALSE))
-ART.HALVES <- with_local_seed(SEED.ART + 1, local({
-  h <- sample.int(ncol(HYB.SC), floor(ncol(HYB.SC) / 2))
-  list(Pc = sample.int(ncol(MIX.SC), floor(ncol(MIX.SC) / 2)), Pe = sample.int(ncol(MIX.SE), floor(ncol(MIX.SE) / 2)), Hc = h, He = h)
-}))
+ART.HALVES <- with_local_seed(SEED.ART + 1, random_halves(ncol(MIX.SC), ncol(MIX.SE), ncol(HYB.SC)))
 NCELLS <- vapply(ART.EXPOS, length, integer(1))
 cat(sprintf("Artefact tests: %d genes; cells %s\n", length(ART.GENES), paste(names(NCELLS), NCELLS, collapse = ", ")))
 
@@ -78,7 +77,7 @@ writeLines(c("# T0 audit: definitions and the earlier NB baseline", "",
   "Definitions in estimator_leak.R (checked in the code):", "",
   sprintf("- Trimming (L3): `estimator_pair_gene(trim = 0.005)` leaves out the top `ceiling(0.005 n)` cells by scaled count y/O within each fit's cells, at least one. On these data that is %s cells (the handoff inferred 4, 6 and 14). Mean and dispersion are both refitted without them.",
           paste(sprintf("%d of %d %s", ceiling(ART.FRAC * NCELLS), NCELLS, names(NCELLS)), collapse = ", ")),
-  "- Own slope: `leak_regression()` returns `slope_cr` and `slope_mom`, the OLS slopes of Delta log2 phi on Delta log2 mu for each estimator, on genes with phi > 0 in every group of the contrast. L2 applied no resolution gate.",
+  "- Own slope: `leak_regression()` returns `slope_cr` and `slope_mom`, the OLS slopes of Delta log2 phi on Delta log2 mu for each estimator, on genes with phi > 0 in every group of the contrast.",
   "- Leak slope: the OLS slope of [Delta log2 phi (Cox-Reid) - Delta log2 phi (moment)] on Delta log2 mu. On the same genes it equals slope_cr - slope_mom exactly, because OLS is linear in the response.",
   "- a (L6): the coefficient of A_i = M_i (1 - p_i) in the weighted regression of z_i = (y_i - M_i)^2 - A_i on A_i and B_i (`linear_excess_gene()`), so Var(y) = (1 + a) M + phi M^2.", "",
   "The NB baseline that the console comparison used (L3 against synthetic data in this session):", "",
@@ -90,9 +89,9 @@ writeLines(c("# T0 audit: definitions and the earlier NB baseline", "",
 ##############################################################################
 ## Observed statistics of every gene and group (T0, T3, T7a observed arms) and the per-gene fits for the data signature (T8, T9, T12)
 # T7a thins the whole matrices, so the libraries, the reference depth and the split variances are recomputed from the thinned counts.
-THIN <- with_local_seed(SEED.ART + 2, lapply(FULL, function(m) matrix(rbinom(length(m), m, ART.THIN), nrow(m), dimnames = dimnames(m))))
-D.THIN <- median(c(colSums(THIN$Pc), colSums(THIN$Pe))); LIB.THIN.H <- colSums(THIN$Hc) + colSums(THIN$He)
-EXPO.THIN <- list(Pc = colSums(THIN$Pc) / D.THIN, Pe = colSums(THIN$Pe) / D.THIN, Hc = colSums(THIN$Hc) / D.THIN, He = colSums(THIN$He) / D.THIN)
+THIN <- with_local_seed(SEED.ART + 2, lapply(FULL, thin_counts, p = ART.THIN))
+EXPO.THIN <- library_offsets(colSums(THIN$Pc), colSums(THIN$Pe), colSums(THIN$Hc), colSums(THIN$He))$expos
+LIB.THIN.H <- colSums(THIN$Hc) + colSums(THIN$He)
 ETA.THIN <- local({ lc <- pmin(pmax(colSums(THIN$Hc), 1), LIB.THIN.H - 1); et <- split_eta(lc / LIB.THIN.H, LIB.THIN.H); list(Pc = 0, Pe = 0, Hc = et$Hc, He = et$He) })
 OBS <- list(); OBS.TRIM <- list()
 for (k in ART.GROUPS) {
@@ -245,8 +244,7 @@ if (is.null(T1.CELLS)) check_save("T2", NULL, "not run", headline = NOT.RUN, scr
   KEEP.MATS <- lapply(setNames(ART.GROUPS, ART.GROUPS), function(k) if (length(RM[[k]])) ART.MATS[[k]][, -RM[[k]], drop = FALSE] else ART.MATS[[k]])
   KEEP.EXPOS <- lapply(setNames(ART.GROUPS, ART.GROUPS), function(k) if (length(RM[[k]])) ART.EXPOS[[k]][-RM[[k]]] else ART.EXPOS[[k]])
   KEEP.ETA <- lapply(setNames(ART.GROUPS, ART.GROUPS), function(k) if (length(RM[[k]])) .eta_at(ART.ETA[[k]], -RM[[k]]) else ART.ETA[[k]])
-  KEEP.HALVES <- with_local_seed(SEED.ART + 8, local({ h <- sample.int(ncol(KEEP.MATS$Hc), floor(ncol(KEEP.MATS$Hc) / 2))
-    list(Pc = sample.int(ncol(KEEP.MATS$Pc), floor(ncol(KEEP.MATS$Pc) / 2)), Pe = sample.int(ncol(KEEP.MATS$Pe), floor(ncol(KEEP.MATS$Pe) / 2)), Hc = h, He = h) }))
+  KEEP.HALVES <- with_local_seed(SEED.ART + 8, random_halves(ncol(KEEP.MATS$Pc), ncol(KEEP.MATS$Pe), ncol(KEEP.MATS$Hc)))
   T2 <- list()
   for (arm in c("all cells", "retained cells")) {
     mats <- if (arm == "all cells") ART.MATS else KEEP.MATS; expos <- if (arm == "all cells") ART.EXPOS else KEEP.EXPOS; halves <- if (arm == "all cells") ART.HALVES else KEEP.HALVES
@@ -341,8 +339,7 @@ check_save("T5", NULL, "blocked", headline = "blocked, raw matrix missing: the p
 ## T6. Size factor alternatives (sensitivity only): (i) library over its median, (ii) scran deconvolution, (iii) library without the 50 most expressed genes
 TOP50.G <- lapply(FULL, function(m) order(rowSums(m), decreasing = TRUE)[1:50]); TOP50.G$Hc <- TOP50.G$He <- order(rowSums(HYB.SC) + rowSums(HYB.SE), decreasing = TRUE)[1:50]
 LIB.X <- list(Pc = colSums(MIX.SC[-TOP50.G$Pc, ]), Pe = colSums(MIX.SE[-TOP50.G$Pe, ]), Hc = colSums(HYB.SC[-TOP50.G$Hc, ]), He = colSums(HYB.SE[-TOP50.G$Hc, ]))
-D.X <- median(c(LIB.X$Pc, LIB.X$Pe))
-SF <- list(library = ART.EXPOS, no_top50 = list(Pc = LIB.X$Pc / D.X, Pe = LIB.X$Pe / D.X, Hc = LIB.X$Hc / D.X, He = LIB.X$He / D.X))
+SF <- list(library = ART.EXPOS, no_top50 = library_offsets(LIB.X$Pc, LIB.X$Pe, LIB.X$Hc, LIB.X$He)$expos)
 if (requireNamespace("scran", quietly = TRUE)) {
   sfp <- with_local_seed(SEED.ART + 10, scran::calculateSumFactors(cbind(MIX.SC, MIX.SE)))
   sfh <- with_local_seed(SEED.ART + 11, scran::calculateSumFactors(HYB.SC + HYB.SE))
@@ -383,14 +380,12 @@ check_save("T7a", T7A, if (is.null(T0.PARTS)) "run (no null)" else ART.STATUS,
                               T7A$median_mu_ratio, T7A$null_mu_ratio), mc_error = "one thinning draw of the data", script = CHECK.SCRIPT)
 
 ##############################################################################
-## T7b. Depth-matched trans: parental UMIs thinned to the hybrid allele depth, then the own slopes (gated as in T8)
+## T7b. Depth-matched trans: parental UMIs thinned to the hybrid allele depth, then the own slopes (gated as in T8). Each parent's whole matrix is thinned
+## once, so the thinned genes' counts are part of the thinned libraries their offsets come from, and the offsets are recomputed as Section 2 would.
 F.PC <- min(1, median(colSums(HYB.SC)) / median(LIB$Pc)); F.PE <- min(1, median(colSums(HYB.SE)) / median(LIB$Pe))     # a parent shallower than the hybrid allele is kept whole
-TH.MATS <- ART.MATS
-TH.MATS$Pc <- with_local_seed(SEED.ART + 12, matrix(rbinom(length(ART.MATS$Pc), ART.MATS$Pc, F.PC), nrow(ART.MATS$Pc), dimnames = dimnames(ART.MATS$Pc)))
-TH.MATS$Pe <- with_local_seed(SEED.ART + 13, matrix(rbinom(length(ART.MATS$Pe), ART.MATS$Pe, F.PE), nrow(ART.MATS$Pe), dimnames = dimnames(ART.MATS$Pe)))
-LIB.TH <- list(Pc = with_local_seed(SEED.ART + 14, colSums(matrix(rbinom(length(MIX.SC), MIX.SC, F.PC), nrow(MIX.SC)))), Pe = with_local_seed(SEED.ART + 15, colSums(matrix(rbinom(length(MIX.SE), MIX.SE, F.PE), nrow(MIX.SE)))))
-D.TH <- median(c(LIB.TH$Pc, LIB.TH$Pe))
-TH.EXPOS <- ART.EXPOS; TH.EXPOS$Pc <- LIB.TH$Pc / D.TH; TH.EXPOS$Pe <- LIB.TH$Pe / D.TH
+TH.FULL <- list(Pc = with_local_seed(SEED.ART + 12, thin_counts(MIX.SC, F.PC)), Pe = with_local_seed(SEED.ART + 13, thin_counts(MIX.SE, F.PE)))
+TH.MATS <- ART.MATS; TH.MATS$Pc <- TH.FULL$Pc[ART.GENES, , drop = FALSE]; TH.MATS$Pe <- TH.FULL$Pe[ART.GENES, , drop = FALSE]
+TH.EXPOS <- library_offsets(colSums(TH.FULL$Pc), colSums(TH.FULL$Pe), colSums(HYB.SC), colSums(HYB.SE))$expos
 TH.CORE <- do.call(rbind, mclapply(ART.GENES, art_gene_core, mats = TH.MATS, expos = TH.EXPOS, eta = ART.ETA, halves = ART.HALVES, frac = ART.FRAC, mc.cores = CORES)); rownames(TH.CORE) <- ART.GENES
 TH.SIG <- art_signature(TH.CORE, MBAR.BREAKS, seed = SEED.ART + 16)
 T7B <- rbind(cbind(data = "observed depth", DATA.SIG$slopes), cbind(data = "parents thinned to hybrid depth", TH.SIG$slopes))

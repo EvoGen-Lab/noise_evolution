@@ -11,7 +11,7 @@
 ###      phi_lin > 0, against the Cox-Reid d (MID1's) on the same genes, overall and by decile of mean count. If d_lin falls to near zero and is flat, the
 ###      linear term explains the shift; if d_lin stays near the Cox-Reid d, phi itself is higher in the hybrid.
 ###   3. the raw-scale version, phi_lin midpoints as arithmetic means (no positivity needed), and the share of genes with a negative phi_lin per group.
-### Offsets as in Section 2 (parents: library over the median parental library; hybrid alleles: the library of their own genome over the same reference); the
+### Offsets as in Section 2 (library_offsets(): parents' libraries over D, the median library over all cells; hybrid alleles the library of their own genome over D); the
 ### allele dispersions carry the library split correction (split variances SPLIT.ETA), and phi_lin has the split bias delta of the gene's Cox-Reid fit subtracted. Genes need a mean count of at least MID2.MIN.COUNT per cell in every group.
 ### Writes results/checks/MID2_excess.csv (per group and per decile summaries), MID2_genes.csv, MID2.rds and a row in summary.csv.
 ###############################################################
@@ -21,16 +21,16 @@ library(parallel)
 CHECK.SCRIPT <- "analysis/checks/mid_excess_ckpt1.R"
 CORES <- if (.Platform$OS.type == "windows") 1 else max(1, detectCores() - 1)   # mclapply forks, so Windows runs on one core
 if (!exists("MID2.MIN.COUNT")) MID2.MIN.COUNT <- 0.1      # minimum mean count per cell in every group, as MID1
+set.seed(SEED.SECTION + 42)
 
 stopifnot("mid_excess_ckpt1.R needs the Section 1 checkpoint" = file.exists(ckpt_path(1)))
 load(ckpt_path(1))      # MIX.SC, MIX.SE, HYB.SC, HYB.SE, SPLIT.ETA
 stopifnot(identical(rownames(MIX.SC), rownames(HYB.SC)), identical(rownames(MIX.SE), rownames(MIX.SC)), identical(rownames(HYB.SE), rownames(HYB.SC)))
 
-DEPTH.REF <- median(c(colSums(MIX.SC), colSums(MIX.SE)))
 M2.MATS  <- list(Pc = MIX.SC, Pe = MIX.SE, Hc = HYB.SC, He = HYB.SE)
-M2.EXPOS <- list(Pc = colSums(MIX.SC) / DEPTH.REF, Pe = colSums(MIX.SE) / DEPTH.REF, Hc = colSums(HYB.SC) / DEPTH.REF, He = colSums(HYB.SE) / DEPTH.REF)
+M2.EXPOS <- library_offsets(colSums(MIX.SC), colSums(MIX.SE), colSums(HYB.SC), colSums(HYB.SE))$expos
 M2.ETA   <- list(Pc = 0, Pe = 0, Hc = SPLIT.ETA$Hc, He = SPLIT.ETA$He)
-M2.GENE.IDS <- rownames(MIX.SC)[Reduce(`&`, lapply(M2.MATS, function(m) rowMeans(m) >= MID2.MIN.COUNT))]
+M2.GENE.IDS <- informative_genes(M2.MATS, MID2.MIN.COUNT)
 cat(sprintf("%d genes with a mean count of at least %g per cell in every group\n", length(M2.GENE.IDS), MID2.MIN.COUNT))
 
 ## Per gene and group: the linear coefficient a with its SE, phi_lin and the Cox-Reid phi (both split corrected) and the mean count per cell

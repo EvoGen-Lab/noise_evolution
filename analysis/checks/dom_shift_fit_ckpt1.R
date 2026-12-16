@@ -1,7 +1,7 @@
 ###############################################################
 ### dom_shift_fit_ckpt1.R
 ### MID6: which curve should carry the hybrid's shared rise in dispersion, the shift that centres the inheritance contrasts? Each gene's dominance contrast of
-### log2 phi, d = (log2 phi_Hc + log2 phi_He) / 2 - (log2 phi_Pc + log2 phi_Pe) / 2, is plotted against the per-genome hybrid mean log2 mu_H, and six curves
+### log2 phi, d = (log2 phi_Hc + log2 phi_He) / 2 - (log2 phi_Pc + log2 phi_Pe) / 2, is plotted against the per-genome hybrid mean log2 mu_H, and ten curves
 ### are fitted to the genes themselves: a straight line by least squares and by robust regression (the pipeline's shift), a quadratic by least squares, a quadratic by robust regression (bisquare weights, so genes far from
 ### the shared rise, such as truly dominant genes, pull it little), an exponential decay to a floor, loess and robust loess at spans 0.3 and 0.75, and a
 ### penalized spline whose smoothness REML chooses (mgcv). Each curve is held at its end values beyond the range of the genes it was fitted to. Overfitting is
@@ -11,8 +11,8 @@
 ### whose median residual lies more than 2 SE from zero, beside the dispersion margin log2(1.15) for scale.
 ### Two gene sets: all genes, and calibrators chosen by point estimates (|total| < MID6.TAU and |trans| < MID6.TAU on log2 phi), the genes whose parents
 ### and trans environments do not differ, as MID1 chooses them from the Section 1 checkpoint (the pipeline chooses them by the stage-1 tests).
-### Fits: the pipeline's Cox-Reid NB on all cells of each group, offsets of Section 2, the library split correction with the split variances computed from the
-### hybrid counts (split_eta()). Genes need phi > 0 and a mean count of at least MID6.MIN.COUNT per cell in all four groups. Section 1 checkpoint only.
+### Fits: the pipeline's Cox-Reid NB on all cells of each group (fit_groups()), offsets of Section 2 (library_offsets(): D the median library over all cells),
+### the library split correction with the split variances computed from the hybrid counts (split_eta()). Genes need phi > 0 and a mean count of at least MID6.MIN.COUNT per cell in all four groups. Section 1 checkpoint only.
 ### Writes results/checks/MID6_shift_fits.csv (decile residuals), MID6_shift_coef.csv (the quadratic coefficients), MID6_shift_cv.csv (parameters and
 ### cross-validation), MID6.rds, a row in summary.csv and
 ### figures/extra/check_MID6_shift_fits.pdf (also drawn on the screen in an interactive session).
@@ -27,6 +27,8 @@ if (!exists("MID6.TAU"))       MID6.TAU       <- 0.25          # log2 threshold 
 if (!exists("MID6.BINS"))      MID6.BINS      <- 10            # equal-count bins of log2 mu_H for the residual check
 if (!exists("MID6.MARGIN"))    MID6.MARGIN    <- log2(1.15)    # the dispersion margin, drawn for scale
 if (!exists("MID6.CV.REPS"))   MID6.CV.REPS   <- 20            # random half splits of the cross-validation
+SEED.MID6 <- 706                                                # seed of the cross-validation splits
+set.seed(SEED.SECTION + 46)
 
 stopifnot("dom_shift_fit_ckpt1.R needs the Section 1 checkpoint" = file.exists(ckpt_path(1)))
 load(ckpt_path(1))      # MIX.SC, MIX.SE, HYB.SC, HYB.SE
@@ -34,17 +36,13 @@ stopifnot(identical(rownames(MIX.SC), rownames(HYB.SC)), identical(rownames(MIX.
 
 ## Fits of the four groups on all cells: per-genome mean rate and split-corrected phi. Each allele is offset by its own genome's library; the split variance of
 ## each hybrid cell follows from its share s = L_Hc / L_H and library L_H (split_eta()), as in Section 1.2.
-DEPTH.REF <- median(c(colSums(MIX.SC), colSums(MIX.SE)))
 LIB.H <- colSums(HYB.SC) + colSums(HYB.SE); ETA.H <- split_eta(colSums(HYB.SC) / LIB.H, LIB.H)
 M6.MATS  <- list(Pc = MIX.SC, Pe = MIX.SE, Hc = HYB.SC, He = HYB.SE)
-M6.EXPOS <- lapply(M6.MATS, function(m) colSums(m) / DEPTH.REF)
+M6.EXPOS <- library_offsets(colSums(MIX.SC), colSums(MIX.SE), colSums(HYB.SC), colSums(HYB.SE))$expos
 M6.ETA   <- list(Pc = 0, Pe = 0, Hc = ETA.H$Hc, He = ETA.H$He)
-M6.GENE.IDS <- rownames(MIX.SC)[Reduce(`&`, lapply(M6.MATS, function(m) rowMeans(m) >= MID6.MIN.COUNT))]
+M6.GENE.IDS <- informative_genes(M6.MATS, MID6.MIN.COUNT)
 t0 <- Sys.time()
-M6.FIT <- lapply(setNames(names(M6.MATS), names(M6.MATS)), function(k) {
-  f <- do.call(rbind, mclapply(M6.GENE.IDS, function(g) fit_dispersion(as.numeric(M6.MATS[[k]][g, ]), M6.EXPOS[[k]], M6.ETA[[k]], "NB")[c("mu", "disp")], mc.cores = CORES))
-  cbind(mu = f[, "mu"], phi = f[, "disp"])
-})
+M6.FIT <- fit_groups(M6.MATS, M6.EXPOS, M6.ETA, M6.GENE.IDS, CORES)
 cat(sprintf("Fitted %d genes in 4 groups in %.1f min\n", length(M6.GENE.IDS), as.numeric(difftime(Sys.time(), t0, units = "mins"))))
 
 ## Per gene: log2 mu_H, the dominance contrast d of log2 phi, and the total and trans contrasts that choose the calibrators (all hybrid cells, no partition)
@@ -58,7 +56,7 @@ M6.GENES <- local({
 M6.GENES$calibrator <- abs(M6.GENES$total) < MID6.TAU & abs(M6.GENES$trans) < MID6.TAU
 cat(sprintf("%d genes with phi > 0 in every group; %d calibrators (|total| and |trans| < %.2f)\n", nrow(M6.GENES), sum(M6.GENES$calibrator), MID6.TAU))
 
-## The six curves, each fitted to one gene set and evaluated at x held within the set's range (the end values beyond it). The exponential decay
+## The ten curves (M6.CURVES), each fitted to one gene set and evaluated at x held within the set's range (the end values beyond it). The exponential decay
 ## d = a + b exp(-c x) is fitted by nls from starting values read off the data; a fit that does not converge is left out and reported.
 M6.SETS <- list(all = rep(TRUE, nrow(M6.GENES)), calibrators = M6.GENES$calibrator)
 M6.CURVES <- c("line", "robust line", "quadratic", "robust quadratic", "exp decay", "loess 0.3", "robust loess 0.3", "loess 0.75", "robust loess 0.75", "gam")
@@ -89,7 +87,7 @@ cat("\nLargest decile median residual (log2) and deciles more than 2 SE from zer
 ## held-out half, averaged over MID6.CV.REPS random splits (seeded). A held-out residual well above the in-sample one marks a curve that follows noise.
 M6.CV <- do.call(rbind, lapply(names(M6.SETS), function(st) {
   dd <- M6.GENES[M6.SETS[[st]], c("x", "d")]
-  cv <- with_local_seed(SEED.SECTION + 606, replicate(MID6.CV.REPS, { h <- sample(nrow(dd), floor(nrow(dd) / 2)); a <- dd[h, ]; b <- dd[-h, ]
+  cv <- with_local_seed(SEED.MID6, replicate(MID6.CV.REPS, { h <- sample(nrow(dd), floor(nrow(dd) / 2)); a <- dd[h, ]; b <- dd[-h, ]
     vapply(M6.CURVES, function(cv) { f <- tryCatch(shift_curve_fit(cv, a), error = function(e) NULL); if (is.null(f)) return(c(NA, NA))
       c(median(abs(a$d - shift_curve_predict(f, a$x, range(a$x)))), median(abs(b$d - shift_curve_predict(f, b$x, range(a$x))))) }, numeric(2)) }))
   data.frame(set = st, curve = M6.CURVES, parameters = vapply(M6.CURVES, function(cv) if (is.null(M6.FITS[[st]][[cv]])) NA_real_ else shift_curve_df(M6.FITS[[st]][[cv]]), numeric(1)),
@@ -99,10 +97,9 @@ M6.CV$held_out_excess <- M6.CV$mad_held_out - M6.CV$mad_in_sample
 cat("\nEffective parameters and split-half cross-validation (median absolute residual, log2):\n"); print(M6.CV, digits = 3, row.names = FALSE)
 cat("\nQuadratic coefficients (vertex_x: where the quadratic turns; inside [x_min, x_max] means it turns back within the data):\n"); print(M6.COEF, digits = 3, row.names = FALSE)
 
-## Figure: for each gene set, the genes with the six curves (left) and each curve's decile median residuals with +-2 SE (right), the margin dashed for scale
+## Figure: for each gene set, the genes with the fitted curves (left) and each curve's decile median residuals with +-2 SE (right), the margin dashed for scale
 M6.COL <- setNames(c("grey30", "black", "#1b9e77", "#d95f02", "#7570b3", "#e7298a", "#66a61e", "#e6ab02", "#a6761d", "#1f78b4"), M6.CURVES)
-dir.create(CHECK.FIG.DIR, recursive = TRUE, showWarnings = FALSE)
-M6.PDF <- file.path(CHECK.FIG.DIR, "check_MID6_shift_fits.pdf")
+M6.PDF <- file.path(FIGURE.DIR, "extra", "check_MID6_shift_fits.pdf")
 if (interactive()) dev.new(width = 12, height = 9, noRStudioGD = FALSE) else pdf(M6.PDF, width = 12, height = 9, useDingbats = FALSE)
 par(mfrow = c(2, 2), mar = c(4, 4.2, 2.5, 1), mgp = c(2.2, 0.6, 0))
 for (st in names(M6.SETS)) {

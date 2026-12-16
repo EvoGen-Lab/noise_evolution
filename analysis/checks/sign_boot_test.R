@@ -1,25 +1,28 @@
 ###############################################################
 ### sign_boot_test.R
-### P1: the proposed bootstrap sign test for every dispersion-family contrast (phi, theta, beta, kappa, on the log2 and raw scales), tested before it
-### replaces the gate, the projection, the shifted null and the likelihood-bound comparison. The procedure under test (sign_boot_cell(), sign_boot_p()):
-###   1. Observed fits: a failed fit gives no contrast; a zero phi gives no log2 estimate, while the raw estimate and both tests stand.
+### P1: the pipeline's bootstrap sign test (sign_boot_p()) for every dispersion-family contrast (phi, theta, beta, kappa, on the log2 and raw scales): its
+### type I error near zero dispersion, its power, and the cost of counting ties and undefined replicates on the null side. The procedure under test
+### (sign_boot_cell(), sign_boot_p()):
+###   1. Observed fits: a failed fit gives no contrast; a zero phi gives no log2 estimate, while the raw estimate stands. P1 tests the log2 contrast at an
+###      observed zero too (the pipeline does not; log2_estimate gives the share of datasets the pipeline tests).
 ###   2. Bootstrap: resample cells (each parent; the undivided hybrid cells, a copy keeping its cis or trans membership), refit every group, compute the
 ###      contrast per replicate with +-Inf allowed on log2, a failed refit counting as zero.
 ###   3. Interval: the 2.5% and 97.5% percentiles of the replicates.
 ###   4. p = min(1, 2 (1 + n0) / (1 + B)), n0 the replicates on the null side of zero (opposite the observed sign), ties and undefined values (0/0,
 ###      +Inf - Inf) counted on the null side. The observed sign is that of the log2 contrast (+-Inf allowed), or of the raw contrast when the log2 value
 ###      is undefined.
-### Measured, at the observed depths (Section 1 checkpoint; stand-in offsets otherwise) and 1000 or 2000 cells per group:
+### Measured, at the observed depths (Section 1 checkpoint, offsets of Section 2 by library_offsets(); stand-in offsets otherwise) and 1000 or 2000 cells per
+### group:
 ###   type I error at 0.05 and 0.01 when both groups are Poisson (phi = 0) and when they share a small dispersion (0.01, 0.03, 0.1), at mean counts of
 ###   0.2, 1 and 5 per parental cell, for the total, cis and trans contrasts;
 ###   power when one group's phi is 1.5 or 2 times the others' (effect on Pc, which moves total and trans, or on the Sc allele, which moves cis and
-###   trans), under the proposal and under a variant that splits ties and drops undefined replicates (the cost of counting them on the null side);
+###   trans), under the pipeline's rule and under a variant that splits ties and drops undefined replicates (the cost of counting them on the null side);
 ###   the coverage of the percentile interval, the share of datasets with a contrast and with a log2 estimate, and the shares of tied and undefined
 ###   replicates.
 ### Blocks (P1.RUN): INPUTS writes sign_boot_inputs.rda for the cluster array (cluster/scripts/sign_boot_grid.R, cluster/submit/sign_boot.sub); LOCAL runs
 ### a reduced grid here (P1_local, status "reduced"); MERGE reads the array outputs and writes P1, results/checks/P1_sign_boot.csv and
 ### figures/extra/check_P1_sign_boot.pdf. Both hybrid alleles of a cell share one allele offset and carry no library split error, so the split correction is
-### not part of this test. Burst size was named zeta in outputs written before the rename to beta; MERGE reads either name.
+### not part of this test. MERGE reads burst size as beta, also from outputs that name it zeta.
 ###############################################################
 library(here); source(here("R", "setup.R")); source(here("R", "functions_checks.R"))
 library(parallel)
@@ -37,9 +40,9 @@ set.seed(SEED.SECTION + 28)
 ## ---- Observed depths ----
 P1.POOLS <- if (file.exists(ckpt_path(1))) local({
   e <- new.env(); load(ckpt_path(1), envir = e)
-  ref <- median(c(colSums(e$MIX.SC), colSums(e$MIX.SE)))
-  list(O_Pc = unname(colSums(e$MIX.SC)) / ref, O_Pe = unname(colSums(e$MIX.SE)) / ref, O_H = unname(colSums(e$HYB.SC)) / ref, source = "observed")   # O_H: Sc allele offset
-}) else local({ p <- check_design_pools(env = new.env()); list(O_Pc = p$O_Pc, O_Pe = p$O_Pe, O_H = p$S * p$sbar, source = "stand-in") })
+  o <- lapply(library_offsets(colSums(e$MIX.SC), colSums(e$MIX.SE), colSums(e$HYB.SC), colSums(e$HYB.SE))$expos, unname)
+  list(O_Pc = o$Pc, O_Pe = o$Pe, O_H = o$Hc, source = "observed")   # O_H: Sc allele offset
+}) else local({ p <- check_design_pools(env = new.env()); list(O_Pc = p$O_Pc, O_Pe = p$O_Pe, O_H = p$O_H, source = "stand-in") })
 cat(sprintf("P1 depths: %s (Pc %d, Pe %d, hybrid %d cells in the pools)\n", P1.POOLS$source, length(P1.POOLS$O_Pc), length(P1.POOLS$O_Pe), length(P1.POOLS$O_H)))
 
 ## ---- The grid: null cells (every true contrast zero) and power cells ----
@@ -96,7 +99,7 @@ if ("MERGE" %in% P1.RUN) {
 
     ## Figure (figures/extra/check_P1_sign_boot.pdf). Page 1: type I error at 0.05 against the common phi (0 = Poisson), one panel per contrast (rows) and
     ## quantity-scale (columns), a line per mean count (single-hue ramp), solid at 2000 cells and dashed at 1000, the nominal 0.05 dashed grey. Page 2:
-    ## power at 0.05 against the effect ratio at phi 0.1 and 2000 cells, solid under the proposal and dashed with ties split.
+    ## power at 0.05 against the effect ratio at phi 0.1 and 2000 cells, solid under the pipeline's rule and dashed with ties split.
     QS <- c("phi.log2", "phi.raw", "beta.log2", "beta.raw", "kappa.log2", "kappa.raw")
     MC <- setNames(colorRampPalette(c("#9ECAE1", "#08306B"))(3), c(0.2, 1, 5))
     fig_pdf("extra/check_P1_sign_boot.pdf", 2.6 * length(QS), 2.6 * 3 + 0.6)

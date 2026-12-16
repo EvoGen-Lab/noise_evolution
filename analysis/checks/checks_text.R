@@ -3,7 +3,7 @@
 ### Text audit of the methods document (docs/methods.md): G2, every DOI of the reference list resolved through Crossref and compared
 ### with its citation; G3, the displayed equations for the variance cap of the ratio mean, the balanced partition quadratic and its
 ### two limits checked against their closed forms; and REPORT.md, the table of every check ID with its headline numbers, written from
-### results/checks/summary.csv and the mismatches. G1 (the quoted numbers) is in checks_data.R. G2 needs network access to
+### results/checks/summary.csv (the code and document mismatches are kept in docs/validation_checks.md). G1 (the quoted numbers) is in checks_data.R. G2 needs network access to
 ### api.crossref.org; without it the check is recorded as "not run".
 ###############################################################
 library(here); source(here("R", "setup.R")); source(here("R", "functions_checks.R"))
@@ -69,8 +69,8 @@ check_save("G3", G3, "code",
            mc_error = "exact arithmetic to rounding", script = CHECK.SCRIPT)
 
 ##############################################################################
-## REPORT.md: one row per check with its status and headline numbers, the checks whose numbers fall outside their criteria, the code and document
-## mismatches, the checks that need the cluster or the data, and what cannot be tested with these data. Written last, from summary.csv.
+## REPORT.md: one row per check with its status, headline numbers, Monte Carlo error and script, and what cannot be tested with these data. Written last,
+## from summary.csv.
 SUMMARY <- read.csv(file.path(CHECK.DIR, "summary.csv"), stringsAsFactors = FALSE)
 REPORT <- c("# Validation checks of the methods document", "",
             sprintf("Generated %s from results/checks/summary.csv by analysis/checks/checks_text.R. Headline numbers only; each check's full result is in results/checks/<ID>.rds.",
@@ -79,6 +79,5 @@ REPORT <- c("# Validation checks of the methods document", "",
             sprintf("| %s | %s | %s | %s | %s |", SUMMARY$ID, SUMMARY$status, gsub("\\|", "/", gsub("; ", "<br>", SUMMARY$headline)), SUMMARY$mc_error, SUMMARY$script), "",
             "Not testable with these data (handoff section 7): species-specific ploidy effects (need diploid parental strains), capture differences between parental and",
             "hybrid cells, and the bursty-limit reading of theta and beta.", "")
-if (file.exists(file.path(CHECK.DIR, "mismatches.md"))) REPORT <- c(REPORT, readLines(file.path(CHECK.DIR, "mismatches.md")))
 writeLines(REPORT, file.path(CHECK.DIR, "REPORT.md"))
 cat("Wrote", file.path(CHECK.DIR, "REPORT.md"), "\n")

@@ -1,12 +1,10 @@
 ###############################################################
 ### checks_sim.R
-### Simulation checks of the methods document (docs/methods.md), one block per check ID of the validation handoff: A1, A2, A4 and C7 (simulation arms),
-### B3, B4, C4, E3 (simulation arm), F1(a), F2, F3 and F4. The checks of the earlier permutation and shifted bootstrap nulls and of the
-### likelihood bounds (D1 to D7, D10, E1, H5) were retired with those tests, and B2 (the estimator of the true share variance, sigma2_c) with the transcriptome
-### share correction that the library split correction replaced; the bootstrap sign test that replaced the nulls is checked by P1
-### (analysis/checks/sign_boot_test.R). Every check simulates from the shared generator (sim_hybrid_dataset(), R/functions_checks.R) on the observed
-### design when the Section 2 checkpoint exists, and on stand-in offsets with the observed coefficients of variation otherwise (recorded in each result).
-### Each result goes to results/checks/<ID>.rds with a row in results/checks/summary.csv; figures go to figures/extra/.
+### Simulation checks of the methods document (docs/methods.md), one block per check ID: A1, A2, A4 (with A4_theory), A7, A9, A10, B3, B4 (with the
+### addendum), C4, C7, E3 (simulation arms where a check has a data arm too), F1(a), F2, F3 and F4. The bootstrap sign test of the pipeline is checked by P1
+### (analysis/checks/sign_boot_test.R). Every check simulates from the shared generator (sim_design(), sim_hybrid_dataset(), R/functions_checks.R) on the
+### observed design when the Section 2 checkpoint exists, and on stand-in offsets with the observed coefficients of variation otherwise (recorded in each
+### result). Each result goes to results/checks/<ID>.rds with a row in results/checks/summary.csv; figures go to figures/extra/.
 ###
 ### Random numbers: every grid row or dataset draws from its own L'Ecuyer-CMRG stream (check_streams()), so a result does not depend on the number of
 ### cores. CHECK.SIZE scales the replicate counts (1 = the sizes below). RUN.CHECKS selects the checks to run.
@@ -29,7 +27,6 @@ POOLS <- check_design_pools(DESIGN.ENV)
 cat(sprintf("Design pools: %s (Pc %d, Pe %d, hybrid %d cells; s-bar %.4f, sigma2_s %.3g)\n", POOLS$source, length(POOLS$O_Pc), length(POOLS$O_Pe),
             length(POOLS$S), POOLS$sbar, POOLS$var_s))
 rm(DESIGN.ENV)
-dir.create(CHECK.FIG.DIR, recursive = TRUE, showWarnings = FALSE)
 
 ##############################################################################
 ## A2. Unit tests of the slope rule and of the optimizer (Methods: Estimating phi)
@@ -53,7 +50,7 @@ if ("A2" %in% RUN.CHECKS) {
 }
 
 ##############################################################################
-## A1. Cox-Reid against the unadjusted profile ML and the moment estimators (Methods: Estimating phi; Appendix C)
+## A1. Cox-Reid against the unadjusted profile ML and the Appendix C moment estimator (Methods: Estimating phi; Appendix C)
 # The unadjusted profile ML at the ratio mean carries a bias of order 1 / (N Mbar phi) relative to phi; the Cox-Reid term removes its first-order part.
 # Relative bias times N Mbar phi is flat in N for the unadjusted fit and near zero after the adjustment.
 if ("A1" %in% RUN.CHECKS) {
@@ -137,7 +134,7 @@ if ("B3" %in% RUN.CHECKS) {
 }
 
 ##############################################################################
-## B4. NB-ML against the moment estimators when the factor t a is not gamma (Notes for revision: ML fit of non-gamma expression factors)
+## B4. Cox-Reid against the Appendix C moment estimator when the factor t a is not gamma (Notes for revision: ML fit of non-gamma expression factors)
 # pi is the mean of the share multiplier's share (t = s / pi); sigma2_s 1.9e-5 is near the observed value and 1e-3 an inflated one at which t is not negligible.
 # The offsets are the allele offsets of the hybrid cells at the mean share, S_H s-bar.
 if ("B4" %in% RUN.CHECKS) {
@@ -168,17 +165,16 @@ if ("B4" %in% RUN.CHECKS) {
 }
 
 ##############################################################################
-## F1(a). Appendix C estimator with estimated weights (Appendix C, final paragraphs)
+## F1(a). Bias, convergence and boundary rate of the Appendix C estimator (fit_dispersion(method = "weighted")) with estimated weights (Appendix C, final paragraphs)
 if ("F1" %in% RUN.CHECKS) {
   G <- expand.grid(N = c(800, 1600), M = c(0.5, 2, 5), phi = c(0.3, 1), cv = c(0.5, 1), counts = c("NB", "Poisson-lognormal"), stringsAsFactors = FALSE)
   S <- check_streams(nrow(G), SEED.CHECKS + 7)
   F1 <- do.call(rbind, mclapply(seq_len(nrow(G)), f1_row, grid = G, nrep = ceiling(500 * CHECK.SIZE), streams = S, mc.cores = CORES))
-  x <- F1[F1$estimator == "appendixC", ]
+  x <- F1
   check_save("F1_sim", F1, "run",
-             headline = c(sprintf("Appendix C as documented: median |bias| %.4f, max |bias| %.4f (relative %.3f), cells with |bias| > 2 MC SE %d of %d", median(abs(x$bias)), max(abs(x$bias)),
+             headline = c(sprintf("Appendix C: median |bias| %.4f, max |bias| %.4f (relative %.3f), cells with |bias| > 2 MC SE %d of %d", median(abs(x$bias)), max(abs(x$bias)),
                                   max(abs(x$bias / x$phi)), sum(abs(x$bias / x$bias_se) > 2), nrow(x)),
-                          sprintf("convergence %.4f to %.4f, boundary %.4f to %.4f", min(x$converged), max(x$converged), min(x$boundary), max(x$boundary)),
-                          sprintf("code's weighted estimator: max |bias| %.4f", max(abs(F1$bias[F1$estimator == "weighted_code"])))),
+                          sprintf("convergence %.4f to %.4f, boundary %.4f to %.4f", min(x$converged), max(x$converged), min(x$boundary), max(x$boundary))),
              mc_error = sprintf("bias_se per row; median %.4f", median(F1$bias_se)), script = CHECK.SCRIPT)
 }
 

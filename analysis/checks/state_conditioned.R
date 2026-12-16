@@ -2,7 +2,7 @@
 ### state_conditioned.R
 ### State-conditioned dispersion: how much of each gene's dispersion, and of the cis and trans noise contrasts, comes from cell states that other genes
 ### mark. Runs from the Section 1 checkpoint alone (no Section 2 rerun and no cluster output), with the offsets and split corrections of Section 2 as in
-### estimator_leak.R.
+### estimator_leak.R (library_offsets(): a parent's library over D, the median library over all cells, and each hybrid allele's own library over D).
 ### No cells are removed and no cells are clustered. Each gene is fitted twice by the same Cox-Reid NB fit (state_cr_glm()): with a constant mean (phi0,
 ### the total dispersion) and with continuous state scores in the mean (phiZ, the dispersion given the states). Clustering cells on expression and then
 ### measuring expression variance inside the clusters removes variance by construction; here a gene's own counts never enter its state scores, so the
@@ -32,40 +32,40 @@ STATE.MIN.MEAN   <- 0.02     # mean count per cell required in every group (as e
 STATE.MIN.CELLS  <- 50       # cells with a count required in every group
 STATE.MAX.GENES  <- Inf      # a random subset of the eligible genes when finite (for a quick run)
 STATE.BOOT       <- 1000     # gene-resampling draws for the slope intervals
-STATE.SETS       <- list(Glycolysis = "GO:0006096", OXPHOS = "GO:0006119", RiBi = "GO:0042254", NonFerm = c("GO:0006097", "GO:0006635"), Sphase = "GO:0000786")
+SC.MODULE.SETS       <- list(Glycolysis = "GO:0006096", OXPHOS = "GO:0006119", RiBi = "GO:0042254", NonFerm = c("GO:0006097", "GO:0006635"), Sphase = "GO:0000786")
 MBAR.BREAKS      <- c(0, 0.1, 0.3, 1, 3, 10, Inf)
-set.seed(SEED.SECTION + 24)
+set.seed(SEED.SECTION + 29)
 
 stopifnot("state_conditioned.R needs the Section 1 checkpoint" = file.exists(ckpt_path(1)))
 load(ckpt_path(1))      # MIX.SC, MIX.SE, HYB.SC, HYB.SE (cells after QC, genes after the union filter), SPLIT.ETA
 
 ## Offsets and split variances of Section 2 (as estimator_leak.R). The state scores of the hybrid cells use the whole hybrid depth (STATE.ZEXPOS), so both alleles
 ## of a cell share one score.
-DEPTH.REF.S <- median(c(colSums(MIX.SC), colSums(MIX.SE)))
+STATE.OFF   <- library_offsets(colSums(MIX.SC), colSums(MIX.SE), colSums(HYB.SC), colSums(HYB.SE))
 STATE.MATS  <- list(Pc = MIX.SC, Pe = MIX.SE, Hc = HYB.SC, He = HYB.SE)
-STATE.EXPOS <- list(Pc = colSums(MIX.SC) / DEPTH.REF.S, Pe = colSums(MIX.SE) / DEPTH.REF.S, Hc = colSums(HYB.SC) / DEPTH.REF.S, He = colSums(HYB.SE) / DEPTH.REF.S)
-STATE.ZEXPOS <- c(STATE.EXPOS[c("Pc", "Pe")], list(Hc = (colSums(HYB.SC) + colSums(HYB.SE)) / DEPTH.REF.S, He = (colSums(HYB.SC) + colSums(HYB.SE)) / DEPTH.REF.S))
+STATE.EXPOS <- STATE.OFF$expos
+STATE.ZEXPOS <- c(STATE.EXPOS[c("Pc", "Pe")], list(Hc = STATE.OFF$H, He = STATE.OFF$H))
 STATE.ETA   <- list(Pc = 0, Pe = 0, Hc = SPLIT.ETA$Hc, He = SPLIT.ETA$He)
 
 ## Module members present in the data, and each module's summed counts per cell (both alleles together in the hybrid cells).
-STATE.MEMBERS <- lapply(STATE.SETS, function(ids) intersect(unique(unlist(lapply(ids, go_gene_set))), rownames(MIX.SC)))
-stopifnot("every state module needs at least 5 genes in the data" = all(lengths(STATE.MEMBERS) >= 5))
-HYB.TOT <- vapply(STATE.MEMBERS, function(m) colSums(HYB.SC[m, , drop = FALSE]) + colSums(HYB.SE[m, , drop = FALSE]), numeric(ncol(HYB.SC)))
-STATE.TOTALS <- list(Pc = vapply(STATE.MEMBERS, function(m) colSums(MIX.SC[m, , drop = FALSE]), numeric(ncol(MIX.SC))),
-                     Pe = vapply(STATE.MEMBERS, function(m) colSums(MIX.SE[m, , drop = FALSE]), numeric(ncol(MIX.SE))), Hc = HYB.TOT, He = HYB.TOT)
-cat("State modules (genes in the data):", paste(sprintf("%s %d", names(STATE.MEMBERS), lengths(STATE.MEMBERS)), collapse = ", "), "\n")
+SC.MODULE.MEMBERS <- lapply(SC.MODULE.SETS, function(ids) intersect(unique(unlist(lapply(ids, go_gene_set))), rownames(MIX.SC)))
+stopifnot("every state module needs at least 5 genes in the data" = all(lengths(SC.MODULE.MEMBERS) >= 5))
+HYB.TOT <- vapply(SC.MODULE.MEMBERS, function(m) colSums(HYB.SC[m, , drop = FALSE]) + colSums(HYB.SE[m, , drop = FALSE]), numeric(ncol(HYB.SC)))
+STATE.TOTALS <- list(Pc = vapply(SC.MODULE.MEMBERS, function(m) colSums(MIX.SC[m, , drop = FALSE]), numeric(ncol(MIX.SC))),
+                     Pe = vapply(SC.MODULE.MEMBERS, function(m) colSums(MIX.SE[m, , drop = FALSE]), numeric(ncol(MIX.SE))), Hc = HYB.TOT, He = HYB.TOT)
+cat("State modules (genes in the data):", paste(sprintf("%s %d", names(SC.MODULE.MEMBERS), lengths(SC.MODULE.MEMBERS)), collapse = ", "), "\n")
 print(round(cor(STATE.TOTALS$Pc / STATE.EXPOS$Pc, method = "spearman"), 2))   # how distinct the module scores are in one group
 
 ## Genes with data in all four groups (as estimator_leak.R).
-STATE.GENES <- rownames(MIX.SC)[Reduce(`&`, lapply(STATE.MATS, function(m) rowMeans(m) >= STATE.MIN.MEAN & rowSums(m > 0) >= STATE.MIN.CELLS))]
+STATE.GENES <- informative_genes(STATE.MATS, STATE.MIN.MEAN, STATE.MIN.CELLS)
 if (is.finite(STATE.MAX.GENES) && length(STATE.GENES) > STATE.MAX.GENES) STATE.GENES <- with_local_seed(SEED.STATE, sample(STATE.GENES, STATE.MAX.GENES))
 cat(sprintf("State-conditioned fits: %d genes; cells Pc %d, Pe %d, hybrid %d\n", length(STATE.GENES), ncol(MIX.SC), ncol(MIX.SE), ncol(HYB.SC)))
 
 STATE.FITS <- do.call(rbind, mclapply(STATE.GENES, state_gene, mats = STATE.MATS, expos = STATE.EXPOS, eta = STATE.ETA, totals = STATE.TOTALS,
-                                      members = STATE.MEMBERS, zexpos = STATE.ZEXPOS, mc.cores = CORES, mc.preschedule = FALSE))
+                                      members = SC.MODULE.MEMBERS, zexpos = STATE.ZEXPOS, mc.cores = CORES, mc.preschedule = FALSE))
 rownames(STATE.FITS) <- STATE.GENES
 GROUPS <- names(STATE.MATS)
-STATE.COLS <- c("mu", "mbar", "phi_pipe", "phi0", "phiZ", "lr", paste0("beta_", names(STATE.MEMBERS)))
+STATE.COLS <- c("mu", "mbar", "phi_pipe", "phi0", "phiZ", "lr", paste0("beta_", names(SC.MODULE.MEMBERS)))
 FIT <- lapply(setNames(GROUPS, GROUPS), function(k) setNames(as.data.frame(STATE.FITS[, paste(k, STATE.COLS, sep = "."), drop = FALSE]), STATE.COLS))   # per-group columns
 
 ## Agreement of the intercept-only fit with the pipeline fit (they differ only in the mean: NB maximum likelihood against the ratio estimate).
@@ -77,17 +77,17 @@ cat("Median |log2(phi0 / phi pipeline)| per group:", paste(sprintf("%s %.4f", GR
 ## gain from all modules together exceeds the chi-square 95% point with one degree of freedom per module.
 SC1 <- list()
 for (k in GROUPS) {
-  B <- FIT[[k]][paste0("beta_", names(STATE.MEMBERS))]
-  SC1[[k]] <- data.frame(group = k, module = names(STATE.MEMBERS), genes = sum(is.finite(FIT[[k]]$lr)), median_beta = vapply(B, median, numeric(1), na.rm = TRUE),
+  B <- FIT[[k]][paste0("beta_", names(SC.MODULE.MEMBERS))]
+  SC1[[k]] <- data.frame(group = k, module = names(SC.MODULE.MEMBERS), genes = sum(is.finite(FIT[[k]]$lr)), median_beta = vapply(B, median, numeric(1), na.rm = TRUE),
                          median_abs_beta = vapply(abs(B), median, numeric(1), na.rm = TRUE),
-                         share_lr_above_crit = mean(FIT[[k]]$lr > qchisq(0.95, length(STATE.MEMBERS)), na.rm = TRUE),
-                         member_genes = vapply(STATE.MEMBERS, function(m) sum(STATE.GENES %in% m), numeric(1)),
-                         members_median_log2_phiZ_over_phi0 = vapply(STATE.MEMBERS, function(m) median(log2(FIT[[k]]$phiZ / FIT[[k]]$phi0)[STATE.GENES %in% m & FIT[[k]]$phiZ > 0 & FIT[[k]]$phi0 > 0]), numeric(1)),
+                         share_lr_above_crit = mean(FIT[[k]]$lr > qchisq(0.95, length(SC.MODULE.MEMBERS)), na.rm = TRUE),
+                         member_genes = vapply(SC.MODULE.MEMBERS, function(m) sum(STATE.GENES %in% m), numeric(1)),
+                         members_median_log2_phiZ_over_phi0 = vapply(SC.MODULE.MEMBERS, function(m) median(log2(FIT[[k]]$phiZ / FIT[[k]]$phi0)[STATE.GENES %in% m & FIT[[k]]$phiZ > 0 & FIT[[k]]$phi0 > 0]), numeric(1)),
                          row.names = NULL)
 }
 SC1 <- do.call(rbind, SC1)
 print(SC1, digits = 3, row.names = FALSE)
-check_save("SC1", list(table = SC1, agreement = SC.AGREE, members = STATE.MEMBERS), "run",
+check_save("SC1", list(table = SC1, agreement = SC.AGREE, members = SC.MODULE.MEMBERS), "run",
            headline = c(sprintf("%s %s: median coefficient %.3f (median |coefficient| %.3f); likelihood gain above chi-square 95%% in %.3f of %d genes; module's own %d genes: median log2(phiZ / phi0) %.3f",
                                 SC1$group, SC1$module, SC1$median_beta, SC1$median_abs_beta, SC1$share_lr_above_crit, SC1$genes, SC1$member_genes, SC1$members_median_log2_phiZ_over_phi0),
                         sprintf("median |log2(phi0 / phi pipeline)|: %s", paste(sprintf("%s %.4f", GROUPS, SC.AGREE), collapse = ", "))),

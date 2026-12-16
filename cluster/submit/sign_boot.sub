@@ -1,5 +1,5 @@
 #!/bin/sh -l
-# FILENAME:  sign_boot.sbatch
+# FILENAME:  sign_boot.sub
 #
 # Check P1, the bootstrap sign test of the dispersion-family contrasts: the 72 cells of P1.GRID (24 null cells of 500 datasets, 48 power cells of
 # 200), each dataset with B = 499 replicates of six NB refits, dealt round-robin across the array tasks.
