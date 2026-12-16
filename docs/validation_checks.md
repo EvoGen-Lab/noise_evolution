@@ -97,7 +97,7 @@ H1, H2, H5 and the K2 addendum concerned the share correction, the calibration a
 | H3 | Done: route A, geometric mean of the corrected allele dispersions on the log₂ scale and arithmetic mean on the raw scale; Λ and Λ_raw are reported only (`APPENDIX.D`). |
 | H4 | Done: contrasts are named mid and par. |
 | H6 | Not done. The Oct 23 scripts are not in the repository. Checks A4_theory, A10, F2 and F3 cover the same ground with new code. |
-| H7 | Done in code: `STRUCT.MEAN.KBAL` in Section 3.6. It needs the data. |
+| H7 | Done in code: the structural coupling of the mean with kinetic balance and burst size, `STRUCT.COUPLING` in Section 3.7. It needs the data. |
 | H8 | Not done. It needs a modeling choice (the dropout model) and the data. `DROPOUT.AIC` (Section 2.7) compares the NB with a zero-inflated NB. |
 | H9 | Not done. It needs a modeling choice (clusters from Section 7.3, a shared φ across clusters) and the data. |
 | H10 | Done: `PHI.MU.COR` in Section 2.6. |

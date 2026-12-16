@@ -31,7 +31,7 @@ SUB.GENES  <- with_local_seed(SEED.CHECKS, sample(GENES, min(N.CHECK.GENES, leng
 
 ##############################################################################
 ## A3. Fits whose maximum reaches either end of the search range (Methods: Estimating phi)
-# LOG.THETA.RANGE c(-4, 15) spans phi from exp(-15) = 3.06e-7 to exp(4) = 54.6. A fit at the lower end has phi-hat near 3e-7 (the boundary rule sends
+# LOG.PHI.RANGE c(-15, 4) spans phi from exp(-15) = 3.06e-7 to exp(4) = 54.6. A fit at the lower end has phi-hat near 3e-7 (the boundary rule sends
 # phi = 0 fits to the boundary instead, with HIT_RANGE 0), one at the upper end phi-hat near 55.
 A3 <- list()
 for (k in FIT.GROUPS) {

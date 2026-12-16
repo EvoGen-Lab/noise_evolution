@@ -2,7 +2,7 @@
 ### functions_checks.R
 ### Functions of the validation checks of the methods document (docs/methods.md): the result writer, the offsets, gene filter and fits from the
 ### Section 1 checkpoint, the shared simulation generator and the per-row units of work that the check scripts apply across their grids. Sourced after
-### R/functions.R by the check scripts of analysis/checks/, analysis/doc_checks.R, analysis/cox_reid_check.R and the cluster arrays
+### R/functions.R by the check scripts of analysis/checks/, analysis/doc_checks.R and the cluster arrays
 ### cluster/scripts/sign_boot_grid.R and cluster/scripts/artefact_null_grid.R.
 ### Notation follows the document: parents Pc and Pe, hybrid alleles Hc and He, dispersion phi, burst frequency theta = 1 / phi, burst size beta,
 ### kinetic balance kappa, transcriptome share s with mean s-bar and variance sigma2_s, split variances eta (split_eta()).
@@ -111,9 +111,6 @@ thin_counts <- function(m, p) {
   m
 }
 
-## .eta_at: the split variances of the cells ix of a fit: eta itself when it is one value for every cell (0 for a parent), eta[ix] otherwise.
-.eta_at <- function(eta, ix) if (length(eta) > 1) eta[ix] else eta
-
 ## fit_groups: the pipeline's Cox-Reid NB fit (fit_dispersion(), split corrected with eta[[k]]: 0, or one split variance per cell) of every gene of genes in
 ## every group of mats, on all cells, the genes spread over cores. Returns, per group, a genes x (mu, phi) matrix.
 fit_groups <- function(mats, expos, eta, genes, cores = 1) {
@@ -128,6 +125,46 @@ fit_groups <- function(mats, expos, eta, genes, cores = 1) {
 ## ============================================================
 ## Shared simulation generator
 ## ============================================================
+
+## The factor families and share draws of the simulated datasets (sim_hybrid_dataset(), the estimator checks, the artefact nulls). phi = 1/theta
+## throughout.
+
+## sim_pos_factor: n draws of a non-negative variable with mean m and variance v from one shape
+## family, so families differ in shape while sharing their first two moments. gamma: the NB-implied
+## shape. lognormal: right-skewed with a heavier tail. bimodal: a two-state mixture of gammas
+## whose between-state variance is BIMODAL.BETWEEN of the total (states 1 +/- sqrt(B) at equal weight,
+## or a rare high state when B is large), with the remaining variance inside each state.
+BIMODAL.BETWEEN <- 0.7
+sim_pos_factor <- function(n, family, m, v) {
+  if (!is.numeric(m) || length(m) != 1 || !is.finite(m) || m < 0) stop("sim_pos_factor(): m must be one non-negative number")
+  if (!is.numeric(v) || length(v) != 1 || !is.finite(v) || v < -1e-12) stop("sim_pos_factor(): v must be one non-negative number")
+  if (v <= 1e-12) return(rep(m, n))
+  if (m == 0) stop("sim_pos_factor(): a part with mean 0 cannot carry variance (omega = 0 cannot hold a dispersion difference between alleles)")
+  switch(family,
+    gamma     = rgamma(n, shape = m^2 / v, scale = v / m),
+    lognormal = { s2 <- log(1 + v / m^2); exp(rnorm(n, log(m) - s2 / 2, sqrt(s2))) },
+    bimodal   = {
+      ## B up to 0.8 fits two equal-weight states 1 +- sqrt(B) (both positive); above it a low state at 0.1 and a rare high state of weight p carry the
+      ## between-state variance
+      cv2 <- v / m^2; B <- BIMODAL.BETWEEN * cv2
+      if (B <= 0.8) { p <- 0.5; lo <- 1 - sqrt(B); hi <- 1 + sqrt(B) }
+      else          { lo <- 0.1; p <- (1 - lo)^2 / (B + (1 - lo)^2); hi <- (1 - (1 - p) * lo) / p }
+      w <- (cv2 - B) / (1 + B)                       # within-state CV^2 that restores the total variance
+      state <- runif(n) < p
+      mean_s <- ifelse(state, hi, lo)
+      m * rgamma(n, shape = 1 / w, scale = mean_s * w)
+    },
+    stop("sim_pos_factor(): unknown family '", family, "'"))
+}
+
+## sim_draw_share: n latent transcriptome shares s_i with mean sbar and variance var_s (beta).
+sim_draw_share <- function(n, sbar, var_s) {
+  stopifnot(is.numeric(n), length(n) == 1, n >= 1, is.numeric(sbar), length(sbar) == 1, sbar > 0, sbar < 1, is.numeric(var_s), length(var_s) == 1)
+  if (var_s <= 0) return(rep(sbar, n))
+  k <- sbar * (1 - sbar) / var_s - 1
+  if (k <= 0) stop("sim_draw_share(): var_s must be below sbar * (1 - sbar)")
+  rbeta(n, sbar * k, (1 - sbar) * k)
+}
 
 ## The observed design: offsets of the parental cells, depth factors S_H = L_H / D, Sc allele offsets O_H = L_Hc / D and libraries L_H of the hybrid cells,
 ## s-bar and sigma2_s. check_design_pools() takes them from the Section 2 checkpoint objects when they are loaded and otherwise builds stand-in pools
@@ -231,7 +268,7 @@ profile_ml_phi <- function(y, O) {
   m <- sum(y) / sum(O) * O
   if (sum((y - m)^2) - sum(y) <= 0) return(0)
   k_ll <- function(lp) { k <- exp(-lp); sum(lgamma(y + k) - lgamma(k) + k * log(k / (k + m)) + y * log(m / (k + m))) }
-  exp(optimize(k_ll, -rev(LOG.THETA.RANGE), maximum = TRUE)$maximum)
+  exp(optimize(k_ll, LOG.PHI.RANGE, maximum = TRUE)$maximum)
 }
 
 ## ============================================================
@@ -271,7 +308,7 @@ a2_one <- function(i, streams, h = 1e-8, n_grid = 2000, tol = 1e-7) with_stream(
   cf <- 0.5 * (sum((y - m)^2) - sum(m) + sum(m^2) / sum(m))
   fd <- (ll(h) - ll(0)) / h; fdg <- (llg(h) - llg(0)) / h
   fit <- fit_dispersion(y, O); ph <- fit[["disp_app"]]
-  lgrid <- seq(-LOG.THETA.RANGE[[2]], -LOG.THETA.RANGE[[1]], length.out = n_grid)
+  lgrid <- seq(LOG.PHI.RANGE[[1]], LOG.PHI.RANGE[[2]], length.out = n_grid)
   vg <- vapply(exp(lgrid), ll, numeric(1)); j <- which.max(vg); lf <- ll(ph)
   data.frame(i = i, N = N, Mbar = Mbar, phi = phi, cv = cv, empty = FALSE, slope_cf = cf, slope_fd = fd, slope_fd_lgamma = fdg,
              sign_disagree = sign(cf) != sign(fd) && abs(cf) > 1e-6 * (1 + sum(y)), rel_err = abs(fd - cf) / max(abs(cf), 1e-12),
@@ -846,7 +883,7 @@ reference_match <- function(cit, rec) {
 ## single column of ones this is the pipeline's Cox-Reid fit, except that the mean is the NB maximum likelihood value instead of the ratio sum(y) /
 ## sum(exp(off)); state_conditioned.R fits both models with this function so that the covariates are the only difference. phi = 0 (the Poisson limit)
 ## when the adjusted likelihood at 0 is at least its interior maximum. Returns phi, the adjusted log likelihood at phi and the coefficients.
-state_cr_glm <- function(y, off, X, lrange = -rev(LOG.THETA.RANGE), maxit = 50, tol = 1e-8) {
+state_cr_glm <- function(y, off, X, lrange = LOG.PHI.RANGE, maxit = 50, tol = 1e-8) {
   stopifnot(is.numeric(y), all(y >= 0), length(off) == length(y), is.matrix(X), nrow(X) == length(y))
   b <- c(log(sum(y) / sum(exp(off))), rep(0, ncol(X) - 1)); lfy <- lgamma(y + 1)
   irls <- function(phi) {
@@ -879,8 +916,8 @@ state_cr_glm <- function(y, off, X, lrange = -rev(LOG.THETA.RANGE), maxit = 50, 
 ## genes of module s. The gene's own counts are left out of every module it belongs to, so its own variance never defines its state. Each covariate is
 ## log2((module counts + 0.5) / depth), standardized within the group, with depth the group's offset (zexpos, default expos; for the hybrid alleles the cell's
 ## whole hybrid depth, so both alleles of a cell share one score); a constant covariate is dropped. Both fits take the group's split correction as the
-## pipeline does (eta[[k]]: 0, or one split variance per cell): the split bias sum(eta M^2 / F^2) / (2 sum I(M, phi)) at the fitted means M and phi
-## (nb_cell_info()) is subtracted and the result truncated at zero. Returns, per group, mu (ratio estimate), mbar, phi_pipe (fit_dispersion(), the
+## pipeline does (eta[[k]]: 0, or one split variance per cell): the split bias at the fitted means M and phi (split_bias(), in R/functions.R) is
+## subtracted and the result truncated at zero. Returns, per group, mu (ratio estimate), mbar, phi_pipe (fit_dispersion(), the
 ## pipeline fit), phi0 (state_cr_glm(), intercept only), phiZ (with the covariates), lr (twice the gain in adjusted log likelihood) and one coefficient
 ## per module (change in log mean per SD of the state score).
 state_gene <- function(g, mats, expos, eta, totals, members, zexpos = expos) {
@@ -896,8 +933,8 @@ state_gene <- function(g, mats, expos, eta, totals, members, zexpos = expos) {
     corr <- function(f, X) {
       if (!is.finite(f$phi)) return(NA_real_)
       if (f$phi == 0 || all(et == 0)) return(f$phi)
-      M <- exp(log(e) + drop(X %*% f$coef)); Fv <- 1 + f$phi * M
-      max(0, f$phi - sum(et * M^2 / Fv^2) / (2 * sum(nb_cell_info(M, f$phi))))
+      M <- exp(log(e) + drop(X %*% f$coef))
+      max(0, f$phi - split_bias(M, f$phi, et))
     }
     beta <- setNames(rep(NA_real_, length(members)), names(members)); beta[keep] <- fz$coef[-1]
     mu <- sum(y) / sum(e)

@@ -1,13 +1,12 @@
 ###############################################################
 ### cox_reid_check.R
-### Local unit checks of the Cox-Reid adjusted dispersion fit (.fit_one(), fit_dispersion()) and of dispersion_bound_stats(): the adjusted slope at zero
-### matches its closed form and the boundary rule, the fit recovers phi and flags a maximum at the end of the search range, the library split correction
-### lowers the fitted phi by the split bias delta = sum(eta M^2 / F^2) / (2 sum I) and truncates at zero, simulated Poisson genes pass the boundary likelihood-ratio test at the nominal rate, and the one-sided 95%
-### likelihood bounds cover the true phi at about 95% each. Also checks the matrix fitter on one core and on a PSOCK cluster.
-### The pipeline tests contrasts by the bootstrap sign test; dispersion_bound_stats() serves the artefact tests only and lives in R/functions_artefacts.R.
-### Needs   : R/functions.R, R/functions_checks.R, R/functions_artefacts.R. Writes nothing; stops with an error when a check fails.
+### Local unit checks of the Cox-Reid adjusted dispersion fit (.fit_one(), fit_dispersion()): the adjusted slope at zero matches its closed form and the
+### boundary rule, the fit recovers phi and flags a maximum at the end of the search range, and the library split correction lowers the fitted phi by the
+### split bias delta = sum(eta M^2 / F^2) / (2 sum I) and truncates at zero. Also checks the matrix fitter on one core and on a PSOCK cluster. The
+### likelihood bounds of the artefact tests (dispersion_bound_stats()) are checked at the start of analysis/checks/artefact_tests.R.
+### Needs   : R/functions.R. Writes nothing; stops with an error when a check fails.
 ###############################################################
-suppressWarnings(suppressMessages({ source("R/functions.R"); source("R/functions_checks.R"); source("R/functions_artefacts.R") }))
+suppressWarnings(suppressMessages(source("R/functions.R")))
 set.seed(1)
 
 ## the adjusted slope at phi = 0+ equals one half of sum((y - m)^2) - sum(m) + sum(m^2) / sum(m), and reduces to the (N - 1) m rule at equal offsets
@@ -37,22 +36,6 @@ dl <- sum(et * M^2 / (1 + a * M)^2) / (2 * sum(nb_cell_info(M, a)))
 stopifnot(f1[["disp_app"]] == a, abs(f1[["split_bias"]] - dl) < 1e-12, abs(f1[["disp"]] - (a - dl)) < 1e-12, f1[["split_bias"]] > 0,
           isTRUE(all.equal(fit_dispersion(y, e, rep(0.01, n)), fit_dispersion(y, e, 0.01))))
 stopifnot(fit_dispersion(y, e, 1e4)[["disp"]] == 0, fit_dispersion(y, e, 1e4)[["boundary"]] == 1, fit_dispersion(y, e, 1e4)[["disp_raw"]] < 0)
-
-## the critical value of the likelihood bounds is the 0.90 quantile of chi-square(1), 2.7055, which makes each bound one-sided at 95%
-stopifnot(round(BOUND.CRIT, 4) == 2.7055)
-
-## Poisson genes: the likelihood-ratio statistic is zero about half the time and exceeds 2.71 about 5% of the time
-lrt <- replicate(1000, dispersion_bound_stats(rpois(n, 5 * e), e)[["lrt"]])
-stopifnot(abs(mean(lrt > qchisq(0.9, 1)) - 0.05) < 0.02, abs(mean(lrt == 0) - 0.5) < 0.06)
-## NB genes: each one-sided bound covers the true phi about 95% of the time, the lower bound is zero whenever the LRT does not exceed the critical value, and
-## the split correction is applied to both bounds (the split bias at each bound)
-bd <- t(replicate(400, dispersion_bound_stats(rnbinom(n, mu = 3 * e, size = 1 / 0.3), e)))
-stopifnot(abs(mean(bd[, "disp_upper"] >= 0.3) - 0.95) < 0.04, abs(mean(bd[, "disp_lower"] <= 0.3) - 0.95) < 0.04, all(bd[, "disp_lower"] <= bd[, "disp_upper"]))
-st <- dispersion_bound_stats(rpois(n, 1 * e), e); stopifnot(st[["lrt"]] >= 0, st[["disp_upper"]] >= 0, st[["lrt"]] > BOUND.CRIT || st[["disp_lower"]] == 0)
-y3 <- rnbinom(n, mu = 3 * e, size = 1 / 0.3); b0 <- dispersion_bound_stats(y3, e); b1 <- dispersion_bound_stats(y3, e, eta = et)
-M3 <- sum(y3) / sum(e) * e; bias <- function(p) sum(et * M3^2 / (1 + p * M3)^2) / (2 * sum(nb_cell_info(M3, p)))
-stopifnot(abs(b1[["disp_upper"]] - (b0[["disp_upper"]] - bias(b0[["disp_upper"]]))) < 1e-6,
-          b0[["disp_lower"]] == 0 || abs(b1[["disp_lower"]] - max(b0[["disp_lower"]] - bias(b0[["disp_lower"]]), 0)) < 1e-6)
 
 ## the matrix fitter agrees on one core and on a PSOCK cluster, with per-cell split variances
 mat <- t(sapply(1:12, function(i) rnbinom(n, mu = (0.5 + i / 3) * e, size = 1 / (0.05 * i))))

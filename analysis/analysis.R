@@ -121,8 +121,8 @@ HYB.SE <- as.matrix(read.csv(file = file.path(SC.DIR, "HybSe_for_genes_percell_p
 # fraction rho of droplets hold two cells drawn at random, the share of droplets that hold one cell of each species is 2 p_c p_e rho, so the
 # observed share of cross-species cells (below) estimates rho and with it the multiplet rate of this loading, homotypic doublets included.
 MIX.CELLS.ALL <- union(colnames(MIX.SC), colnames(MIX.SE))
-MIX.LIB.SC.ALL <- setNames(numeric(length(MIX.CELLS.ALL)), MIX.CELLS.ALL); MIX.LIB.SC.ALL[colnames(MIX.SC)] <- colSums(MIX.SC)
-MIX.LIB.SE.ALL <- setNames(numeric(length(MIX.CELLS.ALL)), MIX.CELLS.ALL); MIX.LIB.SE.ALL[colnames(MIX.SE)] <- colSums(MIX.SE)
+MIX.LIB.SC.ALL <- lib_by_cell(MIX.SC, MIX.CELLS.ALL)
+MIX.LIB.SE.ALL <- lib_by_cell(MIX.SE, MIX.CELLS.ALL)
 MIX.P.SC <- mean(MIX.LIB.SC.ALL > MIX.LIB.SE.ALL)
 
 # Remove cells that have substantial reads from both species in the mixed
@@ -225,11 +225,8 @@ dev.off()
 # The fractions are taken here, before the mitochondrial rows are removed; hybrid cells pool the two alleles' reads.
 MITO.MAD.K <- 5
 HYB.ALL.CELLS <- union(colnames(HYB.SC), colnames(HYB.SE))   # every hybrid barcode with reads from either genome (the rows removed below leave it unchanged)
-HYB.MITO.READS <- setNames(numeric(length(HYB.ALL.CELLS)), HYB.ALL.CELLS); HYB.MITO.LIB <- HYB.MITO.READS
-HYB.MITO.READS[colnames(HYB.SC)] <- HYB.SC["MT_F", ]
-HYB.MITO.READS[colnames(HYB.SE)] <- HYB.MITO.READS[colnames(HYB.SE)] + HYB.SE["MT_F", ]
-HYB.MITO.LIB[colnames(HYB.SC)] <- colSums(HYB.SC)
-HYB.MITO.LIB[colnames(HYB.SE)] <- HYB.MITO.LIB[colnames(HYB.SE)] + colSums(HYB.SE)
+HYB.MITO.READS <- lib_by_cell(HYB.SC["MT_F", , drop = FALSE], HYB.ALL.CELLS) + lib_by_cell(HYB.SE["MT_F", , drop = FALSE], HYB.ALL.CELLS)
+HYB.MITO.LIB   <- lib_by_cell(HYB.SC, HYB.ALL.CELLS) + lib_by_cell(HYB.SE, HYB.ALL.CELLS)
 MITO.QC <- lapply(list(MIX.SC = list(mito = MIX.SC["MT_F", ], lib = colSums(MIX.SC)), MIX.SE = list(mito = MIX.SE["MT_F", ], lib = colSums(MIX.SE)),
                        HYB = list(mito = HYB.MITO.READS, lib = HYB.MITO.LIB)), qc_mito_flag, k = MITO.MAD.K)
 MITO.DYING <- lapply(MITO.QC, function(x) names(x$flag)[x$flag])
@@ -263,8 +260,8 @@ GENE.CELL.FRAC <- 0.10  # detected-cell floor as a fraction of the smallest data
 # and is removed. The standard deviation of a cell's logit share is its binomial term 1 / (L p (1 - p)) plus the population's extra spread tau^2, read
 # from the MAD of the logit shares, so low-depth cells get wider limits and the cut works at every depth.
 HYB.SHARE.Z.CUT <- 5
-HYB.LIB.SC <- setNames(numeric(length(HYB.ALL.CELLS)), HYB.ALL.CELLS); HYB.LIB.SC[colnames(HYB.SC)] <- colSums(HYB.SC)
-HYB.LIB.SE <- setNames(numeric(length(HYB.ALL.CELLS)), HYB.ALL.CELLS); HYB.LIB.SE[colnames(HYB.SE)] <- colSums(HYB.SE)
+HYB.LIB.SC <- lib_by_cell(HYB.SC, HYB.ALL.CELLS)
+HYB.LIB.SE <- lib_by_cell(HYB.SE, HYB.ALL.CELLS)
 HYB.SHARE.Z <- local({
   both <- HYB.LIB.SC > 0 & HYB.LIB.SE > 0
   lg <- qlogis(HYB.LIB.SC[both] / (HYB.LIB.SC[both] + HYB.LIB.SE[both]))
@@ -522,9 +519,17 @@ PILOT.EXPOS <- list(MIX.SC = EXPO.MIX.SC, MIX.SE = EXPO.MIX.SE, HYB.SC = EXPO.HY
 PILOT.GENES <- qc_gene_keep(PILOT.MATS, lambda0 = PILOT.LAMBDA0, cell_frac = PILOT.CELL.FRAC, rule = "all")$genes
 
 ## ---- Cluster round trip: Rscript gene_pilot.R ----
-## Reads gene_pilot_inputs.rda (saved below), writes gene_pilot_output.rda (PILOT.SE)
-save(PILOT.MATS, PILOT.EXPOS, PILOT.GENES, N.BOOT, SEED.BOOT, file = file.path(INPUT.DIR, "gene_pilot_inputs.rda"))
-load_cluster_output(file.path(OUTPUT.DIR, "gene_pilot_output.rda"), "gene_pilot.R")   # PILOT.SE
+## Reads gene_pilot_inputs.rda (saved below), writes gene_pilot_output.rda (PILOT.SE, PILOT.KEY). PILOT.KEY fingerprints the inputs (genes, cells, total
+## counts and offsets of each dataset, B and the seed); the job echoes it and check_cluster_key() confirms the output was built from these inputs.
+PILOT.KEY <- list(genes = PILOT.GENES, cells = vapply(PILOT.MATS, ncol, integer(1)), counts = vapply(PILOT.MATS, function(m) as.numeric(sum(m)), numeric(1)),
+                  expos = vapply(PILOT.EXPOS, sum, numeric(1)), n_boot = N.BOOT, seed = SEED.BOOT)
+save(PILOT.MATS, PILOT.EXPOS, PILOT.GENES, N.BOOT, SEED.BOOT, PILOT.KEY, file = file.path(INPUT.DIR, "gene_pilot_inputs.rda"))
+PILOT.SE <- local({
+  env <- new.env()
+  load_cluster_output(file.path(OUTPUT.DIR, "gene_pilot_output.rda"), "gene_pilot.R", envir = env)   # PILOT.SE, PILOT.KEY
+  check_cluster_key(env$PILOT.KEY, PILOT.KEY, "gene_pilot_output.rda", "gene_pilot.R")
+  env$PILOT.SE
+})
 ## ---- end cluster round trip ----
 # The dispersion, kinetic balance and burst size partitions pool gamma over the genes with no zero or failed pilot bootstrap replicate in any of the four datasets
 # (Methods: Estimating partition fractions; a failed refit counts as zero), because log2 phi, log2 kappa and log2 beta are undefined at a zero dispersion.
@@ -679,8 +684,8 @@ write.csv(FIT.COUNTS, file.path(TABLE.DIR, "dispersion_fit_counts.csv"), row.nam
 SPLIT.FITS.W <- local({
   out <- list()
   for (g in FILTER.GROUPS) {
-    f <- fit_counts_dispersion(SPLIT.FIT.MATS[[g]], SPLIT.FIT.EXPOS[[g]], SPLIT.FIT.ETAS[[g]], "weighted")
-    out[[g]] <- data.frame(MU = f[, "mu"], DISP = f[, "disp"], BOUNDARY = f[, "boundary"], CONVERGED = f[, "converged"],
+    f <- fit_counts_offset(SPLIT.FIT.MATS[[g]], SPLIT.FIT.EXPOS[[g]], eta = SPLIT.FIT.ETAS[[g]], method = "weighted")
+    out[[g]] <- data.frame(MU = f$MU, DISP = f$DISP, BOUNDARY = f$BOUNDARY, CONVERGED = f$CONVERGED,
                            MEAN_CT = SPLIT.FITS[[g]]$MEAN_CT, N_EXPR = SPLIT.FITS[[g]]$N_EXPR, row.names = rownames(f))
   }
   out
@@ -1298,13 +1303,13 @@ set.seed(SEED.SECTION + 3)
 # REG.VEC$kbal classifies kbal = -mean - 2 disp, log2(theta / beta): the balance of burst frequency and burst size. bsize = mean + disp and
 # kbal = -mean - 2 disp share terms with the mean and the dispersion, so their class agreement is read against the definitional link (3.7, STRUCT.COUPLING).
 QUANTITIES <- .CLASS.QUANTITIES
-OVERLAP.FDR <- 0.01       # BH level of the cells of the class-overlap heatmaps (3.6, 4.12); Figures 2 and 6 use the same 0.01 (class_overlap_heatmap())
+OVERLAP.FDR <- 0.01       # BH level of the cells of the class-overlap heatmaps (Figures 2 and 6, 3.6, 4.12)
 CLASS.GRID <- expand.grid(quantity = QUANTITIES, scheme = names(.TWO.TEST.LABELS), stringsAsFactors = FALSE)
 CLASS.TABLE <- do.call(rbind, Map(two_test_class, quantity = CLASS.GRID$quantity, scheme = CLASS.GRID$scheme,
-                                  MoreArgs = list(BURST.CONTRASTS = BURST.CONTRASTS, PR = PR, sig = CLASS.SIG)))
+                                  MoreArgs = list(contrasts = BURST.CONTRASTS, pr = PR, sig = CLASS.SIG)))
 CLASS.GRID.UNSHIFTED <- expand.grid(quantity = intersect(QUANTITIES, names(.SHIFT.QUANTITIES)), scheme = c("inheritance", "trans_inh"), stringsAsFactors = FALSE)
 CLASS.TABLE.UNSHIFTED <- do.call(rbind, Map(two_test_class, quantity = CLASS.GRID.UNSHIFTED$quantity, scheme = CLASS.GRID.UNSHIFTED$scheme,
-                                            MoreArgs = list(BURST.CONTRASTS = BURST.CONTRASTS, PR = PR, sig = CLASS.SIG, shifted = FALSE)))
+                                            MoreArgs = list(contrasts = BURST.CONTRASTS, pr = PR, sig = CLASS.SIG, shifted = FALSE)))
 REG.VEC <- lapply(setNames(QUANTITIES, QUANTITIES), function(q) CLASS.TABLE$class[CLASS.TABLE$quantity == q & CLASS.TABLE$scheme == "regulation"])
 stopifnot(all(CLASS.TABLE$group[CLASS.TABLE$scheme == "regulation"] %in% c(REG.GROUP, "Ambiguous", NA)), all(CLASS.TABLE$group[CLASS.TABLE$scheme != "regulation"] %in% c(DOM.GROUP, "Ambiguous", NA)),
           all(CLASS.TABLE$class[CLASS.TABLE$scheme == "regulation"] %in% c(REG.CLASS, "Ambiguous", NA)), all(CLASS.TABLE$class[CLASS.TABLE$scheme == "inheritance"] %in% c(DOM.CLASS, "Ambiguous", NA)),
@@ -1331,7 +1336,7 @@ write.csv(CLASS.TABLE.UNSHIFTED, file.path(TABLE.DIR, "gene_classes_unshifted.cs
 # precise primary makes the other side's "only" class harder to reach (for cis and trans, the power asymmetry of the project context). For every scheme and
 # quantity: the median SE of X and of Y and the share of genes precise enough to be shown equivalent (SE < margin / 1.645), overall and by decile of log2 mu_H.
 CLASS.PRECISION <- do.call(rbind, Map(class_precision, quantity = CLASS.GRID$quantity, scheme = CLASS.GRID$scheme, delta = CLASS.MARGIN[CLASS.GRID$quantity],
-                                      MoreArgs = list(BURST.CONTRASTS = BURST.CONTRASTS, expr = BURST.CONTRASTS$log2_mu_H)))
+                                      MoreArgs = list(contrasts = BURST.CONTRASTS, expr = BURST.CONTRASTS$log2_mu_H)))
 cat("Precision of the primary contrasts (all genes):\n"); print(CLASS.PRECISION[CLASS.PRECISION$decile == "all", ], digits = 3, row.names = FALSE)
 write.csv(CLASS.PRECISION, file.path(TABLE.DIR, "class_precision.csv"), row.names = FALSE)
 # Margin sensitivity: the classes rebuilt with the equivalence tests at 0.75 and 1.5 times each margin (.MARGIN.SENS), the counts at the three margins side by
@@ -1408,8 +1413,8 @@ dev.off()
 # Color ramp = log2(obs/exp), diverging through white at zero.
 # The classes are tested at the two levels they are built at: the groups of the two primary tests (main figure) and every class with its split (supplement).
 REG.GVEC <- lapply(setNames(QUANTITIES, QUANTITIES), function(q) CLASS.TABLE$group[CLASS.TABLE$quantity == q & CLASS.TABLE$scheme == "regulation"])
-class_overlap_triptych("main/02_overlap_regulatory.pdf", REG.GVEC, REG.GROUP, width = 15, height = 5.5, mar = c(8, 8, 1, 1))
-class_overlap_triptych("extended/S_02_overlap_regulatory_classes.pdf", REG.VEC, REG.CLASS, width = 24, height = 8.5, mar = c(13, 13, 1, 1))
+class_overlap_triptych("main/02_overlap_regulatory.pdf", REG.GVEC, REG.GROUP, width = 15, height = 5.5, mar = c(8, 8, 1, 1), fdr = OVERLAP.FDR)
+class_overlap_triptych("extended/S_02_overlap_regulatory_classes.pdf", REG.VEC, REG.CLASS, width = 24, height = 8.5, mar = c(13, 13, 1, 1), fdr = OVERLAP.FDR)
 
 ## 3.2 Significance histograms for total, cis, and trans effects
 # One y limit per row (mode): the tallest bin of the row's three histograms, in the bins sig_hist_panel() draws (0.05 log2 units for the dispersion, 0.1
@@ -1459,8 +1464,8 @@ for (q in c("mean", "disp", "bsize")) class_count_barplot(DOM.VEC[[q]], DOM.CLAS
 dev.off()
 
 ## Figure 6: inheritance class overlap heatmaps, all three pairings: the groups (main figure) and every class (supplement).
-class_overlap_triptych("main/06_overlap_dominance.pdf", DOM.GVEC, DOM.GROUP, width = 16, height = 6, mar = c(9, 9, 1, 1))
-class_overlap_triptych("extended/S_06_overlap_dominance_classes.pdf", DOM.VEC, DOM.CLASS, width = 26, height = 9, mar = c(14, 14, 1, 1))
+class_overlap_triptych("main/06_overlap_dominance.pdf", DOM.GVEC, DOM.GROUP, width = 16, height = 6, mar = c(9, 9, 1, 1), fdr = OVERLAP.FDR)
+class_overlap_triptych("extended/S_06_overlap_dominance_classes.pdf", DOM.VEC, DOM.CLASS, width = 26, height = 9, mar = c(14, 14, 1, 1), fdr = OVERLAP.FDR)
 
 ## 3.4 Burst kinetics
 ## Figure 4: rotated burst kinetics. Left, the net mean change (x) against kinetic balance (y = -mean - 2 disp) of the total contrast, with SE bars, read from
@@ -1776,11 +1781,20 @@ N.PERM.COEXPR <- 10000
 SEED.COEXPR.PERM <- 2     # permutation draws (total, cis)
 SEED.COEXPR.NULL <- 3     # within-genome reassignments of the dominance null
 DRAWS.PERM.COEXPR <- with_local_seed(SEED.COEXPR.PERM, lapply(seq_len(N.PERM.COEXPR), coexpr_perm_draw, nH = N.HYB, n_tot = N.SC + N.SE))
-DRAWS.DOM.COEXPR  <- with_local_seed(SEED.COEXPR.NULL, lapply(seq_len(N.PERM.COEXPR), coexpr_dom_draw, nSC = N.SC, nSE = N.SE, nT = N.HYB))
+DRAWS.DOM.COEXPR  <- with_local_seed(SEED.COEXPR.NULL, lapply(seq_len(N.PERM.COEXPR), coexpr_dom_draw, nSC = N.SC, nSE = N.SE, nH = N.HYB))
 ## ---- Cluster round trip: Rscript coexpr_perm.R ----
-## Reads coexpr_perm_inputs.rda (saved below), writes coexpr_perm_output.rda (NULL.TOTAL.RANKS, NULL.CIS.RANKS, NULL.TRANS.RANKS, NULL.DOM.RANKS)
-save(RESID.AXIS, N.SC, N.KEEP, DRAWS.PERM.COEXPR, DRAWS.DOM.COEXPR, file = file.path(INPUT.DIR, "coexpr_perm_inputs.rda"))
-load_cluster_output(file.path(OUTPUT.DIR, "coexpr_perm_output.rda"), "coexpr_perm.R")   # NULL.TOTAL.RANKS, NULL.CIS.RANKS, NULL.TRANS.RANKS, NULL.DOM.RANKS
+## Reads coexpr_perm_inputs.rda (saved below), writes coexpr_perm_output.rda (NULL.TOTAL.RANKS, NULL.CIS.RANKS, NULL.TRANS.RANKS, NULL.DOM.RANKS and
+## COEXPR.PERM.KEY). COEXPR.PERM.KEY fingerprints the inputs (genes, cells and residual sums of each group, N.KEEP, the number of draws and their seeds); the
+## job echoes it and check_cluster_key() confirms the output was built from these inputs.
+COEXPR.PERM.KEY <- list(genes = rownames(RESID.AXIS$MIX.SC), cells = vapply(RESID.AXIS, ncol, integer(1)), resid = vapply(RESID.AXIS, sum, numeric(1)),
+                        n_keep = N.KEEP, draws = N.PERM.COEXPR, seeds = c(perm = SEED.COEXPR.PERM, dom = SEED.COEXPR.NULL))
+save(RESID.AXIS, N.SC, N.KEEP, DRAWS.PERM.COEXPR, DRAWS.DOM.COEXPR, COEXPR.PERM.KEY, file = file.path(INPUT.DIR, "coexpr_perm_inputs.rda"))
+local({
+  env <- new.env()
+  load_cluster_output(file.path(OUTPUT.DIR, "coexpr_perm_output.rda"), "coexpr_perm.R", envir = env)   # NULL.*.RANKS, COEXPR.PERM.KEY
+  check_cluster_key(env$COEXPR.PERM.KEY, COEXPR.PERM.KEY, "coexpr_perm_output.rda", "coexpr_perm.R")
+  invisible(list2env(mget(c("NULL.TOTAL.RANKS", "NULL.CIS.RANKS", "NULL.TRANS.RANKS", "NULL.DOM.RANKS"), envir = env), envir = globalenv()))
+})
 ## ---- end cluster round trip ----
 
 ## 4.7 Rank check and candidate axes
@@ -1916,7 +1930,7 @@ POS.LOAD.GENES <- AXIS1$genes_hi
 cat(sprintf("Total axis 1: %d genes in the low-loading pole, %d in the high-loading pole, of %d CO.GENES\n", length(NEG.LOAD.GENES), length(POS.LOAD.GENES), length(CO.GENES)))
 
 AXIS1.ENRICH <- lapply(list(NEG = list(genes = NEG.LOAD.GENES, bp = AXIS1$enrich_lo), POS = list(genes = POS.LOAD.GENES, bp = AXIS1$enrich_hi)), function(pole)
-  c(list(BP = pole$bp), lapply(c(MF = "MF", CC = "CC", KEGG = "KEGG"), axis_pole_enrichment, genes = pole$genes, universe = CO.GENES)))
+  c(list(BP = pole$bp), lapply(c(MF = "MF", CC = "CC", KEGG = "KEGG"), axis_pole_enrichment, genes = pole$genes, universe = CO.GENES, kegg_data = KEGG.DATA)))
 for (pole in names(AXIS1.ENRICH)) for (o in names(AXIS1.ENRICH[[pole]])) {
   cat(sprintf("\n-- total axis 1, %s pole: %s enrichment (top terms, BH q < 0.05) --\n", pole, o))
   print_enrich_brief(AXIS1.ENRICH[[pole]][[o]], q = 0.05)
@@ -2279,9 +2293,17 @@ NUPOP.INPUTS.SC <- nupop_cluster_inputs(GENOME.SC, PROM.SC)
 NUPOP.INPUTS.SE <- nupop_cluster_inputs(GENOME.SE, PROM.SE)
 
 ## ---- Cluster round trip: Rscript nupop_occupancy.R ----
-## Reads nupop_inputs.rda (saved below), writes nupop_output.rda (NUPOP.OCC.SC, NUPOP.OCC.SE)
-save(NUPOP.INPUTS.SC, NUPOP.INPUTS.SE, file = file.path(INPUT.DIR, "nupop_inputs.rda"))
-load_cluster_output(file.path(OUTPUT.DIR, "nupop_output.rda"), "nupop_occupancy.R")   # NUPOP.OCC.SC, NUPOP.OCC.SE
+## Reads nupop_inputs.rda (saved below), writes nupop_output.rda (NUPOP.OCC.SC, NUPOP.OCC.SE, NUPOP.KEY). NUPOP.KEY fingerprints the inputs (each species'
+## promoter coordinates and chromosome lengths); the job echoes it and check_cluster_key() confirms the output was built from these inputs.
+NUPOP.KEY <- list(coords_sc = NUPOP.INPUTS.SC$coords, coords_se = NUPOP.INPUTS.SE$coords, chrom_sc = nchar(NUPOP.INPUTS.SC$chroms),
+                  chrom_se = nchar(NUPOP.INPUTS.SE$chroms))
+save(NUPOP.INPUTS.SC, NUPOP.INPUTS.SE, NUPOP.KEY, file = file.path(INPUT.DIR, "nupop_inputs.rda"))
+local({
+  env <- new.env()
+  load_cluster_output(file.path(OUTPUT.DIR, "nupop_output.rda"), "nupop_occupancy.R", envir = env)   # NUPOP.OCC.SC, NUPOP.OCC.SE, NUPOP.KEY
+  check_cluster_key(env$NUPOP.KEY, NUPOP.KEY, "nupop_output.rda", "nupop_occupancy.R")
+  invisible(list2env(mget(c("NUPOP.OCC.SC", "NUPOP.OCC.SE"), envir = env), envir = globalenv()))
+})
 ## ---- end cluster round trip ----
 OCC.SC <- score_promoters_nupop(PROM.SC, NUPOP.OCC.SC)
 OCC.SE <- score_promoters_nupop(PROM.SE, NUPOP.OCC.SE)
@@ -2302,12 +2324,12 @@ OCC.SC.SCORE <- setNames(SCORE.SC$occ_score,  SCORE.SC$gene)
 OCC.SE.SCORE <- setNames(SCORE.SE$occ_score,  SCORE.SE$gene)
 
 NOISE.VALIDATE <- rbind(
-  cbind(species = "Sc", parameter = "disp", architecture_noise_check(SPLIT.FITS$HYC.SC.N, TATA.SC,      "TATA score",                   response = "DISP")),
-  cbind(species = "Sc", parameter = "disp", architecture_noise_check(SPLIT.FITS$HYC.SC.N, POLYAT.SC,    "poly(dA:dT) length",           response = "DISP")),
-  cbind(species = "Sc", parameter = "disp", architecture_noise_check(SPLIT.FITS$HYC.SC.N, OCC.SC.SCORE, "nucleosome occupancy (NuPoP)", response = "DISP")),
-  cbind(species = "Se", parameter = "disp", architecture_noise_check(SPLIT.FITS$HYC.SE.N, TATA.SE,      "TATA score",                   response = "DISP")),
-  cbind(species = "Se", parameter = "disp", architecture_noise_check(SPLIT.FITS$HYC.SE.N, POLYAT.SE,    "poly(dA:dT) length",           response = "DISP")),
-  cbind(species = "Se", parameter = "disp", architecture_noise_check(SPLIT.FITS$HYC.SE.N, OCC.SE.SCORE, "nucleosome occupancy (NuPoP)", response = "DISP")))
+  cbind(species = "Sc", parameter = "disp", architecture_noise_check(SPLIT.FITS$HYC.SC.N, TATA.SC,      "TATA score")),
+  cbind(species = "Sc", parameter = "disp", architecture_noise_check(SPLIT.FITS$HYC.SC.N, POLYAT.SC,    "poly(dA:dT) length")),
+  cbind(species = "Sc", parameter = "disp", architecture_noise_check(SPLIT.FITS$HYC.SC.N, OCC.SC.SCORE, "nucleosome occupancy (NuPoP)")),
+  cbind(species = "Se", parameter = "disp", architecture_noise_check(SPLIT.FITS$HYC.SE.N, TATA.SE,      "TATA score")),
+  cbind(species = "Se", parameter = "disp", architecture_noise_check(SPLIT.FITS$HYC.SE.N, POLYAT.SE,    "poly(dA:dT) length")),
+  cbind(species = "Se", parameter = "disp", architecture_noise_check(SPLIT.FITS$HYC.SE.N, OCC.SE.SCORE, "nucleosome occupancy (NuPoP)")))
 print(NOISE.VALIDATE)
 
 ## 6.3 Between-species divergence in architecture

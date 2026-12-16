@@ -11,9 +11,9 @@
 ### reassigned to parental and hybrid groups of the original sizes, and dom is recomputed with the decile-median adjustment applied to the draw itself.
 ###
 ### Inputs  : coexpr_perm_inputs.rda  (RESID.AXIS, the axis residuals on the undivided hybrid cells, with its pair deciles attr "dom_bins", N.SC, N.KEEP,
-###                                    DRAWS.PERM.COEXPR, DRAWS.DOM.COEXPR)
+###                                    DRAWS.PERM.COEXPR, DRAWS.DOM.COEXPR, COEXPR.PERM.KEY)
 ### Output  : coexpr_perm_output.rda  (NULL.TOTAL.RANKS, NULL.CIS.RANKS, NULL.TRANS.RANKS, NULL.DOM.RANKS: B x N.KEEP matrices, column k = the draw's
-###                                    k-th largest-magnitude squared eigenvalue)
+###                                    k-th largest-magnitude squared eigenvalue; COEXPR.PERM.KEY, the key of the inputs, which analysis.R checks)
 ###############################################################
 
 library('parallel')
@@ -26,7 +26,7 @@ ARGS        <- commandArgs(trailingOnly = TRUE)
 INPUT.FILE  <- if (length(ARGS) >= 1) ARGS[1] else "coexpr_perm_inputs.rda"
 OUTPUT.FILE <- if (length(ARGS) >= 2) ARGS[2] else "coexpr_perm_output.rda"
 
-load(INPUT.FILE)     # RESID.AXIS, N.SC, N.KEEP, DRAWS.PERM.COEXPR, DRAWS.DOM.COEXPR
+load(INPUT.FILE)     # RESID.AXIS, N.SC, N.KEEP, DRAWS.PERM.COEXPR, DRAWS.DOM.COEXPR, COEXPR.PERM.KEY
 stopifnot(length(DRAWS.PERM.COEXPR) == length(DRAWS.DOM.COEXPR), !is.null(attr(RESID.AXIS, "dom_bins")))
 
 NUM.CORES <- as.integer(Sys.getenv("SLURM_CPUS_PER_TASK", unset = detectCores()))
@@ -48,7 +48,7 @@ NULL.CIS.RANKS     <- do.call(rbind, lapply(RESULTS, `[[`, "cis"))
 NULL.TRANS.RANKS   <- do.call(rbind, lapply(RESULTS, `[[`, "trans"))
 NULL.DOM.RANKS     <- do.call(rbind, lapply(RESULTS, `[[`, "dom"))
 
-save(NULL.TOTAL.RANKS, NULL.CIS.RANKS, NULL.TRANS.RANKS, NULL.DOM.RANKS, file = OUTPUT.FILE)
+save(NULL.TOTAL.RANKS, NULL.CIS.RANKS, NULL.TRANS.RANKS, NULL.DOM.RANKS, COEXPR.PERM.KEY, file = OUTPUT.FILE)
 
 cat(sprintf("coexpression null done: %d draws x %d ranks in %.1f min\n",
             B, N.KEEP,

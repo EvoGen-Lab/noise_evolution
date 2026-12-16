@@ -4,7 +4,7 @@
 ### power estimate per (MEAN.READS, N.CELLS, SIZE) row on a FORK
 ### cluster (each row covers every SIZE.RATIO value internally,
 ### sharing draws across that sweep), saves the output. Uses the
-### same chunked FORK pattern as gene_boot.R.
+### same chunked FORK pattern as gene_boot.R (par_chunks()).
 ###
 ### Inputs  : power_inputs.rda
 ### Output  : power_output_<k>of<K>.rda for array task k of K, holding
@@ -41,33 +41,18 @@ if (file.exists(OUT.FILE)) { cat(sprintf("%s already exists, nothing to do\n", O
 
 CL <- makeCluster(NUM.CORES, type = "FORK")
 
-## ---- chunk the grid rows so the master can report progress ----
-N.UPDATES  <- 40
-MY.ROWS    <- which((seq_len(nrow(GRID)) - 1L) %% N.ARRAY == ARRAY.ID - 1L)
-N.POINTS   <- length(MY.ROWS)
-CHUNK.SIZE <- max(NUM.CORES, ceiling(N.POINTS / N.UPDATES))
-CHUNKS     <- split(MY.ROWS, ceiling(seq_along(MY.ROWS) / CHUNK.SIZE))
+## The rows of this task, dealt out round-robin over the array
+MY.ROWS <- which((seq_len(nrow(GRID)) - 1L) %% N.ARRAY == ARRAY.ID - 1L)
 
-cat(sprintf("power grid start: array task %d of %d, %d rows (each covering %d SIZE.RATIO values), NJ=%d, NI=%d, PI1=%.2f, %d cores, %d chunks\n",
-            ARRAY.ID, N.ARRAY, N.POINTS, length(SIZE.RATIO), NJ, NI, PI1, NUM.CORES, length(CHUNKS)))
+cat(sprintf("power grid start: array task %d of %d, %d rows (each covering %d SIZE.RATIO values), NJ=%d, NI=%d, PI1=%.2f, %d cores\n",
+            ARRAY.ID, N.ARRAY, length(MY.ROWS), length(SIZE.RATIO), NJ, NI, PI1, NUM.CORES))
 flush.console()
-
-RESULTS <- vector("list", length(CHUNKS))
-T0   <- Sys.time()
-DONE <- 0
-for (k in seq_along(CHUNKS)) {
-  ## power_grid_row() (R/functions_power.R): power of one GRID row over the SIZE.RATIO sweep
-  RESULTS[[k]] <- parLapply(CL, CHUNKS[[k]], power_grid_row, ALPHA = ALPHA, CELL.RATIO = CELL.RATIO, EXPOSURE.CV = EXPOSURE.CV, GRID = GRID, MEAN.READS = MEAN.READS, N.CELLS = N.CELLS, N.MIX = N.MIX, NI = NI, NJ = NJ, PI1 = PI1, SEED.BASE = SEED.BASE, SIZE = SIZE, SIZE.RATIO = SIZE.RATIO)
-  DONE       <- DONE + length(CHUNKS[[k]])
-  ELAPSED    <- as.numeric(difftime(Sys.time(), T0, units = "mins"))
-  REMAIN.MIN <- if (ELAPSED > 0) (N.POINTS - DONE) * (ELAPSED / DONE) else NA_real_
-  cat(sprintf("[%s] %d / %d rows (%.1f%%)  elapsed %.1f min  remaining %.1f min\n",
-              format(Sys.time(), "%H:%M:%S"), DONE, N.POINTS,
-              100 * DONE / N.POINTS, ELAPSED, REMAIN.MIN))
-  flush.console()
-}
-
-POWER.PART <- do.call(rbind, do.call(c, RESULTS))
+T0 <- Sys.time()
+## power_grid_row() (R/functions_power.R): power of one GRID row over the SIZE.RATIO sweep, applied over the rows in chunks with a progress line after each
+## (par_chunks())
+POWER.PART <- do.call(rbind, par_chunks(CL, MY.ROWS, power_grid_row, ALPHA = ALPHA, CELL.RATIO = CELL.RATIO, EXPOSURE.CV = EXPOSURE.CV, GRID = GRID,
+                                        MEAN.READS = MEAN.READS, N.CELLS = N.CELLS, N.MIX = N.MIX, NI = NI, NJ = NJ, PI1 = PI1, SEED.BASE = SEED.BASE,
+                                        SIZE = SIZE, SIZE.RATIO = SIZE.RATIO, unit = "rows"))
 ROWS.PART  <- MY.ROWS
 KEY.PART   <- POWER.KEY
 save(POWER.PART, ROWS.PART, KEY.PART, file = OUT.FILE)

@@ -26,6 +26,7 @@
 ### Simulations: T0 (gene-matched NB null, ART.R replicates), T8 (scenarios A and B) and T12 (S1 to S5) run in cluster/scripts/artefact_null_grid.R
 ### (cluster/submit/artefact_null.sub) from artefact_inputs.rda, written here; their outputs are read from OUTPUT.DIR. With ART.LOCAL = TRUE they run here
 ### on ART.LOCAL.GENES genes with ART.LOCAL.R replicates instead, and the affected results are marked "reduced".
+### The script starts with unit checks of the likelihood bounds (dispersion_bound_stats()) on simulated genes and stops when one fails.
 ### Results: results/checks/T0 ... T12 .rds, rows in summary.csv, results/checks/T0_audit.md and REPORT_artefacts.md; figures in figures/extra/.
 ###############################################################
 library(here); source(here("R", "setup.R")); source(here("R", "functions_checks.R")); source(here("R", "functions_artefacts.R"))
@@ -50,6 +51,27 @@ LEAK.MIN.MEAN   <- 0.02; LEAK.MIN.CELLS <- 50     # the gene filter of estimator
 MBAR.BREAKS     <- c(0, 0.1, 0.3, 1, 3, 10, Inf)
 PHI.BREAKS      <- c(0, 0.05, 0.2, 0.5, 1, Inf)
 set.seed(SEED.SECTION + 24)
+
+## Unit checks of the likelihood bounds (dispersion_bound_stats()) on simulated genes, before the tests that read them (bound_pos in T8, T9 and T12). The
+## critical value is the 0.90 quantile of chi-square(1), 2.7055, which makes each bound one-sided at 95%. Poisson genes give a likelihood-ratio statistic of
+## zero about half the time and above 2.71 about 5% of the time; for NB genes each one-sided bound covers the true phi about 95% of the time, the lower bound
+## is zero whenever the LRT does not exceed the critical value, and both bounds take the split correction (the split bias at each bound, split_bias()).
+## Their own random stream leaves the stream of the tests unchanged.
+with_local_seed(SEED.ART + 21, local({
+  n <- 300; e <- rlnorm(n, 0, 0.5); et <- runif(n, 0.005, 0.02)
+  stopifnot(round(BOUND.CRIT, 4) == 2.7055)
+  lrt <- replicate(1000, dispersion_bound_stats(rpois(n, 5 * e), e)[["lrt"]])
+  stopifnot(abs(mean(lrt > qchisq(0.9, 1)) - 0.05) < 0.02, abs(mean(lrt == 0) - 0.5) < 0.06)
+  bd <- t(replicate(400, dispersion_bound_stats(rnbinom(n, mu = 3 * e, size = 1 / 0.3), e)))
+  stopifnot(abs(mean(bd[, "disp_upper"] >= 0.3) - 0.95) < 0.04, abs(mean(bd[, "disp_lower"] <= 0.3) - 0.95) < 0.04, all(bd[, "disp_lower"] <= bd[, "disp_upper"]))
+  st <- dispersion_bound_stats(rpois(n, 1 * e), e)
+  stopifnot(st[["lrt"]] >= 0, st[["disp_upper"]] >= 0, st[["lrt"]] > BOUND.CRIT || st[["disp_lower"]] == 0)
+  y3 <- rnbinom(n, mu = 3 * e, size = 1 / 0.3); M3 <- sum(y3) / sum(e) * e
+  b0 <- dispersion_bound_stats(y3, e); b1 <- dispersion_bound_stats(y3, e, eta = et)
+  stopifnot(abs(b1[["disp_upper"]] - (b0[["disp_upper"]] - split_bias(M3, b0[["disp_upper"]], et))) < 1e-6,
+            b0[["disp_lower"]] == 0 || abs(b1[["disp_lower"]] - max(b0[["disp_lower"]] - split_bias(M3, b0[["disp_lower"]], et), 0)) < 1e-6)
+}))
+cat("Likelihood bound checks passed\n")
 
 stopifnot("artefact_tests.R needs the Section 1 checkpoint" = file.exists(ckpt_path(1)))
 load(ckpt_path(1))

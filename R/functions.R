@@ -4,9 +4,10 @@
 ### checks in analysis/ and analysis/checks/, and the cluster scripts (gene_pilot.R, gene_boot.R, gene_cond.R, coexpr_boot.R, coexpr_perm.R,
 ### nupop_occupancy.R, cluster_stability.R, go_enrich.R, power_grid.R, power_modes_grid.R, sign_boot_grid.R, artefact_null_grid.R).
 ###
-### Two analyses keep their functions in their own files: the power analysis (functions_power.R, used by power_analysis.R and the power grids) and the
-### comparison with published data (functions_external.R, used by external_validation.R). Both rely on the helpers here (.fit_one, sign_boot_p,
-### fit_counts_offset, fig_pdf, ckpt_path, console_start).
+### Two analyses keep their functions in their own files: the power analysis (functions_power.R, used by power_analysis.R, power_grid.R and
+### power_modes_grid.R) and the comparison with published data (functions_external.R, used by external_validation.R). Both rely on the helpers here
+### (.fit_one, sign_boot_p, fit_counts_offset, fig_pdf, ckpt_path, console_start, check_cluster_key, par_chunks). The validation checks keep theirs in
+### functions_checks.R and functions_artefacts.R, sourced after this file.
 ###
 ### A function lives here when its code runs more than once: it is called from two or more places, or it is applied across many items. Code that runs
 ### once is written inline where it runs. analysis.R and the cluster scripts define no functions. The file defines only functions and constants, grouped
@@ -24,6 +25,7 @@
 ###     check_pkg_versions() - Compares the cluster jobs' package versions with renv.lock.
 ###     fig_pdf() - Opens a PDF under FIGURE.DIR with the pipeline's figure settings.
 ###   2. CELL AND GENE QUALITY CONTROL (Section 1.1)
+###     lib_by_cell() - Column sums of a count matrix aligned to a set of barcodes, 0 where a barcode is absent.
 ###     qc_cell_cutoff() - Library-size cell filter of one dataset (log10 median - k MAD, with a floor).
 ###     qc_upper_outliers() - Upper-tail library and detected-gene outliers of one dataset, the count-based multiplet signals.
 ###     qc_mito_flag() - Soft dying-cell flag of one dataset: high logit mitochondrial fraction with a below-median library.
@@ -40,7 +42,6 @@
 ###     fit_dispersion() - The pipeline's dispersion estimator (Cox-Reid NB or weighted moments) with the split correction; optional state covariate.
 ###     .fit_one() - fit_dispersion(method = "NB") reduced to c(mu, disp, theta), the form of every bootstrap refit.
 ###     fit_counts_offset() - fit_dispersion() on every gene of a matrix (one core or a PSOCK cluster): DISP, MU and derived columns.
-###     fit_counts_dispersion() - fit_dispersion() on every gene of a matrix as a (mu, disp, boundary, converged) matrix.
 ###     gene_fit_status() - The fit status of every gene of one dataset (positive, zero_boundary, failed, no_information, missing).
 ###   5. CLUSTER ROUND TRIPS (every cluster job)
 ###     load_cluster_output() - Loads a cluster output, naming the script to run when the file is missing.
@@ -252,10 +253,6 @@
 ###     ora_jobs() - One over-representation job per gene set.
 ###     gse_job_set() - The rank-based enrichment jobs (BP, MF, CC) of one rank list.
 ###     go_enrich_job() - One enrichment job of go_enrich.R.
-###   29. ORF NAMES OF PUBLISHED DATA (map_to_orf(), R/functions_external.R)
-###   30. SIMULATED EXPRESSION FACTORS AND TRANSCRIPTOME SHARES (the simulation checks)
-###     sim_pos_factor() - Draws of a non-negative factor with given mean and variance (gamma, lognormal or bimodal).
-###     sim_draw_share() - Latent transcriptome shares from a beta distribution with given mean and variance.
 ###############################################################
 
 ## ============================================================
@@ -376,6 +373,15 @@ fig_pdf <- function(path, width, height, useDingbats = FALSE) {
 ## ============================================================
 ## Cutoffs are defined in relative units, so datasets of different depth and cell number lose the same kind of cell or gene and the retained data stay
 ## comparable.
+
+## lib_by_cell: the column sums of m (genes x cells, or one row of it for a single gene's reads) aligned to the barcodes cells, 0 for a barcode absent from
+## m (no reads from that genome), so the reads of two genomes or two species add cell by cell.
+lib_by_cell <- function(m, cells) {
+  stopifnot(is.character(cells), all(colnames(m) %in% cells))
+  out <- setNames(numeric(length(cells)), cells)
+  out[colnames(m)] <- colSums(m)
+  out
+}
 
 ## qc_cell_cutoff: library-size cell filter for one dataset s (a list with lib, the per-cell library
 ## sizes). Cells below the larger of min_reads and the log10-scale median - k*MAD cutoff are dropped.
@@ -539,8 +545,8 @@ split_bias <- function(M, phi, eta) sum(eta * M^2 / (1 + phi * M)^2) / (2 * sum(
 ## Appendix C), with the split correction and truncation at zero after it.
 
 # Bounds of the dispersion search. The Cox-Reid fit maximizes over log(phi)
-# in -rev(LOG.THETA.RANGE), phi from about 3e-7 to 55; a maximum within 1e-3 of either end is recorded (hit_range).
-LOG.THETA.RANGE   <- c(-4, 15)
+# in LOG.PHI.RANGE, phi from about 3e-7 to 55; a maximum within 1e-3 of either end is recorded (hit_range).
+LOG.PHI.RANGE     <- c(-15, 4)
 CR.RESTART.LOGPHI <- c(-6, -2, 1)   # log(phi) starting values of the restarts of a Cox-Reid search that returned no finite maximum (phi about 0.0025, 0.14, 2.7)
 CR.INTERIOR.TOL   <- 1e-8          # relative margin by which an interior maximum must exceed the adjusted likelihood at phi = 0 to replace the boundary
 WEIGHTED.MAXIT    <- 100     # iteration limit and tolerance (a change below WEIGHTED.TOL (1 + phi)) of the Appendix C moment estimator (fit_dispersion(method = "weighted"))
@@ -609,7 +615,7 @@ WEIGHTED.TOL      <- 1e-8
 #     the same counts. The intermediate estimate phi-check = sum(w_i (r_i^2 - A_i)) / sum(w_i B_i) uses the plug-in B_i, whose expectation is
 #     (1 + 1 / sum(M) + phi h) B_i, so the estimate divides by that factor and solves for phi: phi-hat = (1 + 1 / sum(y)) phi-check / (1 - h phi-check).
 #     The weights w_i = 1 / (1 + phi M_i)^2 minimize the variance of the moment estimate when the kurtosis is the same in every cell. Starting from
-#     phi = 0, the weights are evaluated at the current estimate, phi-hat is updated and restricted to [0, exp(-LOG.THETA.RANGE[1])], and the step is
+#     phi = 0, the weights are evaluated at the current estimate, phi-hat is updated and restricted to [0, exp(LOG.PHI.RANGE[2])], and the step is
 #     repeated until the change is below WEIGHTED.TOL (1 + phi) or WEIGHTED.MAXIT steps. converged records which, iter the steps used, and disp_raw
 #     keeps the last unrestricted value (signed; the upper end of the range when 1 - h phi-check is not positive).
 # eta is the split variance of each cell of a hybrid allele (Methods: Library split correction): one value per cell (split_eta()), or 0 for a parent and the
@@ -668,7 +674,7 @@ fit_dispersion <- function(counts, expo, eta = 0, method = c("NB", "weighted"), 
     ## quasi-Newton steps from CR.RESTART.LOGPHI and from the moment estimate of Appendix C, and the best finite maximum is kept; a fit is failed only when
     ## every restart fails too. A non-positive adjusted slope at zero makes phi = 0 a local maximum; the interior check keeps it only when no interior value
     ## of the adjusted likelihood exceeds its value at zero (the Poisson log-likelihood minus 0.5 log sum M, .cr_loglik(0)), so phi = 0 is the global maximum.
-    lrange <- -rev(LOG.THETA.RANGE)
+    lrange <- LOG.PHI.RANGE
     ll <- .cr_loglik(y, mu_i, X)
     f_lp <- function(lp) ll(exp(lp))
     opt <- tryCatch(optimize(f_lp, lrange, maximum = TRUE), error = function(e) NULL)
@@ -702,7 +708,7 @@ fit_dispersion <- function(counts, expo, eta = 0, method = c("NB", "weighted"), 
     B  <- mu_i^2 * (1 - 2 * p) + p^2 * sum(mu_i^2)
     h  <- sum(p^2)
     r2 <- (y - mu_i)^2
-    upper <- exp(-LOG.THETA.RANGE[[1]])          # the largest phi the NB search allows
+    upper <- exp(LOG.PHI.RANGE[[2]])             # the largest phi the NB search allows
     phi <- 0; raw <- NA_real_; conv <- 0
     for (it in seq_len(WEIGHTED.MAXIT)) {
       w <- 1 / (1 + phi * mu_i)^2
@@ -770,14 +776,6 @@ fit_counts_offset <- function(mat, exposure, cl = NULL, eta = 0, method = c("NB"
   fit_chunks <- parallel::clusterMap(cl, fit_counts_offset, mat = mat_chunks, MoreArgs = list(exposure = exposure, eta = eta, method = method), SIMPLIFY = FALSE, USE.NAMES = FALSE)
   ## unname() before rbind() keeps the gene row names unprefixed by the chunk labels.
   do.call(rbind, unname(fit_chunks))
-}
-
-## fit_counts_dispersion: fit_dispersion() on every gene (row) of a genes x cells matrix against one exposure vector, returned as a genes x
-## (mu, disp, boundary, converged) matrix. eta is the split variance of each cell (0 for a parent, see fit_dispersion()) and method the estimator ("NB" or "weighted").
-fit_counts_dispersion <- function(mat, expo, eta = 0, method = "weighted") {
-  out <- t(vapply(seq_len(nrow(mat)), function(i) fit_dispersion(mat[i, ], expo, eta, method)[c("mu", "disp", "boundary", "converged")], numeric(4)))
-  rownames(out) <- rownames(mat)
-  out
 }
 
 ## gene_fit_status: the outcome of the dispersion fit for every gene of dataset g, one label per row of fits[[g]]. positive: a
@@ -2000,8 +1998,8 @@ nb_dropout_aic <- function(y, expo) {
   out <- c(ll_nb = NA_real_, ll_zinb = NA_real_, pi = NA_real_, dAIC = NA_real_)
   if (sum(y) == 0 || length(y) < 3) return(out)
   f0 <- fit_dispersion(y, expo, 0, "NB")
-  lphi0 <- log(max(f0[["disp"]], exp(-LOG.THETA.RANGE[[2]])))
-  lo <- c(-Inf, -LOG.THETA.RANGE[[2]]); hi <- c(Inf, -LOG.THETA.RANGE[[1]])
+  lphi0 <- log(max(f0[["disp"]], exp(LOG.PHI.RANGE[[1]])))
+  lo <- c(-Inf, LOG.PHI.RANGE[[1]]); hi <- c(Inf, LOG.PHI.RANGE[[2]])
   z0 <- y == 0
   ll_nb <- function(p) sum(dnbinom(y, size = exp(-p[2]), mu = exp(p[1]) * expo, log = TRUE))
   ll_zi <- function(p) { w <- plogis(p[3]); l0 <- dnbinom(0, size = exp(-p[2]), mu = exp(p[1]) * expo, log = TRUE)
@@ -2117,8 +2115,8 @@ classify_two_test <- function(qx, qy, ex, ey, pex, pey, ps, pes, es, po, peo, eo
 ## (X + Y) / (X - Y) where they oppose, so k_cis or 1/k_cis in regulation and d/a or a/d in the inheritance schemes, always within +-1.
 .two_test_descriptors <- function(X, Y) list(share = 100 * abs(X) / (abs(X) + abs(Y)), rho = ifelse(X * Y >= 0, (X - Y) / (X + Y), (X + Y) / (X - Y)))
 
-## two_test_class: classify_two_test() for one quantity and scheme, aligned to BURST.CONTRASTS rows: the q-values of X and Y from PR (matched by gene), every
-## other input from BURST.CONTRASTS. Adds the two descriptors of the scheme from the estimates of X and Y, never tested (Methods: Descriptors): the share,
+## two_test_class: classify_two_test() for one quantity and scheme, aligned to the rows of contrasts (BURST.CONTRASTS): the q-values of X and Y from pr
+## (PR, matched by gene), every other input from contrasts. Adds the two descriptors of the scheme from the estimates of X and Y, never tested (Methods: Descriptors): the share,
 ## 100 |X| / (|X| + |Y|), and the ratio of the other diagonal to the total, both functions of the direction of (X, Y) alone. Regulation: pct_cis (% cis) and
 ## k_cis = (cis - trans) / (cis + trans) (1 all cis, -1 all trans, 0 equal). Inheritance: pct_sc (% Sc, the position of the hybrid from Se, 0, to Sc, 100)
 ## and k_dom = (X + Y) / (X - Y) = 2 Delta_dom / total, the degree of dominance (1 at Sc, -1 at Se, 0 at the midparent). Trans inheritance: pct_sc_trans and
@@ -2126,27 +2124,27 @@ classify_two_test <- function(qx, qy, ex, ey, pex, pey, ps, pes, es, po, peo, eo
 ## to the total and (1 + ratio) / (2 ratio) where they oppose. shifted = FALSE classifies the inheritance schemes on the contrasts before the shared shift (a
 ## supplement; regulation is the same either way). margin = "lo" or "hi" reads the equivalence tests at the multiples .MARGIN.SENS of the margin (the
 ## margin sensitivity of Section 3). A missing column stops with a message naming it.
-two_test_class <- function(BURST.CONTRASTS, PR, quantity = .CLASS.QUANTITIES, scheme = names(.TWO.TEST.LABELS), sig = 0.05, shifted = TRUE,
+two_test_class <- function(contrasts, pr, quantity = .CLASS.QUANTITIES, scheme = names(.TWO.TEST.LABELS), sig = 0.05, shifted = TRUE,
                            margin = c("main", names(.MARGIN.SENS))) {
   quantity <- match.arg(quantity); scheme <- match.arg(scheme); margin <- match.arg(margin)
   stopifnot(is.logical(shifted), length(shifted) == 1, !is.na(shifted))
   cols <- .two_test_cols(quantity, scheme, shifted)
   pe <- if (margin == "main") "pe" else paste0("pe_", margin)
-  miss <- c(setdiff(paste0(cols[c("x", "y")], "_q"), names(PR)),
-            setdiff(c(paste0(cols, "_est"), paste0(cols, "_", pe), paste0(cols[c("s", "o")], "_p")), names(BURST.CONTRASTS)))
+  miss <- c(setdiff(paste0(cols[c("x", "y")], "_q"), names(pr)),
+            setdiff(c(paste0(cols, "_est"), paste0(cols, "_", pe), paste0(cols[c("s", "o")], "_p")), names(contrasts)))
   if (length(miss)) stop(sprintf("two_test_class(): missing %s. Run gene_boot.R with CLASS.MARGIN (and stage 2 for the shifted contrasts).", paste(miss, collapse = ", ")))
-  i <- match(BURST.CONTRASTS$gene, PR$gene)
-  v <- function(k, s) BURST.CONTRASTS[[paste0(cols[[k]], "_", s)]]
-  r <- classify_two_test(qx = PR[[paste0(cols[["x"]], "_q")]][i], qy = PR[[paste0(cols[["y"]], "_q")]][i], ex = v("x", "est"), ey = v("y", "est"),
+  i <- match(contrasts$gene, pr$gene)
+  v <- function(k, s) contrasts[[paste0(cols[[k]], "_", s)]]
+  r <- classify_two_test(qx = pr[[paste0(cols[["x"]], "_q")]][i], qy = pr[[paste0(cols[["y"]], "_q")]][i], ex = v("x", "est"), ey = v("y", "est"),
                          pex = v("x", pe), pey = v("y", pe), ps = v("s", "p"), pes = v("s", pe), es = v("s", "est"),
                          po = v("o", "p"), peo = v("o", pe), eo = v("o", "est"), labels = .TWO.TEST.LABELS[[scheme]], sig = sig)
   ## Every scheme returns all six descriptor columns, NA where they do not apply, so the tables of all schemes bind into one.
-  X <- v("x", "est"); Y <- v("y", "est"); na <- rep(NA_real_, nrow(BURST.CONTRASTS)); ds <- .two_test_descriptors(X, Y)
+  X <- v("x", "est"); Y <- v("y", "est"); na <- rep(NA_real_, nrow(contrasts)); ds <- .two_test_descriptors(X, Y)
   ratio <- if (scheme == "regulation") (X - Y) / (X + Y) else (X + Y) / (X - Y)
   nm <- switch(scheme, regulation = c("pct_cis", "k_cis"), inheritance = c("pct_sc", "k_dom"), trans_inh = c("pct_sc_trans", "k_dom_trans"))
   d <- setNames(rep(list(na), 6), c("pct_cis", "k_cis", "pct_sc", "k_dom", "pct_sc_trans", "k_dom_trans")); d[[nm[1]]] <- ds$share; d[[nm[2]]] <- ratio
   d$rho <- ds$rho
-  data.frame(gene = BURST.CONTRASTS$gene, quantity = quantity, scheme = scheme, r, d, stringsAsFactors = FALSE, check.names = FALSE)
+  data.frame(gene = contrasts$gene, quantity = quantity, scheme = scheme, r, d, stringsAsFactors = FALSE, check.names = FALSE)
 }
 
 ## reg_class_vec: the regulatory class (REG.CLASS, every equivalence split) of every gene for one quantity, from two_test_class(scheme = "regulation"); NA where
@@ -2173,12 +2171,12 @@ clean_reg <- function(v) {
 ## less precise primary makes the other side's "only" class harder to reach. For the genes with both primary estimates (all genes, and by decile of the
 ## expression level expr when given), returns the median SE of X and of Y, their ratio, and the share of genes whose SE of X (and of Y) lies below
 ## delta / 1.645. Reported beside the class counts (Section 3, CLASS.PRECISION).
-class_precision <- function(BURST.CONTRASTS, quantity = .CLASS.QUANTITIES, scheme = names(.TWO.TEST.LABELS), delta, expr = NULL, n_bins = 10) {
+class_precision <- function(contrasts, quantity = .CLASS.QUANTITIES, scheme = names(.TWO.TEST.LABELS), delta, expr = NULL, n_bins = 10) {
   quantity <- match.arg(quantity); scheme <- match.arg(scheme)
-  stopifnot(is.numeric(delta), length(delta) == 1, is.finite(delta), delta > 0, is.null(expr) || length(expr) == nrow(BURST.CONTRASTS))
+  stopifnot(is.numeric(delta), length(delta) == 1, is.finite(delta), delta > 0, is.null(expr) || length(expr) == nrow(contrasts))
   cols <- .two_test_cols(quantity, scheme)
-  sx <- BURST.CONTRASTS[[paste0(cols[["x"]], "_se")]]; sy <- BURST.CONTRASTS[[paste0(cols[["y"]], "_se")]]
-  ok <- is.finite(sx) & is.finite(sy) & is.finite(BURST.CONTRASTS[[paste0(cols[["x"]], "_est")]]) & is.finite(BURST.CONTRASTS[[paste0(cols[["y"]], "_est")]])
+  sx <- contrasts[[paste0(cols[["x"]], "_se")]]; sy <- contrasts[[paste0(cols[["y"]], "_se")]]
+  ok <- is.finite(sx) & is.finite(sy) & is.finite(contrasts[[paste0(cols[["x"]], "_est")]]) & is.finite(contrasts[[paste0(cols[["y"]], "_est")]])
   bin <- rep("all", length(sx))
   if (!is.null(expr)) { ok <- ok & is.finite(expr); bin[ok] <- as.character(cut(rank(expr[ok]), n_bins, labels = FALSE)) }
   lim <- delta / qnorm(0.95)
@@ -2387,7 +2385,7 @@ moment_flag_vec <- function(bc, quantities, modes) .any_flag(bc, as.vector(outer
 ##                    meaningful. lim overrides that range (the mode types take their own range).
 ##   "mean_disp"      what is a mode: mean (x) vs dispersion (NB phi, y) contrast on one symmetric
 ##                    range. The tilt of the cloud is not the true slope; the attenuation-corrected coupling is
-##                    given by eiv_components() (analysis.R Sections 2.3 and 3.6).
+##                    given by eiv_components() (analysis.R Sections 2.3 and 3.7).
 ##   "burst_kinetics" what is a mode: rotated coordinates that separate net mean change from the
 ##                    frequency/size balance: x = net mean change (the mean contrast, mean partition),
 ##                    y = kinetic balance (-mean - 2 disp, both from the kinetic balance partition; above zero
@@ -2573,7 +2571,7 @@ shared_overlap_rng <- function(pairs, levels_common) {
   max(abs(unlist(lors)), 1e-6)
 }
 
-## Class-overlap heatmaps (Figures 2 and 6 and the Section 3.5 / 4.12 diagnostics): a categorical contingency table between two
+## Class-overlap heatmaps (Figures 2 and 6 and the Section 3.6 / 4.12 diagnostics): a categorical contingency table between two
 ## classifications, tested cell by cell against the hypergeometric null and colored by
 ## log2((observed + 0.5) / (expected + 0.5)). The star in each cell marks BH-corrected
 ## significance at fdr; the color always encodes the fold enrichment itself.
@@ -2653,8 +2651,9 @@ class_overlap_heatmap <- function(class_a, class_b, levels_a = NULL, levels_b = 
 ## burst size and frequency-size balance class (columns). classes is a list of class vectors named by quantity
 ## (REG.VEC, DOM.VEC, or the group vectors REG.GVEC, DOM.GVEC), levels the class levels. The three heatmaps share one color range
 ## (shared_overlap_rng), so enrichment strength reads the same across panels. Cell text is the fold
-## enrichment (obs/exp), * marks BH q < OVERLAP.FDR, and color is log2(obs/exp), diverging through white.
-class_overlap_triptych <- function(path, classes, levels, width, height, mar) {
+## enrichment (obs/exp), * marks BH q < fdr (OVERLAP.FDR), and color is log2(obs/exp), diverging through white.
+class_overlap_triptych <- function(path, classes, levels, width, height, mar, fdr) {
+  stopifnot(is.numeric(fdr), length(fdr) == 1, fdr > 0, fdr <= 1)
   others <- c("disp", "bsize", "kbal")
   pairs <- vector("list", length(others))
   for (i in seq_along(others)) pairs[[i]] <- list(classes$mean, classes[[others[i]]])
@@ -2664,7 +2663,7 @@ class_overlap_triptych <- function(path, classes, levels, width, height, mar) {
   par(mfrow = c(1, 3), mar = mar)
   for (o in others)
     class_overlap_heatmap(classes$mean, classes[[o]], levels_a = levels, levels_b = levels,
-                          xlab = paste(QUANTITY.LABEL[[o]], "class"), ylab = "mean class", rng = rng)
+                          fdr = fdr, xlab = paste(QUANTITY.LABEL[[o]], "class"), ylab = "mean class", rng = rng)
 }
 
 ## class_heatmap_grid: figure of class-overlap heatmaps for the pairs of class vectors listed in panels
@@ -3030,8 +3029,9 @@ coexpr_perm_draw <- function(b, nH, n_tot) list(
   swap = sample(c(TRUE, FALSE), nH, replace = TRUE))
 
 ## coexpr_dom_draw: one draw of the dominance null (coexpr_perm_one()): a random order of the pooled Sc cells (the Sc parent's cells, then the Sc residuals of
-## the nT hybrid cells of the axis residuals, RESID.AXIS: every hybrid cell) and of the pooled Se cells, split back into parental and hybrid groups of the original sizes. b is the draw index and is not used.
-coexpr_dom_draw <- function(b, nSC, nSE, nT) list(c = sample(nSC + nT), e = sample(nSE + nT))
+## the nH hybrid cells of the axis residuals, RESID.AXIS: every hybrid cell) and of the pooled Se cells, split back into parental and hybrid groups of the
+## original sizes. b is the draw index and is not used.
+coexpr_dom_draw <- function(b, nSC, nSE, nH) list(c = sample(nSC + nH), e = sample(nSE + nH))
 
 ## top_sq_eigen: the n_keep largest squared eigenvalues of symmetric matrix m by magnitude, descending
 ## (the rank-matched statistic of the axis tests in Section 4.9).
@@ -3775,15 +3775,15 @@ score_promoters_nupop <- function(seqs, occ_list, window = PROM.WINDOW) {
   scores
 }
 
-## architecture_noise_check: tests whether a promoter feature associates with a species' own dispersion phi at fixed mean, log(response) ~ feature +
-## log(covariate) over the genes of one fit (a SPLIT.FITS data frame, Section 6.2), response DISP and covariate MU. score is a numeric vector of one feature
-## (tata_score, polyat_len or occ_score) named by gene. Published work (Newman 2006, Blake 2006, Hornung 2012, Carey 2013) predicts a positive coefficient:
-## TATA-containing and long poly(dA:dT) promoters are noisier. r2_partial is the R-squared the feature adds to the model with log(covariate) alone, the size
-## of the association, which p cannot give at thousands of genes.
-architecture_noise_check <- function(fit, score, feature, response = "DISP", covariate = "MU") {
+## architecture_noise_check: tests whether a promoter feature associates with a species' own dispersion phi at fixed mean, log(DISP) ~ feature + log(MU)
+## over the genes of one fit (a SPLIT.FITS data frame, Section 6.2). score is a numeric vector of one feature (tata_score, polyat_len or occ_score) named by
+## gene. Published work (Newman 2006, Blake 2006, Hornung 2012, Carey 2013) predicts a positive coefficient: TATA-containing and long poly(dA:dT) promoters
+## are noisier. r2_partial is the R-squared the feature adds to the model with log(MU) alone, the size of the association, which p cannot give at thousands
+## of genes. The response and covariate columns of the result name the two fit columns.
+architecture_noise_check <- function(fit, score, feature) {
   ## Confirms the two fit columns and the feature score are numeric before
   ## modelling, and names the column and its class when one is not
-  for (col in c(response, covariate)) {
+  for (col in c("DISP", "MU")) {
     v <- if (col %in% colnames(fit)) fit[, col] else NULL
     if (!is.numeric(v))
       stop(sprintf("architecture_noise_check(%s): fit column '%s' must be numeric, and it is %s. Fit columns: %s",
@@ -3794,12 +3794,12 @@ architecture_noise_check <- function(fit, score, feature, response = "DISP", cov
     stop(sprintf("architecture_noise_check(%s): score must be a numeric vector named by gene, and it is %s",
                  feature, paste(class(score), collapse = "/")), call. = FALSE)
   g <- intersect(rownames(fit), names(score))
-  y <- fit[g, response]; z <- fit[g, covariate]; x <- score[g]
+  y <- fit[g, "DISP"]; z <- fit[g, "MU"]; x <- score[g]
   ok  <- is.finite(y) & y > 0 & is.finite(z) & z > 0 & is.finite(x)
   m_full    <- lm(log(y[ok]) ~ x[ok] + log(z[ok]))
   m_reduced <- lm(log(y[ok]) ~ log(z[ok]))
   s <- summary(m_full)$coefficients
-  data.frame(feature    = feature, response = response, covariate = covariate, n = sum(ok),
+  data.frame(feature    = feature, response = "DISP", covariate = "MU", n = sum(ok),
              estimate   = unname(s["x[ok]", "Estimate"]),
              p          = unname(s["x[ok]", "Pr(>|t|)"]),
              r2_partial = summary(m_full)$r.squared - summary(m_reduced)$r.squared)
@@ -4818,62 +4818,4 @@ go_enrich_job <- function(k, go_inputs, jobs, kegg_data) {
       with_local_seed(go_inputs$SEED.GO + k, suppressWarnings(gseGO(geneList = job$ranks, OrgDb = org.Sc.sgd.db, keyType = "ORF", ont = job$ont, nPermSimple = 100000)))
     }
   }, error = function(e) { message(sprintf("%s: %s", names(jobs)[k], conditionMessage(e))); NULL })
-}
-
-## ============================================================
-## 29. ORF NAMES OF PUBLISHED DATA (map_to_orf(), R/functions_external.R)
-## ============================================================
-
-## map_to_orf() returns the systematic ORF name for each identifier in ids.
-## Identifiers that match ORF.PATTERN are returned as given except for the
-## suffix separator: the pattern accepts '-' or '.' before the dubious-ORF
-## suffix (YAL047C-A / YAL047C.A), since the Jackson file writes it with a
-## period, and the result always uses the hyphen that NB.SC and org.Sc.sgd.db
-## use, so these genes merge. All other identifiers are
-## looked up as common names in org.Sc.sgd.db. Identifiers that do not resolve
-## (SUTs, CUTs, snoRNAs, ERCC spike-ins, names absent from SGD) return NA and
-## are dropped by the caller. When no identifier at all matches as a common
-## name, a message with a sample of them is printed and all are returned as NA.
-ORF.PATTERN <- "^Y[A-P][LR][0-9]{3}[CW]([.-][A-Z])?$"
-
-## ============================================================
-## 30. SIMULATED EXPRESSION FACTORS AND TRANSCRIPTOME SHARES (the simulation checks)
-## ============================================================
-## The factor families and share draws of the simulation checks (R/functions_checks.R, sim_hybrid_dataset()). phi = 1/theta throughout.
-
-## sim_pos_factor: n draws of a non-negative variable with mean m and variance v from one shape
-## family, so families differ in shape while sharing their first two moments. gamma: the NB-implied
-## shape. lognormal: right-skewed with a heavier tail. bimodal: a two-state mixture of gammas
-## whose between-state variance is BIMODAL.BETWEEN of the total (states 1 +/- sqrt(B) at equal weight,
-## or a rare high state when B is large), with the remaining variance inside each state.
-BIMODAL.BETWEEN <- 0.7
-sim_pos_factor <- function(n, family, m, v) {
-  if (!is.numeric(m) || length(m) != 1 || !is.finite(m) || m < 0) stop("sim_pos_factor(): m must be one non-negative number")
-  if (!is.numeric(v) || length(v) != 1 || !is.finite(v) || v < -1e-12) stop("sim_pos_factor(): v must be one non-negative number")
-  if (v <= 1e-12) return(rep(m, n))
-  if (m == 0) stop("sim_pos_factor(): a part with mean 0 cannot carry variance (omega = 0 cannot hold a dispersion difference between alleles)")
-  switch(family,
-    gamma     = rgamma(n, shape = m^2 / v, scale = v / m),
-    lognormal = { s2 <- log(1 + v / m^2); exp(rnorm(n, log(m) - s2 / 2, sqrt(s2))) },
-    bimodal   = {
-      ## B up to 0.8 fits two equal-weight states 1 +- sqrt(B) (both positive); above it a low state at 0.1 and a rare high state of weight p carry the
-      ## between-state variance
-      cv2 <- v / m^2; B <- BIMODAL.BETWEEN * cv2
-      if (B <= 0.8) { p <- 0.5; lo <- 1 - sqrt(B); hi <- 1 + sqrt(B) }
-      else          { lo <- 0.1; p <- (1 - lo)^2 / (B + (1 - lo)^2); hi <- (1 - (1 - p) * lo) / p }
-      w <- (cv2 - B) / (1 + B)                       # within-state CV^2 that restores the total variance
-      state <- runif(n) < p
-      mean_s <- ifelse(state, hi, lo)
-      m * rgamma(n, shape = 1 / w, scale = mean_s * w)
-    },
-    stop("sim_pos_factor(): unknown family '", family, "'"))
-}
-
-## sim_draw_share: n latent transcriptome shares s_i with mean sbar and variance var_s (beta).
-sim_draw_share <- function(n, sbar, var_s) {
-  stopifnot(is.numeric(n), length(n) == 1, n >= 1, is.numeric(sbar), length(sbar) == 1, sbar > 0, sbar < 1, is.numeric(var_s), length(var_s) == 1)
-  if (var_s <= 0) return(rep(sbar, n))
-  k <- sbar * (1 - sbar) / var_s - 1
-  if (k <= 0) stop("sim_draw_share(): var_s must be below sbar * (1 - sbar)")
-  rbeta(n, sbar * k, (1 - sbar) * k)
 }

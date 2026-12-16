@@ -151,6 +151,18 @@ to_numeric_matrix <- function(df, label) {
   mat
 }
 
+## map_to_orf() returns the systematic ORF name for each identifier in ids.
+## Identifiers that match ORF.PATTERN are returned as given except for the
+## suffix separator: the pattern accepts '-' or '.' before the dubious-ORF
+## suffix (YAL047C-A / YAL047C.A), since the Jackson file writes it with a
+## period, and the result always uses the hyphen that NB.SC and org.Sc.sgd.db
+## use, so these genes merge. All other identifiers are
+## looked up as common names in org.Sc.sgd.db. Identifiers that do not resolve
+## (SUTs, CUTs, snoRNAs, ERCC spike-ins, names absent from SGD) return NA and
+## are dropped by the caller. When no identifier at all matches as a common
+## name, a message with a sample of them is printed and all are returned as NA;
+## any other lookup error (for example org.Sc.sgd.db not installed) stops.
+ORF.PATTERN <- "^Y[A-P][LR][0-9]{3}[CW]([.-][A-Z])?$"
 map_to_orf <- function(ids, label = "") {
   is.orf <- grepl(ORF.PATTERN, ids)
   out <- ids

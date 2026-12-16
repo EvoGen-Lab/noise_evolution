@@ -4,10 +4,10 @@
 ### the two hybrid alleles on all hybrid cells) on a FORK cluster, and saves the output. The same chunked FORK pattern as gene_boot.R, on the four undivided
 ### datasets, used only to set the cis/trans split fractions, never to test a gene.
 ###
-### Inputs  : gene_pilot_inputs.rda  (PILOT.MATS, PILOT.EXPOS, PILOT.GENES, N.BOOT, SEED.BOOT)
+### Inputs  : gene_pilot_inputs.rda  (PILOT.MATS, PILOT.EXPOS, PILOT.GENES, N.BOOT, SEED.BOOT, PILOT.KEY)
 ### Output  : gene_pilot_output.rda  (PILOT.SE, one row per gene: bootstrap SEs of log mu, log phi, log kinetic balance and log burst size for the four
 ###           datasets, the fraction of replicates at a zero or failed dispersion in each (zero_<dataset>), and the bootstrap covariance of the two hybrid
-###           alleles' estimates, which share their resampled cells)
+###           alleles' estimates, which share their resampled cells; PILOT.KEY, the key of the inputs, which analysis.R checks)
 ###############################################################
 
 library('parallel')
@@ -15,7 +15,7 @@ library('parallel')
 source("functions.R")
 write_pkg_versions("gene_pilot")   # R and package versions of this job, compared with renv.lock by check_pkg_versions()
 
-load("gene_pilot_inputs.rda")  # PILOT.MATS, PILOT.EXPOS, PILOT.GENES, N.BOOT, SEED.BOOT
+load("gene_pilot_inputs.rda")  # PILOT.MATS, PILOT.EXPOS, PILOT.GENES, N.BOOT, SEED.BOOT, PILOT.KEY
 
 NUM.CORES <- as.integer(Sys.getenv("SLURM_CPUS_PER_TASK", unset = detectCores()))
 CL <- makeCluster(NUM.CORES, type = "FORK")
@@ -27,7 +27,7 @@ T0 <- Sys.time()
 ## resampled cells (pilot_split_se_one(), seeded by the gene's name, so results do not depend on chunking or core count); Section 2.1 pools them into the
 ## partition fractions.
 PILOT.SE <- do.call(rbind, par_chunks(CL, PILOT.GENES, pilot_split_se_one, B = N.BOOT, expos = PILOT.EXPOS, mats = PILOT.MATS, seed = SEED.BOOT, unit = "genes"))
-save(PILOT.SE, file = "gene_pilot_output.rda")
+save(PILOT.SE, PILOT.KEY, file = "gene_pilot_output.rda")
 
 cat(sprintf("pilot done: %d genes in %.1f min\n", nrow(PILOT.SE), as.numeric(difftime(Sys.time(), T0, units = "mins"))))
 

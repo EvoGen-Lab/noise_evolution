@@ -4,7 +4,7 @@
 ### sourced after R/functions.R and R/functions_checks.R by analysis/checks/artefact_tests.R and cluster/scripts/artefact_null_grid.R.
 ### Groups are Pc, Pe, Hc and He; every fit is the pipeline's Cox-Reid NB fit (fit_dispersion()) with the group's library split correction unless stated:
 ### eta is 0 for a parent and one split variance per cell for a hybrid allele (split_eta()), subset with the cells of every fit (.eta_at(), in
-### R/functions_checks.R).
+### R/functions.R).
 ###############################################################
 
 ## BOUND.CRIT: the critical value of the likelihood bounds of dispersion_bound_stats(), twice the fall in the adjusted log-likelihood from its maximum: 2.71,
@@ -15,9 +15,8 @@ BOUND.CRIT <- qchisq(0.90, 1)
 ## 2 [ell_CR(phi-hat) - ell_CR(0)], reported for reference. disp_upper is the value above phi-hat at which twice the fall in the adjusted log-likelihood from its
 ## maximum equals crit (2.71, BOUND.CRIT), found by uniroot on the log scale from phi-hat (or from the lower end of the search range when phi-hat = 0) and capped
 ## at the top of the range; disp_lower is the value below phi-hat at which the fall is the same, or 0 when the fall never reaches it (lrt at most crit). mbar is
-## the mean fitted count per cell. Both bounds take the library split correction like the estimate: the split bias at the bound,
-## sum(eta M^2 / F^2) / (2 sum I(M, p)) with F = 1 + p M (nb_cell_info()), is subtracted and the result truncated at zero (eta: 0 or one value per cell); the
-## fall comes from the fitted likelihood. A gene with no counts gives bounds 0, too few cells NA. fit is the fit_dispersion() result for these counts when the
+## the mean fitted count per cell. Both bounds take the library split correction like the estimate: the split bias at the bound (split_bias(), in
+## R/functions.R) is subtracted and the result truncated at zero (eta: 0 or one value per cell); the fall comes from the fitted likelihood. A gene with no counts gives bounds 0, too few cells NA. fit is the fit_dispersion() result for these counts when the
 ## caller already has it. The artefact tests use the lower bound as a bootstrap-free marker of a dispersion above zero (bound_pos).
 dispersion_bound_stats <- function(y, expo, eta = 0, crit = BOUND.CRIT, fit = NULL) {
   out <- c(lrt = NA_real_, disp_lower = NA_real_, disp_upper = NA_real_, mbar = NA_real_)
@@ -32,7 +31,7 @@ dispersion_bound_stats <- function(y, expo, eta = 0, crit = BOUND.CRIT, fit = NU
   ll <- .cr_loglik(y, m); ll_hat <- ll(phi_app)
   lrt <- if (phi_app > 0) 2 * (ll_hat - ll(0)) else 0
   f <- function(lp) 2 * (ll_hat - ll(exp(lp))) - crit
-  bottom <- -LOG.THETA.RANGE[[2]]; top <- -LOG.THETA.RANGE[[1]]
+  bottom <- LOG.PHI.RANGE[[1]]; top <- LOG.PHI.RANGE[[2]]
   lo <- max(log(phi_app), bottom)
   upper <- exp(top)                                                         ## the upper bound is capped at the top of the search range
   if (lo < top) {
@@ -46,7 +45,7 @@ dispersion_bound_stats <- function(y, expo, eta = 0, crit = BOUND.CRIT, fit = NU
     for (j in seq_along(grid)[-1])
       if (f(grid[j]) > 0) { lower <- exp(uniroot(f, sort(grid[c(j - 1, j)]), tol = 1e-4)$root); break }
   }
-  correct <- function(p) if (p <= 0 || all(et == 0)) p else max(p - sum(et * m^2 / (1 + p * m)^2) / (2 * sum(nb_cell_info(m, p))), 0)
+  correct <- function(p) if (p <= 0 || all(et == 0)) p else max(p - split_bias(m, p, et), 0)
   c(lrt = lrt, disp_lower = correct(lower), disp_upper = correct(upper), mbar = mean(m))
 }
 
@@ -92,7 +91,7 @@ art_gene_stats <- function(y, e, eta, frac, terc, y_thin = NULL, e_thin = NULL, 
 art_nb_models <- function(y, e) {
   na <- c(beta = NA, beta_se = NA, rho = NA, rho_se = NA, phi_a = NA, phi_b = NA, phi_c = NA, ll_a = NA, ll_b = NA, ll_c = NA)
   if (sum(y) == 0) return(na)
-  lo <- log(e); m0 <- log(sum(y) / sum(e)); lp0 <- log(max(fit_dispersion(y, e)[["disp"]], 1e-3)); lpr <- -rev(LOG.THETA.RANGE)
+  lo <- log(e); m0 <- log(sum(y) / sum(e)); lp0 <- log(max(fit_dispersion(y, e)[["disp"]], 1e-3)); lpr <- LOG.PHI.RANGE
   nll <- function(m, lphi) -sum(dnbinom(y, size = exp(-lphi), mu = m, log = TRUE))
   fa <- optim(c(m0, lp0), function(p) nll(exp(p[1]) * e, p[2]), method = "L-BFGS-B", lower = c(-Inf, lpr[1]), upper = c(Inf, lpr[2]))
   fb <- optim(c(m0, 1, lp0), function(p) nll(exp(p[1] + p[2] * lo), p[3]), method = "L-BFGS-B", lower = c(-Inf, -3, lpr[1]), upper = c(Inf, 5, lpr[2]))

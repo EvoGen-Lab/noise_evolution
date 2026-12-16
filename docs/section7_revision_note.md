@@ -2,8 +2,13 @@
 
 Section 2.5 (`analysis/analysis.R`) now conditions every contrast on the derepression and stress program (Methods Appendix E draft,
 `docs/methods_appendix_E_state_conditioning.md`). Several parts of Section 7 describe the same cell states with different definitions. This note lists what
-to revise so that Section 7 describes the states that Section 2.5 conditions on, and states the two-culture design where it matters. Nothing below is
-implemented yet.
+to revise so that Section 7 describes the states that Section 2.5 conditions on, and states the two-culture design where it matters.
+
+Status of the revisions below in `analysis/analysis.R`: item 1 is implemented (7.6 scores `STATE.MEMBERS` and the cell-cycle lists of ST1,
+`CELL.CYCLE.CANDIDATES`, with the depth-aware z of `module_z()`). Item 3 is implemented (7.6 reports the program frequency of each culture, `STATE.PROGRAM.FREQ`, and 7.8 states that its parent against hybrid comparisons compare cultures). Item 4
+is implemented except its last comparison: the clusters are named by state (`STATE.CLUSTER.TABLE`), 7.4 states the two-culture caveat, and 7.5 compares the
+between-cluster share of variance with the program slope |tau| (`WB.VS.PROGRAM`) rather than with the conditioned change in dispersion. Item 2 is open:
+7.7 still runs its own covariate-noise association for the program. Item 5 is Methods text.
 
 ## What changed in the premises
 
