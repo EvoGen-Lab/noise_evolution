@@ -9,7 +9,7 @@
 ### works within each genome: the Sc parent's cells are pooled with the Sc residuals of the trans cells and the Se parent's with the Se residuals, each pool is
 ### reassigned to parental and hybrid groups of the original sizes, and dom is recomputed with the decile-median adjustment applied to the draw itself.
 ###
-### Inputs  : coexpr_perm_inputs.rda  (RESID with its pair deciles attr "dom_bins", N.SC, N.SE, N.KEEP, DRAWS.PERM.COEXPR, DRAWS.DOM.COEXPR)
+### Inputs  : coexpr_perm_inputs.rda  (RESID.AXIS, the axis residuals on the undivided hybrid cells, with its pair deciles attr "dom_bins", N.SC, N.SE, N.KEEP, DRAWS.PERM.COEXPR, DRAWS.DOM.COEXPR)
 ### Output  : coexpr_perm_output.rda  (NULL.TOTAL.RANKS, NULL.CIS.RANKS, NULL.TRANS.RANKS, NULL.DOM.RANKS: B x N.KEEP matrices, column k = the draw's
 ###                                    k-th largest-magnitude squared eigenvalue)
 ###############################################################
@@ -24,8 +24,8 @@ ARGS        <- commandArgs(trailingOnly = TRUE)
 INPUT.FILE  <- if (length(ARGS) >= 1) ARGS[1] else "coexpr_perm_inputs.rda"
 OUTPUT.FILE <- if (length(ARGS) >= 2) ARGS[2] else "coexpr_perm_output.rda"
 
-load(INPUT.FILE)     # RESID, N.SC, N.SE, N.KEEP, DRAWS.PERM.COEXPR, DRAWS.DOM.COEXPR
-stopifnot(length(DRAWS.PERM.COEXPR) == length(DRAWS.DOM.COEXPR), !is.null(attr(RESID, "dom_bins")))
+load(INPUT.FILE)     # RESID.AXIS, N.SC, N.SE, N.KEEP, DRAWS.PERM.COEXPR, DRAWS.DOM.COEXPR
+stopifnot(length(DRAWS.PERM.COEXPR) == length(DRAWS.DOM.COEXPR), !is.null(attr(RESID.AXIS, "dom_bins")))
 
 NUM.CORES <- as.integer(Sys.getenv("SLURM_CPUS_PER_TASK", unset = detectCores()))
 
@@ -44,7 +44,7 @@ CHUNK.SIZE <- max(NUM.CORES, ceiling(B / N.UPDATES))
 chunks     <- split(seq_len(B), ceiling(seq_len(B) / CHUNK.SIZE))
 
 cat(sprintf("coexpression null start: %d genes, B=%d, %d cores, %d chunks\n",
-            nrow(RESID$MIX.SC), B, NUM.CORES, length(chunks)))
+            nrow(RESID.AXIS$MIX.SC), B, NUM.CORES, length(chunks)))
 flush.console()
 
 RESULTS <- vector("list", B)
@@ -52,7 +52,7 @@ RESULTS <- vector("list", B)
 t0 <- Sys.time(); done <- 0
 for (k in seq_along(chunks)) {
   ## One draw of the four null spectra (coexpr_perm_one()), for rank-matched testing of every candidate axis: observed rank k against the null's own rank k.
-  chunk.results <- parLapply(cl, DRAWS[chunks[[k]]], coexpr_perm_one, n_keep = N.KEEP, nSC = N.SC, resid = RESID)
+  chunk.results <- parLapply(cl, DRAWS[chunks[[k]]], coexpr_perm_one, n_keep = N.KEEP, nSC = N.SC, resid = RESID.AXIS)
   RESULTS[chunks[[k]]] <- chunk.results
   rm(chunk.results); gc(FALSE)
 

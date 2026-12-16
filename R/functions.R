@@ -75,6 +75,7 @@
 ###     classify_two_test() / two_test_class() - Genes: the two-test classes with equivalence splits (regulation, inheritance, trans inheritance), BH within each branch.
 ###     reg_class_vec() / dom_class_vec() - The regulatory and inheritance classes (every split) of two_test_class(), aligned to BURST.CONTRASTS's rows, for a quantity.
 ###     class_descriptor_plot() - Figure: the share and the bounded ratio (k or 1/k) of every gene within its class.
+###     eb_effect_share() - Empirical Bayes deconvolution of one contrast's true effects across genes: null weight, share beyond a margin, SD, with gene-bootstrap intervals.
 ###     class_precision() - The median SEs of the two primary contrasts of a scheme and the share of genes precise enough to be shown equivalent.
 ###     class_overlap_within() - The agreement of two classifications within each group (kappa on the sub-labels), the second level of the class tests.
 ###     class_stats() - Applies a per-class summary (class_mean_var, class_anova) to every regulatory and dominance class vector, named REG.MEAN ... DOM.KBAL.
@@ -1165,7 +1166,10 @@ shrink_cor <- function(Z) {
 
 ## coexpr_decompose: the divergence of every pair's residual correlation, as the contrasts used for single genes on the correlation scale (Methods:
 ## Co-expression). resid: residual matrices (genes x cells, one gene order) of the parents (MIX.SC, MIX.SE) and of the two alleles in the cis cells (HYC.SC,
-## HYC.SE) and in the trans cells (HYT.SC, HYT.SE) of the hybrid partition. With the shrunken correlations rho of each group,
+## HYC.SE) and in the trans cells (HYT.SC, HYT.SE) of the hybrid partition. With the correlations rho of each group (shrink = FALSE, the pair contrasts and
+## their tests: plain Pearson correlations, since the shrinkage intensity is estimated for each group and groups that contract by different amounts would give
+## a nonzero contrast at equal true correlations; shrink = TRUE, the axes of divergence: shrink_cor(), on the undivided hybrid cells passed as both HYC and HYT,
+## so that total = cis + trans exactly),
 ##   total = rho_Pc - rho_Pe,   cis = rho_Hc - rho_He (cis cells),   trans = total - (rho_Hc - rho_He) (trans cells),
 ##   dom   = (rho_Hc + rho_He) / 2 - (rho_Pc + rho_Pe) / 2  (trans cells: the average within-genome correlation of the hybrid against the parental average),
 ##   inh_c = rho_Hc - rho_Pc,   inh_e = rho_He - rho_Pe     (trans cells; inh = dom -+ trans / 2),
@@ -1174,10 +1178,12 @@ shrink_cor <- function(Z) {
 ## subtracted from dom and from both inheritance contrasts, so the identities hold after it. The shift is computed once, from the observed dom (shift = NULL
 ## with bins: the decile medians of this call's dom are computed and subtracted, which is how the observed shift and each draw of the dominance null are
 ## adjusted), and held fixed in every bootstrap replicate. Without bins the contrasts are unshifted. The shift used is returned as $shift.
-coexpr_decompose <- function(resid, bins = attr(resid, "dom_bins"), shift = attr(resid, "dom_shift")) {
-  Rpc <- shrink_cor(t(resid$MIX.SC)); Rpe <- shrink_cor(t(resid$MIX.SE))
-  Rcc <- shrink_cor(t(resid$HYC.SC)); Rce <- shrink_cor(t(resid$HYC.SE))
-  Rtc <- shrink_cor(t(resid$HYT.SC)); Rte <- shrink_cor(t(resid$HYT.SE))
+coexpr_decompose <- function(resid, bins = attr(resid, "dom_bins"), shift = attr(resid, "dom_shift"), shrink = FALSE) {
+  stopifnot(is.logical(shrink), length(shrink) == 1, !is.na(shrink))
+  cr <- if (shrink) shrink_cor else function(Z) suppressWarnings(stats::cor(Z))
+  Rpc <- cr(t(resid$MIX.SC)); Rpe <- cr(t(resid$MIX.SE))
+  Rcc <- cr(t(resid$HYC.SC)); Rce <- cr(t(resid$HYC.SE))
+  Rtc <- cr(t(resid$HYT.SC)); Rte <- cr(t(resid$HYT.SE))
   total <- Rpc - Rpe
   dom <- 0.5 * (Rtc + Rte) - 0.5 * (Rpc + Rpe); inh_c <- Rtc - Rpc; inh_e <- Rte - Rpe
   if (!is.null(bins)) {
@@ -1549,6 +1555,20 @@ two_test_class <- function(BURST.CONTRASTS, PR, quantity = .CLASS.QUANTITIES, sc
 }
 
 ## ---- per-gene class vectors aligned to BURST.CONTRASTS rows -------------------------
+## effect_share_row: one row of the comparison of quantities by their true effects (Section 3, EFFECT.SIZES): eb_effect_share() on contrast md of quantity q
+## (after the shared shift where it applies, dom_col()) over the genes of bc, at the quantity's own margin (half of it for Delta_dom, as the tests use) and at
+## the common margin log2(1.15) for every quantity, so the mean and the noise quantities are compared on one scale.
+effect_share_row <- function(q, md, bc, margin, common = log2(1.15), B = 100, seed = 1) {
+  stopifnot(q %in% names(margin), is.numeric(common), common > 0)
+  k <- dom_col(q, md); own <- unname(margin[[q]]) * (if (md == "mid") 0.5 else 1)
+  r <- eb_effect_share(bc[[paste0(k, "_est")]], bc[[paste0(k, "_se")]], c(own, common), B = B, seed = seed)
+  if (is.null(r)) return(NULL)
+  data.frame(quantity = q, mode = md, margin_own = own, margin_common = common, n = r[["n"]], pi0 = r[["pi0"]],
+             share_own = r[["share_1"]], share_own_lo = r[["share_1_lo"]], share_own_hi = r[["share_1_hi"]],
+             share_common = r[["share_2"]], share_common_lo = r[["share_2_lo"]], share_common_hi = r[["share_2_hi"]],
+             sd_true = r[["sd"]], sd_true_lo = r[["sd_lo"]], sd_true_hi = r[["sd_hi"]], row.names = NULL)
+}
+
 ## class_precision: how precisely the two primary contrasts of one scheme and quantity are measured, which sets which classes can be reached. An "only" or
 ## "dominant" class needs the other primary to be shown equivalent to zero, which needs its SE below about delta / 1.645 (the one-sided 5% point), so the
 ## less precise primary makes the other side's "only" class harder to reach. For the genes with both primary estimates (all genes, and by decile of the
@@ -1568,6 +1588,37 @@ class_precision <- function(BURST.CONTRASTS, quantity = .CLASS.QUANTITIES, schem
                                 frac_x_resolvable = mean(sx[k] < lim), frac_y_resolvable = mean(sy[k] < lim))
   rows <- c(list(one(ok, "all")), if (!is.null(expr)) lapply(as.character(seq_len(n_bins)), function(b) one(ok & bin == b, b)))
   do.call(rbind, rows)
+}
+
+## eb_effect_share: the distribution of true effects behind one contrast across genes, from the estimates and their bootstrap SEs, so quantities measured with
+## different precision can be compared without discarding genes or precision. Each estimate is taken as its true effect plus a normal error with its own SE,
+## and the true effects as a mixture of a point mass at zero and zero-centred normals on a fixed grid of SDs (from min(se) / 10 to 2 sqrt(max(est^2 - se^2))),
+## whose weights are estimated by EM with a pseudocount of 9 on the null weight, the adaptive shrinkage prior of Stephens 2016
+## (https://doi.org/10.1093/biostatistics/kxw041), written out here rather than taken from the ashr package. Returns, for the genes with a finite estimate and
+## SE, the estimated null weight, the share of genes whose true effect exceeds each margin in delta (|effect| > delta), the SD of the true effects, and 95%
+## percentile intervals of the shares and the SD from B gene resamples (with_local_seed(seed)).
+eb_effect_share <- function(est, se, delta, B = 200, seed = 1, n_grid = 20, max_iter = 5000, tol = 1e-7) {
+  stopifnot(length(est) == length(se), is.numeric(delta), length(delta) >= 1, all(delta > 0), B >= 0)
+  ok <- is.finite(est) & is.finite(se) & se > 0; x <- est[ok]; s <- se[ok]
+  if (length(x) < 20) return(NULL)
+  hi <- 2 * sqrt(max(x^2 - s^2, min(s)^2)); sk <- c(0, exp(seq(log(min(s) / 10), log(hi), length.out = n_grid)))
+  ## EM on the mixture weights, stopped when the penalized log-likelihood gains less than tol per gene; the resamples start from the observed weights
+  fit <- function(x, s, w = rep(1 / length(sk), length(sk))) {
+    L <- vapply(sk, function(v) dnorm(x, 0, sqrt(v^2 + s^2)), numeric(length(x))); pc <- c(9, rep(0, length(sk) - 1)); ll0 <- -Inf
+    for (it in seq_len(max_iter)) {
+      mx <- drop(L %*% w); ll <- sum(log(mx)) + sum(pc * log(pmax(w, 1e-300)))
+      if (ll - ll0 < tol * length(x)) break; ll0 <- ll
+      w <- (colSums(L * rep(w, each = nrow(L)) / mx) + pc) / (nrow(L) + sum(pc))
+    }
+    structure(c(pi0 = w[1], setNames(vapply(delta, function(d) sum(w[-1] * 2 * pnorm(-d / sk[-1])), numeric(1)), paste0("share_", seq_along(delta))),
+                sd = sqrt(sum(w * sk^2))), w = w)
+  }
+  pt <- fit(x, s); w0 <- attr(pt, "w"); attr(pt, "w") <- NULL
+  bs <- if (B > 0) with_local_seed(seed, vapply(seq_len(B), function(b) { i <- sample.int(length(x), replace = TRUE); as.vector(fit(x[i], s[i], w0)) },
+                                                numeric(length(pt))))
+  if (B > 0) rownames(bs) <- names(pt)
+  ci <- if (B > 0) apply(bs, 1, quantile, c(0.025, 0.975), na.rm = TRUE) else matrix(NA_real_, 2, length(pt), dimnames = list(NULL, names(pt)))
+  c(n = length(x), pt, setNames(ci[1, ], paste0(names(pt), "_lo")), setNames(ci[2, ], paste0(names(pt), "_hi")))
 }
 
 ## reg_class_vec: the regulatory class (REG.CLASS, every equivalence split) of every gene for one quantity, from two_test_class(scheme = "regulation"); NA where
@@ -4639,7 +4690,8 @@ top_sq_eigen <- function(m, n_keep) {
 }
 
 ## coexpr_perm_one: one draw of the four null spectra, for rank-matched testing of every candidate axis (Methods: Co-expression, Axes of divergence). draw:
-## list(perm = element of DRAWS.PERM.COEXPR, dom = element of DRAWS.DOM.COEXPR). resid: the RESID list, with the decile of every pair (attr "dom_bins"). nSC:
+## list(perm = element of DRAWS.PERM.COEXPR, dom = element of DRAWS.DOM.COEXPR). resid: the axis residuals (RESID.AXIS: the undivided hybrid cells as both the
+## cis and the trans cells), with the decile of every pair (attr "dom_bins"); the correlations are shrunk, as the axes are (coexpr_decompose(shrink = TRUE)). nSC:
 ## Sc-parent cell count. The total null reassigns the pooled parental cells to groups of the original sizes; the cis null swaps the two alleles' residuals in a
 ## random subset of cis cells; the trans null is the total null minus the allele contrast of the trans cells with their own random swaps. The dominance null
 ## works within each genome: the Sc parent's cells are pooled with the Sc residuals of the trans cells and the Se parent's with the Se residuals, each pool is
@@ -4652,11 +4704,11 @@ coexpr_perm_one <- function(draw, n_keep, nSC, resid) {
   hcc <- sw(resid$HYC.SC, resid$HYC.SE, draw$perm$swap_c); hce <- sw(resid$HYC.SE, resid$HYC.SC, draw$perm$swap_c)
   htc <- sw(resid$HYT.SC, resid$HYT.SE, draw$perm$swap_t); hte <- sw(resid$HYT.SE, resid$HYT.SC, draw$perm$swap_t)
   d <- coexpr_decompose(list(MIX.SC = pooled[, draw$perm$idx[seq_len(nSC)]], MIX.SE = pooled[, draw$perm$idx[-seq_len(nSC)]],
-                             HYC.SC = hcc, HYC.SE = hce, HYT.SC = htc, HYT.SE = hte), bins = NULL)
+                             HYC.SC = hcc, HYC.SE = hce, HYT.SC = htc, HYT.SE = hte), bins = NULL, shrink = TRUE)
   pc <- cbind(resid$MIX.SC, resid$HYT.SC)[, draw$dom$c]; pe <- cbind(resid$MIX.SE, resid$HYT.SE)[, draw$dom$e]
   nSE <- ncol(resid$MIX.SE)
   dd <- coexpr_decompose(list(MIX.SC = pc[, seq_len(nSC)], HYT.SC = pc[, -seq_len(nSC)], MIX.SE = pe[, seq_len(nSE)], HYT.SE = pe[, -seq_len(nSE)],
-                              HYC.SC = resid$HYC.SC, HYC.SE = resid$HYC.SE), bins = attr(resid, "dom_bins"), shift = NULL)
+                              HYC.SC = resid$HYC.SC, HYC.SE = resid$HYC.SE), bins = attr(resid, "dom_bins"), shift = NULL, shrink = TRUE)
   list(total = top_sq_eigen(d$total, n_keep), cis = top_sq_eigen(d$cis, n_keep), trans = top_sq_eigen(d$trans, n_keep), dom = top_sq_eigen(dd$dom, n_keep))
 }
 

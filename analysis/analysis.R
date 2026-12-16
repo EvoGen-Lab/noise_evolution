@@ -1365,6 +1365,16 @@ CLASS.COUNTS.MARGIN <- local({
 })
 cat("Class counts at 0.75, 1 and 1.5 times the margin:\n"); print(CLASS.COUNTS.MARGIN, row.names = FALSE)
 write.csv(CLASS.COUNTS.MARGIN, file.path(TABLE.DIR, "class_counts_margin.csv"), row.names = FALSE)
+# Comparing quantities measured with different precision. log2 mu is estimated far more precisely than log2 phi, so at one true effect the mean is called more
+# often and class counts overstate how much more often it diverges. For each quantity and contrast, an empirical Bayes deconvolution estimates the
+# distribution of the true effects from the estimates and their bootstrap SEs (eb_effect_share(), the adaptive shrinkage prior of Stephens 2016), so every gene
+# counts at its own precision: the share of genes whose true effect exceeds the quantity's own margin and the common margin log2(1.15), and the SD of the true
+# effects, with gene-bootstrap intervals. These, not the class counts, compare the mean with the noise quantities.
+EFFECT.GRID <- expand.grid(quantity = QUANTITIES, mode = c("total", "cis", "trans", "mid"), stringsAsFactors = FALSE)
+EFFECT.SIZES <- do.call(rbind, Map(effect_share_row, EFFECT.GRID$quantity, EFFECT.GRID$mode,
+                                   MoreArgs = list(bc = BURST.CONTRASTS, margin = CLASS.MARGIN, B = 100, seed = SEED.SECTION + 33)))
+cat("True effects by quantity and contrast (empirical Bayes):\n"); print(EFFECT.SIZES, digits = 3, row.names = FALSE)
+write.csv(EFFECT.SIZES, file.path(TABLE.DIR, "effect_sizes_by_quantity.csv"), row.names = FALSE)
 
 ## Figure S: the class counts of every scheme and quantity, kinetic balance and trans inheritance included
 fig_pdf("extended/S_class_counts.pdf", 4 * length(QUANTITIES), 15)
@@ -1658,7 +1668,7 @@ dev.off()
 
 # Checkpoint
 save(REG.VEC, DOM.VEC, TDOM.VEC, CLASS.TABLE, CLASS.COUNTS, CLASS.TABLE.UNSHIFTED, CLASS.COUNTS.UNSHIFTED, REG.GVEC, DOM.GVEC, REG.OVERLAP.WITHIN,
-     CLASS.PRECISION, CLASS.TABLE.SENS, CLASS.COUNTS.MARGIN,
+     CLASS.PRECISION, CLASS.TABLE.SENS, CLASS.COUNTS.MARGIN, EFFECT.SIZES,
      REG.OVERLAP.MEAN.DISP, REG.OVERLAP.MEAN.BSIZE, REG.OVERLAP.DISP.BSIZE, REG.OVERLAP.MEAN.KBAL,
      STRUCT.DISP.BSIZE, STRUCT.MEAN.KBAL, STRUCT.COUPLING, REG.OVERLAP.SUMMARY,
      file = ckpt_path(3))
@@ -1720,7 +1730,7 @@ COEXPR.DOM.BINS <- local({
 })
 attr(RESID, "dom_bins") <- COEXPR.DOM.BINS
 
-# COEXPR.POINT is the point estimate of the pairwise residual correlation matrices, decomposed into total (parents), cis (the two genomes in the cis cells),
+# COEXPR.POINT is the point estimate of the pairwise residual correlation matrices (plain Pearson correlations, for the pair contrasts and tests), decomposed into total (parents), cis (the two genomes in the cis cells),
 # trans (the parental difference minus the allele difference of the trans cells), dom (the hybrid's average within-genome correlation in the trans cells against
 # the parental average, after the shared shift) and the inheritance contrasts inh_c and inh_e (each genome in the hybrid against its parent), with the decile
 # shifts ($shift), which every replicate then reuses (attr(RESID, "dom_shift")).
@@ -1729,12 +1739,23 @@ COEXPR.DOM.SHIFT <- COEXPR.POINT$shift
 attr(RESID, "dom_shift") <- COEXPR.DOM.SHIFT
 cat("Shared shift of the pair dominance contrast by decile of the pairs' log2 mu_H:\n"); print(round(COEXPR.DOM.SHIFT, 4))
 
+# The axes of divergence decompose the divergence rather than test single pairs, so they use shrunk correlations (shrink_cor(), which steadies matrices with
+# many genes and fewer cells) with the hybrid alleles on the undivided hybrid cells, passed as both the cis and the trans cells: total = cis + trans then holds
+# exactly, and the eigenvalue of any total axis divides exactly into its cis and trans parts. RESID.AXIS carries the same pair deciles and its own decile shift.
+RESID.AXIS <- list(MIX.SC = RESID$MIX.SC, MIX.SE = RESID$MIX.SE,
+                   HYC.SC = nb_residuals(HYB.SC[CO.GENES, ], EXPO.HYB.SC, CONTRAST.FITS$HYB.SC[CO.GENES, ]),
+                   HYC.SE = nb_residuals(HYB.SE[CO.GENES, ], EXPO.HYB.SE, CONTRAST.FITS$HYB.SE[CO.GENES, ]))
+RESID.AXIS$HYT.SC <- RESID.AXIS$HYC.SC; RESID.AXIS$HYT.SE <- RESID.AXIS$HYC.SE
+attr(RESID.AXIS, "dom_bins") <- COEXPR.DOM.BINS
+COEXPR.AXIS.POINT <- coexpr_decompose(RESID.AXIS, shift = NULL, shrink = TRUE)
+stopifnot(max(abs(COEXPR.AXIS.POINT$total - COEXPR.AXIS.POINT$cis - COEXPR.AXIS.POINT$trans)) < 1e-10)
+
 # Asks if the total correlation matrix is well described by a single shared
 # factor or is pair-specific with no such structure? The rank-1 component is the
 # eigenpair of largest |eigenvalue|, the same ordering as Axis 1 and Axis 2 below
 # (coexpr_rank_check() sorts once).
 fig_pdf("extra/S_coexpr_rank_check.pdf", 5, 5)
-RANK.CHECK <- coexpr_rank_check(COEXPR.POINT$total, k = 1)
+RANK.CHECK <- coexpr_rank_check(COEXPR.AXIS.POINT$total, k = 1)
 dev.off()
 RANK.CHECK$r2 
 
@@ -1848,8 +1869,8 @@ table(factor(CB.TDOM.CLASS$class, levels = c(TDOM.CLASS, "Ambiguous")))
 ## the pooled cells are exchangeable, so the observed shift is not subtracted). The draws are pre-drawn from their own seed streams.
 N.SC  <- ncol(RESID$MIX.SC)
 N.SE  <- ncol(RESID$MIX.SE)
-N.HYC <- ncol(RESID$HYC.SC)
-N.HYT <- ncol(RESID$HYT.SC)
+N.HYC <- ncol(RESID.AXIS$HYC.SC)      # the axis nulls work on the undivided hybrid cells, as the axes do
+N.HYT <- ncol(RESID.AXIS$HYT.SC)
 N.KEEP        <- 15
 N.PERM.COEXPR <- 10000
 SEED.COEXPR.PERM <- 2     # permutation draws (total, cis)
@@ -1858,7 +1879,7 @@ DRAWS.PERM.COEXPR <- with_local_seed(SEED.COEXPR.PERM, lapply(seq_len(N.PERM.COE
 DRAWS.DOM.COEXPR  <- with_local_seed(SEED.COEXPR.NULL, lapply(seq_len(N.PERM.COEXPR), coexpr_dom_draw, nSC = N.SC, nSE = N.SE, nT = N.HYT))
 ## ---- Cluster round trip: Rscript coexpr_perm.R ----
 ## Reads coexpr_perm_inputs.rda (saved below), writes coexpr_perm_output.rda (NULL.TOTAL.RANKS, NULL.CIS.RANKS, NULL.TRANS.RANKS, NULL.DOM.RANKS)
-save(RESID, N.SC, N.SE, N.KEEP, DRAWS.PERM.COEXPR, DRAWS.DOM.COEXPR, file = file.path(INPUT.DIR, "coexpr_perm_inputs.rda"))
+save(RESID.AXIS, N.SC, N.SE, N.KEEP, DRAWS.PERM.COEXPR, DRAWS.DOM.COEXPR, file = file.path(INPUT.DIR, "coexpr_perm_inputs.rda"))
 load(file.path(OUTPUT.DIR, "coexpr_perm_output.rda"))   # NULL.TOTAL.RANKS, NULL.CIS.RANKS, NULL.TRANS.RANKS, NULL.DOM.RANKS
 ## ---- end cluster round trip ----
 
@@ -1891,7 +1912,7 @@ CANDIDATE.LIST  <- list()
 ## The table lists the top N.KEEP axes.
 for (ax in COEXPR.AXES) {
   fig_pdf(sprintf("extra/S_coexpr_rank_check_%s_own.pdf", ax), 5, 5)
-  RANK.CHECK.LIST[[ax]] <- coexpr_rank_check(COEXPR.POINT[[ax]], k = 1)
+  RANK.CHECK.LIST[[ax]] <- coexpr_rank_check(COEXPR.AXIS.POINT[[ax]], k = 1)
   dev.off()
   cat(sprintf("%s: rank-1 R^2 = %.3f\n", ax, RANK.CHECK.LIST[[ax]]$r2))
 
@@ -1937,7 +1958,7 @@ EXTRA.AXES.LIST <- list()
 for (ax in COEXPR.AXES) {
   EXTRA.AXES.LIST[[ax]] <- local({
     rank_check <- RANK.CHECK.LIST[[ax]]
-    mat <- COEXPR.POINT[[ax]]
+    mat <- COEXPR.AXIS.POINT[[ax]]
     sig_axes <- CANDIDATE.LIST[[ax]]$sig_axes
     axis_var <- CANDIDATE.LIST[[ax]]$axis_var
     axis_pr <- CANDIDATE.LIST[[ax]]$axis_pr
@@ -2086,7 +2107,7 @@ length(NEG.TAIL.GENES)
 NEG.TAIL.ENRICH <- lapply(c(BP = "BP", CC = "CC"), axis_pole_enrichment, genes = NEG.TAIL.GENES, universe = CO.GENES)
 
 # Cis/trans decomposition of axis 1's eigenvalue
-AXIS1.CT <- coexpr_axis_cis_trans(RANK.CHECK$loading1, COEXPR.POINT)
+AXIS1.CT <- coexpr_axis_cis_trans(RANK.CHECK$loading1, COEXPR.AXIS.POINT)
 AXIS1.CT
 
 ## 4.11 Total Axis 2
@@ -2109,7 +2130,7 @@ boxplot(list(Sc = RESP.MU.SC, Se = RESP.MU.SE), ylab = "log2(MU)", main = "respi
 dev.off()
 
 # Cis/trans decomposition of axis 2's eigenvalue
-AXIS2.CT <- coexpr_axis_cis_trans(RANK.CHECK$vectors[, 2], COEXPR.POINT)
+AXIS2.CT <- coexpr_axis_cis_trans(RANK.CHECK$vectors[, 2], COEXPR.AXIS.POINT)
 AXIS2.CT
 
 # For pairs within the ribosome group, within the
@@ -2172,7 +2193,7 @@ for (ax_mode in c("cis", "trans")) {
 }
 
 # Checkpoint
-save(RESID, COEXPR.DOM.BINS, COEXPR.DOM.SHIFT, COEXPR.POINT, COEXPR.MARGIN, CB, CB2, CB.Q, CB.CLASS, CB.DOM.CLASS, CB.TDOM.CLASS,
+save(RESID, RESID.AXIS, COEXPR.DOM.BINS, COEXPR.DOM.SHIFT, COEXPR.POINT, COEXPR.AXIS.POINT, COEXPR.MARGIN, CB, CB2, CB.Q, CB.CLASS, CB.DOM.CLASS, CB.TDOM.CLASS,
      RANK.CHECK.LIST, CANDIDATE.LIST, EXTRA.AXES.LIST, VALIDATED.LIST,
      AXIS1.CT, AXIS2.CT, DISP.BSIZE.OVERLAP.CO, AXIS1.ENRICH, NEG.TAIL.ENRICH,
      file = ckpt_path(4))

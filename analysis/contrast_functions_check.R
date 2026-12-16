@@ -325,10 +325,18 @@ nH <- 200; cisz <- sort(sample(nH, 90)); trz <- setdiff(seq_len(nH), cisz); Hc <
 RZ <- list(MIX.SC = mk(150, 0.8), MIX.SE = mk(170, 0.3), HYC.SC = Hc[, cisz], HYC.SE = He[, cisz], HYT.SC = Hc[, trz], HYT.SE = He[, trz])
 upz <- which(upper.tri(diag(pg))); binz <- rep(1:3, length.out = length(upz)); attr(RZ, "dom_bins") <- binz
 cd <- coexpr_decompose(RZ, shift = NULL); c0 <- coexpr_decompose(RZ, bins = NULL); attr(RZ, "dom_shift") <- cd$shift
-R_ <- function(x) shrink_cor(t(x))
+R_ <- function(x) cor(t(x))          # pair contrasts use plain correlations; the axes use shrunk ones on the undivided hybrid cells
 stopifnot(max(abs(cd$cis - (R_(RZ$HYC.SC) - R_(RZ$HYC.SE)))) < 1e-12, max(abs(cd$trans - (cd$total - (R_(RZ$HYT.SC) - R_(RZ$HYT.SE))))) < 1e-12,
           max(abs((cd$inh_c - (cd$dom - cd$trans / 2))[upz])) < 1e-12, max(abs((cd$inh_e - (cd$dom + cd$trans / 2))[upz])) < 1e-12,
           all(abs(tapply(cd$dom[upz], binz, median)) < 1e-12), max(abs((c0$dom - cd$dom)[upz] - cd$shift[binz])) < 1e-12, isSymmetric(cd$dom))
+## the axes: shrunk correlations with the undivided hybrid cells as both cis and trans cells, so total = cis + trans exactly
+RA <- list(MIX.SC = RZ$MIX.SC, MIX.SE = RZ$MIX.SE, HYC.SC = Hc, HYC.SE = He, HYT.SC = Hc, HYT.SE = He)
+ca <- coexpr_decompose(RA, bins = NULL, shrink = TRUE)
+stopifnot(max(abs(ca$total - ca$cis - ca$trans)) < 1e-12, max(abs(ca$cis - (shrink_cor(t(Hc)) - shrink_cor(t(He))))) < 1e-12)
+## eb_effect_share(): the deconvolution recovers the share of true effects beyond a margin and does not depend on the precision of the estimates
+ebz <- with_local_seed(8, { th <- ifelse(runif(2000) < 0.7, 0, rnorm(2000)); se1 <- runif(2000, 0.1, 0.5)
+  list(a = eb_effect_share(th + rnorm(2000, 0, se1), se1, 0.2, B = 0), b = eb_effect_share(th + rnorm(2000, 0, 3 * se1), 3 * se1, 0.2, B = 0)) })
+stopifnot(abs(ebz$a[["share_1"]] - 0.3 * 2 * pnorm(-0.2)) < 0.04, abs(ebz$b[["share_1"]] - 0.3 * 2 * pnorm(-0.2)) < 0.06, abs(ebz$a[["sd"]] - sqrt(0.3)) < 0.06)
 ## the fixed shift: a decomposition with the observed shift equals the observed one, and a replicate subtracts the same shift
 stopifnot(max(abs(coexpr_decompose(RZ)$dom - cd$dom)) < 1e-12)
 dz <- make_coexpr_draws(150, 170, nH, 6, 1, cis = cisz)
