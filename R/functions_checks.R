@@ -167,7 +167,8 @@ sim_draw_share <- function(n, sbar, var_s) {
 }
 
 ## The observed design: offsets of the parental cells, depth factors S_H = L_H / D, Sc allele offsets O_H = L_Hc / D and libraries L_H of the hybrid cells,
-## s-bar and sigma2_s. check_design_pools() takes them from the Section 2 checkpoint objects when they are loaded and otherwise builds stand-in pools
+## s-bar and sigma2_s. check_design_pools() takes them from the Section 2 checkpoint objects when they are loaded, from the count matrices of the Section 1
+## checkpoint when only those are loaded (the offsets of library_offsets(), as Section 2 builds them), and otherwise builds stand-in pools
 ## whose offset coefficients of variation are those reported for the data (Pc 0.72, Pe 0.87, hybrid 0.44; Methods, Notes for revision), with the stand-in
 ## allele offsets at the mean share. The stand-in median hybrid library is a placeholder. From the
 ## data, s-bar is the mean observed share s-hat = L_Hc / L_H and sigma2_s the variance of the true share: the variance of s-hat less its mean binomial
@@ -179,6 +180,12 @@ check_design_pools <- function(env = .GlobalEnv, n_stand = c(Pc = 1000, Pe = 100
     S <- get("EXPO.HYB", env)
     return(list(O_Pc = get("EXPO.MIX.SC", env), O_Pe = get("EXPO.MIX.SE", env), S = S, O_H = S * sh, L = L,
                 sbar = mean(sh), var_s = max(var(sh) - mean(sh * (1 - sh) / (L - 1)), 0), source = "observed"))
+  }
+  if (all(vapply(c("MIX.SC", "MIX.SE", "HYB.SC", "HYB.SE"), exists, logical(1), envir = env))) {
+    Lc <- colSums(get("HYB.SC", env)); Le <- colSums(get("HYB.SE", env)); L <- Lc + Le; sh <- Lc / L
+    o <- library_offsets(colSums(get("MIX.SC", env)), colSums(get("MIX.SE", env)), Lc, Le)
+    return(list(O_Pc = unname(o$expos$Pc), O_Pe = unname(o$expos$Pe), S = unname(o$H), O_H = unname(o$H * sh), L = unname(L),
+                sbar = mean(sh), var_s = max(var(sh) - mean(sh * (1 - sh) / (L - 1)), 0), source = "observed (Section 1)"))
   }
   ln <- function(n, cv) { s <- sqrt(log(1 + cv^2)); exp(rnorm(n, -s^2 / 2, s)) }
   S <- ln(n_stand[["H"]], 0.44) * 2
@@ -196,6 +203,51 @@ sim_design <- function(pools, n = c(Pc = length(pools$O_Pc), Pe = length(pools$O
   shat <- pmin(pmax(rbinom(n[["H"]], L, s_i), 1), L - 1) / L; S <- pools$S[ih]
   list(O_Pc = sample(pools$O_Pc, n[["Pc"]], replace = TRUE), O_Pe = sample(pools$O_Pe, n[["Pe"]], replace = TRUE),
        S = S, L = L, s = s_i, shat = shat, O_Hc = S * shat, O_He = S * (1 - shat), eta = split_eta(shat, L), sbar = sbar, var_s = var_s)
+}
+
+## check_study_values: the study's values that the simulation checks DOM2 (dom_shift_sim.R) and MD1 (mean_disp_cor.R) start from, each read from the latest
+## source present and left NULL otherwise (the check then uses its stated default), with the source recorded. pools: the observed design
+## (check_design_pools()) from the Section 2 checkpoint, else from the Section 1 checkpoint, else stand-in pools. genes: the parental rates and dispersions
+## of every gene with all four finite and positive (mu_Pc, phi_Pc, mu_Pe, phi_Pe) from the table of analysis/checks/gene_mu_phi_table.R (Section 1 fits,
+## all cells), else from CONTRAST.FITS of the Section 2 checkpoint. chi: the partition fractions SPLIT.FRAC (mean, disp, kbal, bsize); omega: the median
+## intrinsic fraction PLOIDY.COMP$omega, held within 0 and 1; shift: the intercept and slope of DOM.SHIFT.COEF; margin: the dispersion margin
+## CLASS.MARGIN[["disp"]] (all four from the Section 2 checkpoint).
+check_study_values <- function(ckpt1 = ckpt_path(1), ckpt2 = ckpt_path(2), table = file.path(TABLE.DIR, "gene_mu_phi_checkpoint1.csv")) {
+  stopifnot(is.character(ckpt1), is.character(ckpt2), is.character(table))
+  e2 <- new.env(); have2 <- file.exists(ckpt2); if (have2) load(ckpt2, envir = e2)
+  e1 <- new.env(); if (!have2 && file.exists(ckpt1)) load(ckpt1, envir = e1)
+  pools <- check_design_pools(env = if (have2) e2 else e1)
+  genes <- NULL; genes_src <- "generator"
+  if (file.exists(table)) {
+    tb <- read.csv(table, stringsAsFactors = FALSE)
+    genes <- data.frame(mu_Pc = tb$Pc_mu, phi_Pc = tb$Pc_phi, mu_Pe = tb$Pe_mu, phi_Pe = tb$Pe_phi); genes_src <- basename(table)
+  } else if (exists("CONTRAST.FITS", envir = e2)) {
+    f <- get("CONTRAST.FITS", envir = e2)
+    genes <- data.frame(mu_Pc = f$MIX.SC$MU, phi_Pc = f$MIX.SC$DISP, mu_Pe = f$MIX.SE$MU, phi_Pe = f$MIX.SE$DISP); genes_src <- "CONTRAST.FITS (Section 2)"
+  }
+  if (!is.null(genes)) {
+    genes <- genes[Reduce(`&`, lapply(genes, function(v) is.finite(v) & v > 0)), , drop = FALSE]; rownames(genes) <- NULL
+    if (nrow(genes) < 50) { genes <- NULL; genes_src <- "generator (fewer than 50 genes with every value positive)" }
+  }
+  sf <- if (exists("SPLIT.FRAC", envir = e2)) get("SPLIT.FRAC", envir = e2) else NULL
+  pc <- if (exists("PLOIDY.COMP", envir = e2)) get("PLOIDY.COMP", envir = e2) else NULL
+  dc <- if (exists("DOM.SHIFT.COEF", envir = e2)) get("DOM.SHIFT.COEF", envir = e2) else NULL
+  cm <- if (exists("CLASS.MARGIN", envir = e2)) get("CLASS.MARGIN", envir = e2) else NULL
+  list(pools = pools, genes = genes, genes_source = genes_src,
+       chi = if (is.null(sf)) NULL else setNames(unlist(sf[c("chi_mean", "chi_disp", "chi_kbal", "chi_bsize")]), c("mean", "disp", "kbal", "bsize")),
+       omega = if (is.null(pc) || !"omega" %in% names(pc)) NULL else min(max(median(pc$omega, na.rm = TRUE), 0), 1),
+       shift = if (is.null(dc)) NULL else c(intercept = dc[["intercept"]], slope = dc[["slope"]]),
+       margin = if (is.null(cm)) NULL else cm[["disp"]])
+}
+
+## depth_order_design: the cells of a simulated design (sim_design()) with the hybrid cells in decreasing order of their library L_H, the order in which
+## analysis.R Section 2 partitions the hybrid cells (split_indices_by_depth()), so every partition of the design spans the depth range as the data's do.
+depth_order_design <- function(ds) {
+  stopifnot(all(c("S", "L", "s", "shat", "O_Hc", "O_He", "eta") %in% names(ds)))
+  ord <- order(ds$L, decreasing = TRUE)
+  for (k in c("S", "L", "s", "shat", "O_Hc", "O_He")) ds[[k]] <- ds[[k]][ord]
+  ds$eta <- lapply(ds$eta, function(v) v[ord])
+  ds
 }
 
 ## sim_hybrid_dataset: the counts of one gene on the cells of a design (sim_design()). mu and phi are named c(Pc, Pe, Hc, He): per-genome rates and
@@ -551,7 +603,7 @@ f34_row <- function(i, grid, nrep, pools, streams) with_stream(streams[[i]], {
   pc <- ploidy_components(yc, ye, ds$O_Hc, ds$O_He, ds$eta)
   s2d <- sims[[1]]$s2d; s2q <- (1 + s2d) * sims[[1]]$s2q; c_share <- sum(ds$S * ds$s) / sum(ds$S)
   phiH <- s2d + mean(s2q); phiS <- s2d + c_share^2 * s2q[["Hc"]] + (1 - c_share)^2 * s2q[["He"]]
-  truth <- c(sigma_v = s2d, sigma_q = mean(s2q), Lambda = log2(phiH / phiS), Lambda_raw = phiH - phiS)
+  truth <- c(sigma2_v = s2d, sigma2_q = mean(s2q), Lambda = log2(phiH / phiS), Lambda_raw = phiH - phiS)
   do.call(rbind, lapply(names(truth), function(k) data.frame(g, quantity = k, truth = truth[[k]], t(mc_stats(pc[[k]], truth[[k]])), row.names = NULL)))
 })
 
@@ -836,14 +888,6 @@ split_mean_calls <- function(s, genes, yc, ye, expo_c, expo_e, depth, chi, mu_pc
 
 ## col_quartiles: the 25%, 50% and 75% quantiles across genes (rows) of the selected columns of a statistics matrix, one row per column.
 col_quartiles <- function(M, cols) t(apply(M[, cols, drop = FALSE], 2, quantile, c(0.25, 0.5, 0.75), na.rm = TRUE))
-
-## var_ratio_gene: A5 for one gene in one group, the variance ratio of the ratio mean mu-hat to the NB maximum likelihood mean mu-tilde at the fitted
-## M_i and phi, sum M (1 + phi M) sum M / (1 + phi M) / (sum M)^2, and the document's cap 1 + CV^2(O) (population CV of the offsets).
-var_ratio_gene <- function(g, expo, fit) {
-  M <- fit[g, "MU"] * expo; phi <- fit[g, "DISP"]
-  if (!is.finite(phi) || !is.finite(fit[g, "MU"]) || fit[g, "MU"] <= 0) return(NA_real_)
-  sum(M * (1 + phi * M)) * sum(M / (1 + phi * M)) / sum(M)^2
-}
 
 ## ============================================================
 ## Text audit helpers (checks_text.R)
@@ -1232,17 +1276,280 @@ dominance_bias_cell <- function(i, grid, pools, G, streams) with_stream(streams[
 })
 
 ## ============================================================
-## P1: the bootstrap sign test for the dispersion-family contrasts (analysis/checks/sign_boot_test.R, cluster/scripts/sign_boot_grid.R)
+## DOM2: the dominance contrast through the pipeline's route, with the shared shift (analysis/checks/dom_shift_sim.R, cluster/scripts/dom_shift_sim_grid.R)
 ## ============================================================
 
-## SIGN.BOOT.STATS: the 24 statistics one dataset yields, contrast x quantity x scale. The quantities are the dispersion phi, the burst frequency
-## alpha = 1 / phi, the burst size beta = mu phi and the kinetic balance kappa = alpha / beta = 1 / (mu phi^2); the contrasts are total (Pc - Pe), cis
-## (the alleles of the cis cells) and trans (total minus the allele contrast of the trans cells); the scales are log2 and raw.
-SIGN.BOOT.STATS <- as.vector(outer(outer(c("total", "cis", "trans"), c("phi", "alpha", "beta", "kappa"), paste, sep = "."), c("log2", "raw"), paste, sep = "."))
+## DOM2.GENE.COLS: the columns of one simulated gene (dom_sim_task()): its experiment and class, the true values (log2 mu_H, Delta_dom of the log2 mean and
+## the log2 dispersion before the shift, the planted log2 Xi) and the pipeline's estimates (log2 mu_H from the allele means on all hybrid cells, Delta_dom
+## of the log2 mean on the trans cells of the mean partition and of the log2 dispersion on the trans cells of the dispersion partition, the total and trans
+## log2 dispersion contrasts) with their bootstrap sign-test and equivalence p-values.
+DOM2.GENE.COLS <- c("task", "experiment", "gene", "dominance", "lmuH_true", "dmean_true", "ddisp_true", "lxi_true", "lmuH_hat", "dmean_hat", "ddisp_hat",
+                    "total_hat", "trans_hat", "p_total", "p_trans", "pe_total", "pe_trans")
 
-## sign_boot_stats: the 24 statistics (SIGN.BOOT.STATS) from the fitted (mu, phi) of the six groups (rows Pc, Pe, Hcc, Hec, Hct, Het; columns mu, phi).
-## A zero phi gives log2 phi = -Inf and alpha = Inf; +Inf - Inf gives NaN, the undefined value the test counts on the null side.
+## dom_sim_task: one task of DOM2, a block of genes of one simulated experiment. Row i of tasks names the scenario (a row of set$scen: the expression-factor
+## family and the planted shift log2 Xi = xi_a + xi_b log2 mu_H), the experiment and its genes (gene_from to gene_to of set$G). The experiment is rebuilt from
+## its own stream (set$exp_streams), so every block of it sees the same cells and gene values: one design of the observed depths with binomial library
+## splits at the observed share (sim_design()), its hybrid cells in depth order (depth_order_design()) and partitioned at chi_mean and chi_disp
+## (split_indices_by_depth()), and G genes. Each gene takes its parental rates and dispersions from set$genes (rows drawn at random) or, without them, from
+## the generator (log2 mean count per Pc cell uniform on -3 to 6, log2 phi_Pc = -1.5 - 0.25 log2 count + N(0, 0.5^2), Se rate 2^N(0, 0.7^2) and Se phi
+## 2^N(0, 0.5^2) times the Sc values) and a class from set$class_share: "conserved" (phi_Pe = phi_Pc, the alleles at their parents' rates and dispersions),
+## "none" (the alleles at their parents' values, so a parental difference is all cis) and "dominance" (each allele's rate and dispersion moved from its
+## parent's by a factor shared by the two alleles, 2^N(0, 0.4^2), times an allele factor 2^N(0, 0.3^2)). Every hybrid-allele dispersion is then multiplied
+## by the planted Xi at the gene's true log2 mu_H, the geometric mean of the allele rates. Counts come from sim_hybrid_dataset() (intrinsic fraction
+## set$omega). Each gene is estimated as analysis.R Section 2.3 does on its first stage: the NB fits (fit_dispersion()) of each parent on all its cells and of
+## each allele on the trans cells of the dispersion partition with the split variances of those cells, the ratio means of the alleles on the trans cells of
+## the mean partition and on all hybrid cells (log2 mu_H), and the contrasts of .mode_contrasts(). B bootstrap replicates resample each parent and the
+## undivided hybrid cells (a copy keeps its partition membership) and refit the four dispersion groups, a failed refit counting as phi = 0; they give the sign
+## test (sign_boot_p()) and the equivalence test against set$margin (equiv_boot_p()) of the total and trans log2 dispersion contrasts, which need phi > 0 in
+## every observed group they use. The genes draw from the task's stream. Returns one row per gene (DOM2.GENE.COLS).
+dom_sim_task <- function(i, tasks, set, streams) {
+  tk <- tasks[i, ]; sc <- set$scen[set$scen$scenario == tk$scenario, ]
+  stopifnot(nrow(sc) == 1, set$G >= 20, set$B >= 20, all(set$chi[c("mean", "disp")] > 0 & set$chi[c("mean", "disp")] <= 0.5), set$margin > 0,
+            set$omega >= 0, set$omega <= 1, all(set$class_share >= 0), tk$gene_from >= 1, tk$gene_to <= set$G, tk$gene_from <= tk$gene_to)
+  G <- set$G
+  ex <- with_stream(set$exp_streams[[tk$exp_id]], {
+    ds <- depth_order_design(sim_design(set$pools))
+    if (is.null(set$genes)) {
+      lc <- runif(G, -3, 6); mPc <- 2^lc / mean(ds$O_Pc); pPc <- 2^(-1.5 - 0.25 * lc + rnorm(G, 0, 0.5)); mPe <- mPc * 2^rnorm(G, 0, 0.7); pPe <- pPc * 2^rnorm(G, 0, 0.5)
+    } else {
+      j <- sample.int(nrow(set$genes), G, replace = TRUE)
+      mPc <- set$genes$mu_Pc[j]; pPc <- set$genes$phi_Pc[j]; mPe <- set$genes$mu_Pe[j]; pPe <- set$genes$phi_Pe[j]
+    }
+    cls <- sample(names(set$class_share), G, replace = TRUE, prob = set$class_share)
+    pPe[cls == "conserved"] <- pPc[cls == "conserved"]
+    dom <- cls == "dominance"
+    sm <- rnorm(G, 0, 0.4); sp <- rnorm(G, 0, 0.4); am <- matrix(rnorm(2 * G, 0, 0.3), G); ap <- matrix(rnorm(2 * G, 0, 0.3), G)
+    mHc <- mPc * 2^(dom * (sm + am[, 1])); mHe <- mPe * 2^(dom * (sm + am[, 2]))
+    lmuH <- 0.5 * (log2(mHc) + log2(mHe)); lxi <- sc$xi_a + sc$xi_b * lmuH
+    pHc <- pPc * 2^(dom * (sp + ap[, 1]) + lxi); pHe <- pPe * 2^(dom * (sp + ap[, 2]) + lxi)
+    list(ds = ds, par = data.frame(cls, mPc, pPc, mPe, pPe, mHc, mHe, pHc, pHe, lmuH, lxi))
+  })
+  ds <- ex$ds; nH <- length(ds$S)
+  tr_m <- split_indices_by_depth(nH, set$chi[["mean"]])$t; tr_d <- split_indices_by_depth(nH, set$chi[["disp"]])$t
+  in_t <- logical(nH); in_t[tr_d] <- TRUE
+  nPc <- length(ds$O_Pc); nPe <- length(ds$O_Pe)
+  rows <- with_stream(streams[[i]], lapply(tk$gene_from:tk$gene_to, function(j) {
+    p <- ex$par[j, ]
+    x <- sim_hybrid_dataset(ds, mu = c(Pc = p$mPc, Pe = p$mPe, Hc = p$mHc, He = p$mHe), phi = c(Pc = p$pPc, Pe = p$pPe, Hc = p$pHc, He = p$pHe),
+                            omega = set$omega, family = sc$family)
+    fit4 <- function(ic, ie, it) {
+      f <- rbind(fit_dispersion(x$y$Pc[ic], x$O$Pc[ic])[c("mu", "disp")], fit_dispersion(x$y$Pe[ie], x$O$Pe[ie])[c("mu", "disp")],
+                 fit_dispersion(x$y$Hc[it], x$O$Hc[it], x$eta$Hc[it])[c("mu", "disp")], fit_dispersion(x$y$He[it], x$O$He[it], x$eta$He[it])[c("mu", "disp")])
+      dimnames(f) <- list(c("MIX.SC", "MIX.SE", "HYT.SC", "HYT.SE"), c("mu", "phi")); f
+    }
+    fo <- fit4(seq_len(nPc), seq_len(nPe), tr_d)
+    oc <- .mode_contrasts(as.list(fo[, "mu"]), as.list(fo[, "phi"]), c("total", "trans", "mid"))[, "disp"]
+    gm <- list(MIX.SC = fo[["MIX.SC", "mu"]], MIX.SE = fo[["MIX.SE", "mu"]], HYT.SC = sum(x$y$Hc[tr_m]) / sum(x$O$Hc[tr_m]), HYT.SE = sum(x$y$He[tr_m]) / sum(x$O$He[tr_m]))
+    dmean <- .mode_contrasts(gm, as.list(fo[, "phi"]), "mid")[, "mean"]
+    lmuH_hat <- 0.5 * (log2(sum(x$y$Hc) / sum(x$O$Hc)) + log2(sum(x$y$He) / sum(x$O$He)))
+    ok_total <- all(is.finite(fo[1:2, "phi"]) & fo[1:2, "phi"] > 0); ok_trans <- all(is.finite(fo[, "phi"]) & fo[, "phi"] > 0)
+    pv <- c(p_total = NA_real_, p_trans = NA_real_, pe_total = NA_real_, pe_trans = NA_real_)
+    if (ok_total) {
+      xb <- vapply(seq_len(set$B), function(b) { h <- sample.int(nH, nH, replace = TRUE)
+        f <- fit4(sample.int(nPc, nPc, replace = TRUE), sample.int(nPe, nPe, replace = TRUE), h[in_t[h]])
+        f[!is.finite(f[, "phi"]), "phi"] <- 0
+        .mode_contrasts(as.list(f[, "mu"]), as.list(f[, "phi"]), c("total", "trans"))[, "disp"] }, numeric(2))
+      pv[c("p_total", "pe_total")] <- c(sign_boot_p(xb["total", ], sign(oc[["total"]])), equiv_boot_p(xb["total", ], set$margin))
+      if (ok_trans) pv[c("p_trans", "pe_trans")] <- c(sign_boot_p(xb["trans", ], sign(oc[["trans"]])), equiv_boot_p(xb["trans", ], set$margin))
+    }
+    c(task = i, experiment = tk$exp_id, gene = j, dominance = as.numeric(p$cls == "dominance"), lmuH_true = p$lmuH,
+      dmean_true = 0.5 * (log2(p$mHc) + log2(p$mHe) - log2(p$mPc) - log2(p$mPe)), ddisp_true = 0.5 * (log2(p$pHc) + log2(p$pHe) - log2(p$pPc) - log2(p$pPe)),
+      lxi_true = p$lxi, lmuH_hat = lmuH_hat, dmean_hat = unname(dmean), ddisp_hat = if (ok_trans) unname(oc[["mid"]]) else NA_real_,
+      total_hat = if (ok_total) unname(oc[["total"]]) else NA_real_, trans_hat = if (ok_trans) unname(oc[["trans"]]) else NA_real_, pv)
+  }))
+  out <- as.data.frame(do.call(rbind, rows)); out$scenario <- tk$scenario
+  out[, c("scenario", DOM2.GENE.COLS)]
+}
+
+## dom_sim_summary: DOM2 from the genes of every simulated experiment (rows of dom_sim_task(), one scenario or several). Within each experiment, as
+## analysis.R Section 2.3 does: BH across genes of the equivalence and sign-test p-values of the total and trans log2 dispersion contrasts; the calibrators
+## (both equivalence q < sig, finite log2 mu_H and Delta_dom) and the line log2 Xi of dom_shift_curve(extend = TRUE) fitted on them, and for comparison the line
+## on the merely non-significant calibrators (both sign-test q >= sig) held at its end values; an experiment with fewer than 20 calibrators has no line, as
+## dom_shift_curve() requires. Each gene's error before the scaling is the estimated Delta_dom of log2 phi minus its true Delta_dom (the planted shift
+## included), and after it the shifted estimate (minus the fitted line at the estimated log2 mu_H) minus the true Delta_dom beyond the planted shift, which is
+## zero for every gene without dominance; the mean contrast carries no shift. Genes fall into n_dec equal-count deciles of the estimated log2 mu_H (genes with a
+## finite Delta_dom of log2 phi) within their experiment. Returns deciles: per scenario, decile and gene set (all genes, genes without dominance, genes with
+## dominance) and quantity (disp_before, disp_after, disp_after_nonsig, mean), the mean error over the experiments with a value, its Monte Carlo SE (the SD
+## of the experiments' decile means over the square root of their number when there are at least 3, else the SD over the genes over the square root of
+## their number), the median error, the genes and experiments, and the decile's log2 mu_H range; and lines: per experiment, the calibrator counts, the share
+## of dominance genes among the calibrators, the fitted and the planted line (intercept, slope) and its error at the decile midpoints.
+dom_sim_summary <- function(tab, sig = 0.05, n_dec = 10) {
+  stopifnot(is.data.frame(tab), all(c("scenario", DOM2.GENE.COLS) %in% names(tab)), is.numeric(sig), sig > 0, sig < 1, n_dec >= 2)
+  per_exp <- split(tab, paste(tab$scenario, tab$experiment))
+  ge <- list(); ln <- list()
+  for (k in names(per_exp)) {
+    d <- per_exp[[k]]
+    qe_t <- p.adjust(d$pe_trans, "BH"); qe_T <- p.adjust(d$pe_total, "BH"); q_t <- p.adjust(d$p_trans, "BH"); q_T <- p.adjust(d$p_total, "BH")
+    fin <- is.finite(d$lmuH_hat) & is.finite(d$ddisp_hat)
+    cal <- (qe_t < sig) %in% TRUE & (qe_T < sig) %in% TRUE & fin
+    cal_ns <- (q_t >= sig) %in% TRUE & (q_T >= sig) %in% TRUE & fin
+    line <- if (sum(cal) >= 20) dom_shift_curve(d$ddisp_hat, d$lmuH_hat, cal, extend = TRUE) else rep(NA_real_, nrow(d))
+    line_ns <- if (sum(cal_ns) >= 20) dom_shift_curve(d$ddisp_hat, d$lmuH_hat, cal_ns, extend = FALSE) else rep(NA_real_, nrow(d))
+    cf <- attr(line, "coef"); cf_ns <- attr(line_ns, "coef")
+    d$err_disp_before <- d$ddisp_hat - d$ddisp_true
+    d$err_disp_after <- (d$ddisp_hat - line) - (d$ddisp_true - d$lxi_true)
+    d$err_disp_after_nonsig <- (d$ddisp_hat - line_ns) - (d$ddisp_true - d$lxi_true)
+    d$err_mean <- d$dmean_hat - d$dmean_true
+    d$decile <- NA_integer_; d$decile[fin] <- pmin(n_dec, ceiling(rank(d$lmuH_hat[fin], ties.method = "first") / sum(fin) * n_dec))
+    ge[[k]] <- d
+    xa <- d$scenario[1]; xb <- unique(d$experiment)
+    true_ab <- if (sum(fin) >= 2) coef(lm(lxi_true ~ lmuH_true, data = d))[1:2] else c(NA_real_, NA_real_)
+    ln[[k]] <- data.frame(scenario = xa, experiment = xb, genes = nrow(d), finite = sum(fin), calibrators = sum(cal), calibrators_dominance = mean(d$dominance[cal] == 1),
+                          calibrators_nonsig = sum(cal_ns), intercept = if (is.null(cf)) NA_real_ else cf[["intercept"]], slope = if (is.null(cf)) NA_real_ else cf[["slope"]],
+                          x_min = if (is.null(cf)) NA_real_ else cf[["x_min"]], x_max = if (is.null(cf)) NA_real_ else cf[["x_max"]],
+                          intercept_nonsig = if (is.null(cf_ns)) NA_real_ else cf_ns[["intercept"]], slope_nonsig = if (is.null(cf_ns)) NA_real_ else cf_ns[["slope"]],
+                          intercept_true = unname(true_ab[1]), slope_true = unname(true_ab[2]), stringsAsFactors = FALSE)
+  }
+  ge <- do.call(rbind, ge); rownames(ge) <- NULL
+  qcol <- c(disp_before = "err_disp_before", disp_after = "err_disp_after", disp_after_nonsig = "err_disp_after_nonsig", mean = "err_mean")
+  sets <- list(all = function(x) rep(TRUE, nrow(x)), no_dominance = function(x) x$dominance == 0, dominance = function(x) x$dominance == 1)
+  out <- list()
+  for (sn in unique(ge$scenario)) for (dc in seq_len(n_dec)) for (st in names(sets)) for (q in names(qcol)) {
+    x <- ge[ge$scenario == sn & ge$decile %in% dc, , drop = FALSE]; x <- x[sets[[st]](x), , drop = FALSE]
+    v <- x[[qcol[[q]]]]; ok <- is.finite(v)
+    em <- tapply(v[ok], x$experiment[ok], mean); ne <- length(em)
+    out[[length(out) + 1]] <- data.frame(scenario = sn, decile = dc, genes_set = st, quantity = q, genes = sum(ok), experiments = ne,
+                                         lmuH_from = if (nrow(x)) min(x$lmuH_hat) else NA_real_, lmuH_to = if (nrow(x)) max(x$lmuH_hat) else NA_real_,
+                                         bias = if (ne) mean(em) else NA_real_,
+                                         bias_se = if (ne >= 3) sd(em) / sqrt(ne) else if (sum(ok) > 2) sd(v[ok]) / sqrt(sum(ok)) else NA_real_,
+                                         se_source = if (ne >= 3) "experiments" else "genes", median_error = if (sum(ok)) median(v[ok]) else NA_real_, stringsAsFactors = FALSE)
+  }
+  out <- do.call(rbind, out); out$z <- out$bias / out$bias_se
+  list(deciles = out, lines = do.call(rbind, ln), genes = ge)
+}
+
+## dom_sim_headline: the headline of a DOM2 summary (dom_sim_summary()) for check_save(): per scenario, the calibrator counts and the fitted against the
+## planted line, and, for the genes without dominance, the range of the decile biases of Delta_dom of log2 phi before and after the scaling (both lines) and
+## of log2 mu, with the largest |bias| / SE and the number of deciles beyond 2 SE.
+dom_sim_headline <- function(sm) {
+  stopifnot(is.list(sm), all(c("deciles", "lines") %in% names(sm)))
+  unlist(lapply(unique(sm$deciles$scenario), function(sn) {
+    ln <- sm$lines[sm$lines$scenario == sn, ]; d <- sm$deciles[sm$deciles$scenario == sn & sm$deciles$genes_set == "no_dominance", ]
+    big <- function(q) { x <- d[d$quantity == q & is.finite(d$z), ]
+      if (!nrow(x)) return(sprintf("%s: no value", q))
+      k <- which.max(abs(x$z)); sprintf("%s: bias %.3f to %.3f, largest |z| %.1f (decile %d, bias %.3f, SE %.3f), |z| > 2 in %d of %d deciles", q, min(x$bias), max(x$bias),
+                                        abs(x$z[k]), x$decile[k], x$bias[k], x$bias_se[k], sum(abs(x$z) > 2), nrow(x)) }
+    c(sprintf("%s: equivalent calibrators %s per experiment (line in %d of %d), fitted line %.2f %+.3f against planted %.2f %+.3f; non-significant calibrators %s", sn,
+              paste(range(ln$calibrators), collapse = " to "), sum(is.finite(ln$intercept)), nrow(ln), median(ln$intercept, na.rm = TRUE), median(ln$slope, na.rm = TRUE),
+              ln$intercept_true[1], ln$slope_true[1], paste(range(ln$calibrators_nonsig), collapse = " to ")),
+      sprintf("%s, genes without dominance, %s", sn, vapply(c("disp_before", "disp_after", "disp_after_nonsig", "mean"), big, "")))
+  }))
+}
+
+## ============================================================
+## MD1: correlation of the mean and dispersion errors (analysis/checks/mean_disp_cor.R)
+## ============================================================
+
+## MD1.ARMS: the cell sets of MD1 for each level, the mean and the dispersion of each from the cells the pipeline uses or from disjoint halves.
+##   same       each parent's mean and dispersion on all its cells (parents: Pc, total), as every partition of the pipeline uses them
+##   partitions the hybrid alleles' mean on the cells of the mean partition (chi_mean) and their dispersion on those of the dispersion partition (chi_disp),
+##              which overlap: the mean and dispersion contrasts of the pipeline
+##   kbal, bsize the mean and the dispersion on the same cells of the kinetic balance (chi_kbal) or burst size (chi_bsize) partition
+##   disjoint   every cell set split at random in halves, the mean from one and the dispersion from the other (the parents' and the cis and trans cells of the
+##              dispersion partition)
+MD1.ARMS <- list(same = c("Pc", "total"), partitions = c("Hc", "cis", "trans"), kbal = c("Hc", "cis", "trans"), bsize = c("Hc", "cis", "trans"),
+                 disjoint = c("Pc", "Hc", "total", "cis", "trans"))
+
+## mean_disp_cor_stats: the log2 mean and log2 dispersion of every level and arm of MD1.ARMS for one dataset or bootstrap replicate. x is a simulated gene
+## (sim_hybrid_dataset(): counts y, offsets O and split variances eta of Pc, Pe, Hc, He) and cells the cell indices of each set: Pc, Pe (all cells), PcA, PcB,
+## PeA, PeB (halves) and, for the hybrid, mc, mt, nc, nt, kc, kt, zc, zt (cis and trans cells of the mean, dispersion, kinetic balance and burst size
+## partitions) and ncA, ncB, ntA, ntB (halves of the dispersion partition's cis and trans cells). Means are the pipeline's ratio means and dispersions its NB
+## fits (fit_dispersion(), the alleles with the split variances of their cells), a failed fit giving NA. A level's log2 mean and dispersion are those of the
+## group (Pc, Hc on the cis cells) or of the contrast (total Pc - Pe; cis Hc - He on the cis cells; trans total minus Hc - He on the trans cells), a zero
+## giving +-Inf. Returns a named vector <arm>.<level>.mean and <arm>.<level>.disp.
+mean_disp_cor_stats <- function(x, cells) {
+  stopifnot(all(c("Pc", "Pe", "Hc", "He") %in% names(x$y)), all(c("Pc", "Pe", "PcA", "PcB", "PeA", "PeB", "mc", "mt", "nc", "nt", "kc", "kt", "zc", "zt",
+                                                               "ncA", "ncB", "ntA", "ntB") %in% names(cells)))
+  par <- function(k) if (k %in% c("Pc", "PcA", "PcB")) "Pc" else "Pe"
+  lm_ <- function(g, set) { ix <- cells[[set]]; suppressWarnings(log2(sum(x$y[[g]][ix]) / sum(x$O[[g]][ix]))) }
+  ld_ <- function(g, set) { ix <- cells[[set]]; e <- if (g %in% c("Hc", "He")) x$eta[[g]][ix] else 0
+    suppressWarnings(log2(fit_dispersion(x$y[[g]][ix], x$O[[g]][ix], e)[["disp"]])) }
+  ## the parents: means on all cells and on half A, dispersions on all cells and on half B
+  pm <- c(Pc = lm_("Pc", "Pc"), Pe = lm_("Pe", "Pe"), PcA = lm_("Pc", "PcA"), PeA = lm_("Pe", "PeA"))
+  pd <- c(Pc = ld_("Pc", "Pc"), Pe = ld_("Pe", "Pe"), PcB = ld_("Pc", "PcB"), PeB = ld_("Pe", "PeB"))
+  ## the hybrid alleles: means and dispersions on the cell sets each arm uses
+  hm <- sapply(c("mc", "mt", "kc", "kt", "zc", "zt", "ncA", "ntA"), function(st) c(Hc = lm_("Hc", st), He = lm_("He", st)))
+  hd <- sapply(c("nc", "nt", "kc", "kt", "zc", "zt", "ncB", "ntB"), function(st) c(Hc = ld_("Hc", st), He = ld_("He", st)))
+  arm_sets <- list(partitions = c("mc", "mt", "nc", "nt", "Pc", "Pe", "Pc", "Pe"), kbal = c("kc", "kt", "kc", "kt", "Pc", "Pe", "Pc", "Pe"),
+                   bsize = c("zc", "zt", "zc", "zt", "Pc", "Pe", "Pc", "Pe"), disjoint = c("ncA", "ntA", "ncB", "ntB", "PcA", "PeA", "PcB", "PeB"))
+  out <- c(same.Pc.mean = pm[["Pc"]], same.Pc.disp = pd[["Pc"]], same.total.mean = pm[["Pc"]] - pm[["Pe"]], same.total.disp = pd[["Pc"]] - pd[["Pe"]],
+           disjoint.Pc.mean = pm[["PcA"]], disjoint.Pc.disp = pd[["PcB"]], disjoint.total.mean = pm[["PcA"]] - pm[["PeA"]], disjoint.total.disp = pd[["PcB"]] - pd[["PeB"]])
+  for (a in names(arm_sets)) {
+    s <- arm_sets[[a]]
+    tm <- pm[[s[5]]] - pm[[s[6]]]; td <- pd[[s[7]]] - pd[[s[8]]]
+    out <- c(out, setNames(c(hm["Hc", s[1]], hd["Hc", s[3]], hm["Hc", s[1]] - hm["He", s[1]], hd["Hc", s[3]] - hd["He", s[3]],
+                             tm - (hm["Hc", s[2]] - hm["He", s[2]]), td - (hd["Hc", s[4]] - hd["He", s[4]])),
+                           paste(a, rep(c("Hc", "cis", "trans"), each = 2), c("mean", "disp"), sep = ".")))
+  }
+  out[is.nan(out)] <- NA
+  out
+}
+
+## mean_disp_cor_cell: one cell of MD1, the correlation of the errors of the log2 mean and the log2 dispersion of one group and of the total, cis and trans
+## contrasts, for each arm of MD1.ARMS. Row i of grid gives the expression-factor family (sim_pos_factor()), the mean count per parental cell (mean) and the
+## dispersion phi of every group (no true contrast), set the design pools, the partition fractions chi (mean, disp, kbal, bsize), the intrinsic fraction omega
+## of the hybrid alleles (a shared extrinsic factor and a private one, sim_hybrid_dataset()), the R datasets and B bootstrap replicates of each. Each dataset
+## is one design of the observed depths with binomial library splits (sim_design(), hybrid cells in depth order and partitioned by split_indices_by_depth()),
+## with random halves of each parent and of the dispersion partition's cis and trans cells; each replicate resamples each parent and the undivided hybrid
+## cells, each copy keeping its partition and half memberships (as the pipeline's draw plans keep them). Returns, per arm and level: the Monte Carlo
+## correlation of the estimates over the datasets (finite pairs) with its Fisher SE 1 / sqrt(n - 3), the bootstrap correlation (over the replicates of each
+## dataset, averaged over the datasets) with its SE (SD over datasets / sqrt(R)), the Monte Carlo covariance with its SE, the share of datasets with a
+## non-finite estimate, and, for the parent Pc, the first-order covariance of the moment estimator on shared cells with equal offsets,
+## (E[(a - 1)^3] - 2 phi^2) / (N phi (log 2)^2) on the log2 scale (Methods: Separate partitions for each quantity; check A4_theory), zero on disjoint
+## halves; the overlap of the mean and dispersion cis cells of the partitions arm is |c_mean & c_disp| / sqrt(|c_mean| |c_disp|).
+mean_disp_cor_cell <- function(i, grid, set, R, B, streams) with_stream(streams[[i]], {
+  g <- grid[i, ]
+  stopifnot(g$family %in% c("gamma", "lognormal", "bimodal"), g$mean > 0, g$phi > 0, R >= 10, B >= 20, all(c("mean", "disp", "kbal", "bsize") %in% names(set$chi)),
+            all(set$chi > 0 & set$chi <= 0.5), set$omega >= 0, set$omega <= 1)
+  a3 <- mean((sim_pos_factor(4e6, g$family, 1, g$phi) - 1)^3)
+  obs <- NULL; bcor <- NULL
+  for (r in seq_len(R)) {
+    ds <- depth_order_design(sim_design(set$pools))
+    nPc <- length(ds$O_Pc); nPe <- length(ds$O_Pe); nH <- length(ds$S); mu <- g$mean / mean(ds$O_Pc)
+    x <- sim_hybrid_dataset(ds, mu = c(Pc = mu, Pe = mu, Hc = mu, He = mu), phi = c(Pc = g$phi, Pe = g$phi, Hc = g$phi, He = g$phi), omega = set$omega, family = g$family)
+    memb <- lapply(set$chi[c("mean", "disp", "kbal", "bsize")], function(ch) { v <- logical(nH); v[split_indices_by_depth(nH, ch)$c] <- TRUE; v })
+    aPc <- sample(c(TRUE, FALSE), nPc, replace = TRUE); aPe <- sample(c(TRUE, FALSE), nPe, replace = TRUE); aH <- sample(c(TRUE, FALSE), nH, replace = TRUE)
+    cells_of <- function(ip, ie, h) list(Pc = ip, Pe = ie, PcA = ip[aPc[ip]], PcB = ip[!aPc[ip]], PeA = ie[aPe[ie]], PeB = ie[!aPe[ie]],
+                                         mc = h[memb$mean[h]], mt = h[!memb$mean[h]], nc = h[memb$disp[h]], nt = h[!memb$disp[h]],
+                                         kc = h[memb$kbal[h]], kt = h[!memb$kbal[h]], zc = h[memb$bsize[h]], zt = h[!memb$bsize[h]],
+                                         ncA = h[memb$disp[h] & aH[h]], ncB = h[memb$disp[h] & !aH[h]], ntA = h[!memb$disp[h] & aH[h]], ntB = h[!memb$disp[h] & !aH[h]])
+    o <- mean_disp_cor_stats(x, cells_of(seq_len(nPc), seq_len(nPe), seq_len(nH)))
+    xb <- vapply(seq_len(B), function(b) mean_disp_cor_stats(x, cells_of(sample.int(nPc, nPc, TRUE), sample.int(nPe, nPe, TRUE), sample.int(nH, nH, TRUE))), numeric(length(o)))
+    pairs <- sub("\\.mean$", "", names(o)[endsWith(names(o), ".mean")])
+    bc <- vapply(pairs, function(p) { a <- xb[paste0(p, ".mean"), ]; d <- xb[paste0(p, ".disp"), ]; ok <- is.finite(a) & is.finite(d)
+      if (sum(ok) > 3 && sd(a[ok]) > 0 && sd(d[ok]) > 0) cor(a[ok], d[ok]) else NA_real_ }, numeric(1))
+    obs <- rbind(obs, o); bcor <- rbind(bcor, bc)
+  }
+  ov <- with(list(mc = split_indices_by_depth(nH, set$chi[["mean"]])$c, nc = split_indices_by_depth(nH, set$chi[["disp"]])$c), length(intersect(mc, nc)) / sqrt(length(mc) * length(nc)))
+  do.call(rbind, lapply(colnames(bcor), function(p) {
+    a <- obs[, paste0(p, ".mean")]; d <- obs[, paste0(p, ".disp")]; ok <- is.finite(a) & is.finite(d); n <- sum(ok)
+    cp <- if (n > 3) (a[ok] - mean(a[ok])) * (d[ok] - mean(d[ok])) else NA_real_
+    arm <- sub("\\..*$", "", p); lev <- sub("^[^.]*\\.", "", p)
+    data.frame(g, arm = arm, level = lev, N_Pc = nPc, N_H = nH, overlap = if (arm == "partitions") ov else if (arm == "disjoint") 0 else 1,
+               cor_mc = if (n > 3) cor(a[ok], d[ok]) else NA_real_, cor_mc_se = if (n > 3) 1 / sqrt(n - 3) else NA_real_,
+               cor_boot = mean(bcor[, p], na.rm = TRUE), cor_boot_se = sd(bcor[, p], na.rm = TRUE) / sqrt(sum(is.finite(bcor[, p]))),
+               cov_mc = if (n > 3) sum(cp) / (n - 1) else NA_real_, cov_mc_se = if (n > 3) sd(cp) / sqrt(n) else NA_real_,
+               cov_formula = if (lev == "Pc") (if (arm == "disjoint") 0 else (a3 - 2 * g$phi^2) / (nPc * g$phi * log(2)^2)) else NA_real_,
+               third_moment = a3, nonfinite_share = 1 - n / nrow(obs), datasets = n, row.names = NULL, stringsAsFactors = FALSE)
+  }))
+})
+
+## ============================================================
+## P1: the bootstrap sign test for the mean and dispersion-family contrasts (analysis/checks/sign_boot_test.R, cluster/scripts/sign_boot_grid.R)
+## ============================================================
+
+## SIGN.BOOT.STATS: the 27 statistics one dataset yields, contrast x quantity x scale. The quantities are the dispersion phi, the burst frequency
+## alpha = 1 / phi, the burst size beta = mu phi and the kinetic balance kappa = alpha / beta = 1 / (mu phi^2), each on the log2 and raw scales, and the
+## mean mu on the log2 scale, the one scale the pipeline tests it on; the contrasts are total (Pc - Pe), cis (the alleles of the cis cells) and trans (total
+## minus the allele contrast of the trans cells). The 24 dispersion-family statistics come first, in the order of the earlier runs.
+SIGN.BOOT.STATS <- c(as.vector(outer(outer(c("total", "cis", "trans"), c("phi", "alpha", "beta", "kappa"), paste, sep = "."), c("log2", "raw"), paste, sep = ".")),
+                     paste(c("total", "cis", "trans"), "mean", "log2", sep = "."))
+
+## sign_boot_stats: the 27 statistics (SIGN.BOOT.STATS) from the fitted (mu, phi) of the six groups (rows Pc, Pe, Hcc, Hec, Hct, Het; columns mu, phi).
+## A zero phi gives log2 phi = -Inf and alpha = Inf, and a zero mean log2 mu = -Inf; +Inf - Inf gives NaN, the undefined value the test counts on the null
+## side.
 sign_boot_stats <- function(f) {
+  stopifnot(all(c("Pc", "Pe", "Hcc", "Hec", "Hct", "Het") %in% rownames(f)), all(c("mu", "phi") %in% colnames(f)))
   q <- cbind(phi = f[, "phi"], alpha = 1 / f[, "phi"], beta = f[, "mu"] * f[, "phi"], kappa = 1 / (f[, "mu"] * f[, "phi"]^2))
   out <- numeric(0)
   for (sc in c("log2", "raw")) {
@@ -1250,51 +1557,66 @@ sign_boot_stats <- function(f) {
     tot <- v["Pc", ] - v["Pe", ]; cis <- v["Hcc", ] - v["Hec", ]; tra <- tot - (v["Hct", ] - v["Het", ])
     out <- c(out, setNames(c(tot, cis, tra), paste(rep(c("total", "cis", "trans"), each = 4), colnames(q), sc, sep = ".")))
   }
+  lm <- suppressWarnings(log2(f[, "mu"])); mt <- lm[["Pc"]] - lm[["Pe"]]
+  out <- c(out, setNames(c(mt, lm[["Hcc"]] - lm[["Hec"]], mt - (lm[["Hct"]] - lm[["Het"]])), paste(c("total", "cis", "trans"), "mean", "log2", sep = ".")))
   out[SIGN.BOOT.STATS]
 }
 
 ## sign_boot_cell: one cell of P1, the type I error and power of the bootstrap sign test. Row i of grid gives the cells per group N (each parent N
 ## cells, the hybrid N cells split half cis and half trans by depth, as split_indices_by_depth() does), the mean count per parental cell (mean), the
-## dispersion phi, an effect ratio and its target ("none": every group has phi, every true contrast is zero; "total": Pc has ratio x phi; "cis": the Sc
-## allele has ratio x phi, in the cis and the trans cells) and R, the datasets of the cell. Every group has the same per-genome rate, so with ratio 1 every
-## quantity's true contrast is zero. Offsets are drawn from the pools (the observed depths); the hybrid alleles share an extrinsic factor of variance
-## ext_share x the smaller allele phi and each allele carries the private variance that gives it its phi (phi = 0: Poisson counts). Each dataset fits the
-## six groups with the pipeline's NB estimator (fit_six()), then B bootstrap replicates resample each parent and the undivided hybrid cells (a copy keeps its
-## cis or trans membership) and refit every group, a failed refit counting as phi = 0. As in the pipeline: a dataset with a failed observed fit has no
-## contrast, and the log2 estimate exists only with every phi > 0. The test reads the observed sign of the log2 contrast (+-Inf allowed), or of the raw one
-## when the log2 value is undefined, so it also tests a log2 contrast at an observed zero, which the pipeline leaves untested (log2_estimate gives the share
-## the pipeline tests). Returns per statistic: the share of datasets with a contrast and with a log2 estimate, the rejection rates at 0.05 and 0.01
-## (p <= alpha) under the pipeline's rule and under the tie-splitting variant with binomial SEs, the coverage of the true contrast by the 95% percentile
-## interval (undefined replicates dropped; NA where the truth is undefined, log2 at phi = 0), and the mean shares of tied and undefined replicates.
+## dispersion phi, a dispersion effect ratio and its target ("none": every group has phi; "total": Pc has ratio x phi; "cis": the Sc allele has ratio x phi,
+## in the cis and the trans cells), a mean effect mean_ratio and its target mean_target (the same three targets, moving the per-genome rate instead), the
+## expression-factor family (gamma, lognormal or bimodal, sim_pos_factor(); a grid without the columns family, mean_ratio and mean_target runs as gamma with
+## no mean effect, as before they existed) and R, the datasets of the cell. With both ratios 1 every quantity's true contrast is zero; with a mean effect
+## alone the true phi and alpha contrasts stay zero, so their rejection rate is the leak of a mean difference into the dispersion tests. Offsets are drawn from
+## the pools (the observed depths); the hybrid alleles share an extrinsic factor of variance ext_share x the smaller allele phi and each allele carries the
+## private variance that gives it its phi (phi = 0: Poisson counts), both from the family. Each dataset fits the six groups with the pipeline's NB
+## estimator (fit_six()), then B bootstrap replicates resample each parent and the undivided hybrid cells (a copy keeps its cis or trans membership) and
+## refit every group, a failed refit counting as phi = 0 and a group whose resampled counts are all zero having mean 0. As in the pipeline: a dataset with a
+## failed observed fit has no dispersion contrast, the log2 dispersion estimate exists only with every phi > 0, and the mean contrasts need a positive
+## observed mean in every group. The dispersion test reads the observed sign of the log2 contrast (+-Inf allowed), or of the raw one when the log2 value is
+## undefined, so it also tests a log2 contrast at an observed zero, which the pipeline leaves untested (log2_estimate gives the share the pipeline tests).
+## Returns per statistic: the share of datasets with a contrast and with a log2 estimate, the rejection rates at 0.05 and 0.01 (p <= alpha) under the
+## pipeline's rule and under the tie-splitting variant with binomial SEs, the coverage of the true contrast by the 95% percentile interval (undefined
+## replicates dropped; NA where the truth is undefined, log2 at phi = 0), and the mean shares of tied and undefined replicates.
 sign_boot_cell <- function(i, grid, pools, B, ext_share = 0.5, streams) with_stream(streams[[i]], {
   g <- grid[i, ]
-  stopifnot(g$N >= 50, g$mean > 0, g$phi >= 0, g$ratio >= 1, g$target %in% c("none", "total", "cis"), g$R >= 10, B >= 20)
+  fam <- if (is.null(g$family)) "gamma" else as.character(g$family)
+  mr  <- if (is.null(g$mean_ratio)) 1 else g$mean_ratio
+  mtg <- if (is.null(g$mean_target)) "none" else as.character(g$mean_target)
+  stopifnot(g$N >= 50, g$mean > 0, g$phi >= 0, g$ratio >= 1, g$target %in% c("none", "total", "cis"), g$R >= 10, B >= 20,
+            fam %in% c("gamma", "lognormal", "bimodal"), is.numeric(mr), mr >= 1, mtg %in% c("none", "total", "cis"))
   N <- g$N; mu <- g$mean / median(c(pools$O_Pc, pools$O_Pe))
   phi <- c(Pc = g$phi, Pe = g$phi, Hc = g$phi, He = g$phi)
   if (g$target == "total") phi[["Pc"]] <- g$phi * g$ratio
   if (g$target == "cis")   phi[["Hc"]] <- g$phi * g$ratio
+  mus <- c(Pc = mu, Pe = mu, Hc = mu, He = mu)
+  if (mtg == "total") mus[["Pc"]] <- mu * mr
+  if (mtg == "cis")   mus[["Hc"]] <- mu * mr
   s2d <- ext_share * min(phi[["Hc"]], phi[["He"]]); vq <- pmax((1 + phi[c("Hc", "He")]) / (1 + s2d) - 1, 0)
-  ## true statistics: per-genome rate mu in every group (each hybrid allele is offset by an allele library, so the allele rate is the per-genome rate)
-  tf <- cbind(mu = mu, phi = c(Pc = phi[["Pc"]], Pe = phi[["Pe"]], Hcc = phi[["Hc"]], Hec = phi[["He"]], Hct = phi[["Hc"]], Het = phi[["He"]]))
+  ## true statistics: each group's per-genome rate (each hybrid allele is offset by an allele library, so the allele rate is the per-genome rate)
+  tf <- cbind(mu = c(Pc = mus[["Pc"]], Pe = mus[["Pe"]], Hcc = mus[["Hc"]], Hec = mus[["He"]], Hct = mus[["Hc"]], Het = mus[["He"]]),
+              phi = c(Pc = phi[["Pc"]], Pe = phi[["Pe"]], Hcc = phi[["Hc"]], Hec = phi[["He"]], Hct = phi[["Hc"]], Het = phi[["He"]]))
   truth <- sign_boot_stats(tf)
-  ns <- length(SIGN.BOOT.STATS)
+  ns <- length(SIGN.BOOT.STATS); is_mean <- grepl("\\.mean\\.", SIGN.BOOT.STATS)
   res <- array(NA_real_, c(ns, g$R, 7), dimnames = list(SIGN.BOOT.STATS, NULL, c("tested", "log2_est", "p_null", "p_split", "cover", "ties", "undef")))
   for (r in seq_len(g$R)) {
     e <- list(Pc = sample(pools$O_Pc, N, replace = TRUE), Pe = sample(pools$O_Pe, N, replace = TRUE), H = sort(sample(pools$O_H, N, replace = TRUE), decreasing = TRUE))
     sp <- split_indices_by_depth(N, 0.5)
-    d <- sim_pos_factor(N, "gamma", 1, s2d)
-    y <- list(Pc = rpois(N, mu * e$Pc * sim_pos_factor(N, "gamma", 1, phi[["Pc"]])), Pe = rpois(N, mu * e$Pe * sim_pos_factor(N, "gamma", 1, phi[["Pe"]])),
-              Hc = rpois(N, mu * e$H * d * sim_pos_factor(N, "gamma", 1, vq[["Hc"]])), He = rpois(N, mu * e$H * d * sim_pos_factor(N, "gamma", 1, vq[["He"]])))
+    d <- sim_pos_factor(N, fam, 1, s2d)
+    y <- list(Pc = rpois(N, mus[["Pc"]] * e$Pc * sim_pos_factor(N, fam, 1, phi[["Pc"]])), Pe = rpois(N, mus[["Pe"]] * e$Pe * sim_pos_factor(N, fam, 1, phi[["Pe"]])),
+              Hc = rpois(N, mus[["Hc"]] * e$H * d * sim_pos_factor(N, fam, 1, vq[["Hc"]])), He = rpois(N, mus[["He"]] * e$H * d * sim_pos_factor(N, fam, 1, vq[["He"]])))
     fo <- fit_six(y, e, list(Pc = seq_len(N), Pe = seq_len(N), c = sp$c, t = sp$t))
-    tested <- all(is.finite(fo[, "phi"]))
+    tested_disp <- all(is.finite(fo[, "phi"])); tested_mean <- all(is.finite(fo[, "mu"]) & fo[, "mu"] > 0)
     obs <- sign_boot_stats(fo)
     xb <- vapply(seq_len(B), function(b) { h <- sample.int(N, N, replace = TRUE)
       f <- fit_six(y, e, list(Pc = sample.int(N, N, replace = TRUE), Pe = sample.int(N, N, replace = TRUE), c = h[h %in% sp$c], t = h[h %in% sp$t]))
       f[!is.finite(f[, "phi"]), "phi"] <- 0; sign_boot_stats(f) }, numeric(ns))
     for (k in seq_len(ns)) {
       st <- SIGN.BOOT.STATS[k]; x <- xb[k, ]
+      tested <- if (is_mean[k]) tested_mean else tested_disp
       raw_twin <- sub("\\.log2$", ".raw", st)
-      s <- if (is.nan(obs[[k]]) || is.na(obs[[k]])) sign(obs[[raw_twin]]) else sign(obs[[k]])
+      s <- if ((is.nan(obs[[k]]) || is.na(obs[[k]])) && raw_twin %in% names(obs)) sign(obs[[raw_twin]]) else sign(obs[[k]])
       ci <- if (any(!is.na(x))) quantile(x, c(0.025, 0.975), type = 1, na.rm = TRUE, names = FALSE) else c(NA_real_, NA_real_)
       res[k, r, ] <- c(tested, tested && is.finite(obs[[k]]),
                        if (tested) sign_boot_p(x, s, "null") else NA_real_, if (tested) sign_boot_p(x, s, "split") else NA_real_,
@@ -1302,6 +1624,7 @@ sign_boot_cell <- function(i, grid, pools, B, ext_share = 0.5, streams) with_str
                        mean(x == 0, na.rm = TRUE), mean(is.na(x)))
     }
   }
+  g$family <- fam; g$mean_ratio <- mr; g$mean_target <- mtg
   do.call(rbind, lapply(SIGN.BOOT.STATS, function(st) {
     x <- res[st, , ]; t <- x[, "tested"] == 1; nt <- sum(t); parts <- strsplit(st, ".", fixed = TRUE)[[1]]
     rj <- function(col, a) if (nt) mean(x[t, col] <= a) else NA_real_

@@ -1,6 +1,7 @@
 ###############################################################
 ### sign_boot_grid.R
-### Cluster array of check P1 (analysis/checks/sign_boot_test.R): the bootstrap sign test of the dispersion-family contrasts on every cell of P1.GRID.
+### Cluster array of check P1 (analysis/checks/sign_boot_test.R): the bootstrap sign test of the log2 mean and the dispersion-family contrasts on every cell of
+### P1.GRID (nulls, dispersion effects, low counts, and the leak of a mean difference into the dispersion tests under three expression-factor families).
 ###
 ### Inputs  : sign_boot_inputs.rda (P1.GRID, P1.B, P1.POOLS, P1.STREAMS), written by sign_boot_test.R block INPUTS
 ### Output  : sign_boot_output_<k>of<K>.rda for array task k of K, holding P1.TASKS (the grid cells this task ran) and P1.PART (one row per cell and

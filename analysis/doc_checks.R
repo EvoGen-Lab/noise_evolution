@@ -12,7 +12,8 @@
 ###         state shared by every group or present in the parents only, the two-culture case of the data (rare_cond_cell()); needs only the Section 1
 ###         checkpoint, whose offsets it rebuilds as Section 2 does (library_offsets()).
 ### The checks keep their own seeds and streams, so a part reruns identically on its own. Cluster-dependent parts read outputs already copied back:
-### the sign-test array (sign_boot_test.R MERGE: P1) and the artefact array (artefact_tests.R T0, T8, T12).
+### the sign-test array (sign_boot_test.R MERGE: P1), the dominance-shift array (dom_shift_sim.R MERGE: DOM2) and the artefact array (artefact_tests.R T0,
+### T8, T12). The part mean_disp_cor (MD1) runs its full grid here, about 4 core-hours.
 ###############################################################
 library(here); source(here("R", "setup.R")); source(here("R", "functions_checks.R"))
 library(parallel)
@@ -21,7 +22,8 @@ CHECK.SCRIPT   <- "analysis/doc_checks.R"
 CORES          <- if (.Platform$OS.type == "windows") 1 else max(1, detectCores() - 1)   # mclapply forks, so Windows runs on one core
 SEED.DOC       <- 9100
 ## Settings; a value set before sourcing this script is kept, so a run can select parts or sizes.
-if (!exists("DOC.PARTS"))      DOC.PARTS      <- c("sim", "data", "leak", "artefact", "mse", "state_groups", "state_conditioned", "sign_boot", "DOM1", "M4", "text")   # text last: it writes REPORT.md
+if (!exists("DOC.PARTS"))      DOC.PARTS      <- c("sim", "data", "leak", "artefact", "mse", "state_groups", "state_conditioned", "sign_boot", "dom_shift_sim", "mean_disp_cor",
+                                                    "DOM1", "M4", "text")   # text last: it writes REPORT.md
 if (!exists("DOC.CHECK.SIZE")) DOC.CHECK.SIZE <- 1     # replicate scale of checks_sim.R (1 = full size)
 if (!exists("DOM1.G"))         DOM1.G         <- 300   # genes per DOM1 cell
 if (!exists("M4.R"))           M4.R           <- 100   # datasets per M4 cell
@@ -48,6 +50,8 @@ DOC.CHECKS <- data.frame(rbind(
   c("Library split correction", "The split correction closes the loop; fits truncated by the correction", "B3, B6", "sim, data", "Section 2 (B6)"),
   c("Appendix D: the per-genome hybrid dispersion", "Route A against the summed counts and the predicted ploidy shift (F5 and F5_routes)", "F5, ROUTE.CHECK", "data, pipeline", "Section 2"),
   c("Contrasts: dominance", "The dominance contrasts are unbiased when the hybrid departs from its parents", "DOM1", "DOM1", "none (observed design with Section 2)"),
+  c("Hybrid noise shift", "Remaining bias of Delta_dom of log2 mu and log2 phi by expression decile, before and after the shift fitted on equivalent calibrators, through the pipeline's route",
+    "DOM2", "dom_shift_sim", "dom_shift_sim array outputs (DOM2); none (DOM2_local); uses Sections 1 and 2 when present"),
   c("Contrasts", "Gene sets and exclusions per contrast and scale (observed-fit rules)", "E4", "data", "Section 2"),
   c("Contrasts: bootstrap intervals", "Coverage of the percentile intervals with zero refits at -Inf", "E3", "sim", "none"),
   c("Statistical power", "Partition fractions and sizes; cis variance falls as 1/n; equal precision; depth balance; call stability", "C1, C2, C3, C6", "data", "Section 2"),
@@ -55,7 +59,10 @@ DOC.CHECKS <- data.frame(rbind(
     "Section 10 modes checkpoint (power_analysis.R 10.9 to 10.14)"),
   c("Model assumptions: large samples", "Every partition keeps about 800 cells", "PARTITION.REPORT", "pipeline", "Section 2"),
   c("Separate partitions for each quantity", "Mean and dispersion errors covary on shared cells by mu (E[(a - 1)^3] - 2 phi^2) / N", "A4, A10, C7", "sim, data", "Section 2 (data arms)"),
-  c("Tests of contrasts", "The bootstrap sign test: type I error for Poisson and small equal dispersions, power, cost of ties on the null side", "P1, P1_local", "sign_boot", "sign_boot array outputs (P1); Section 1 (P1_local)"),
+  c("Separate partitions for each quantity", "Bootstrap correlation of the mean and dispersion errors per group and for the total, cis and trans contrasts on the pipeline's partitions and on disjoint cells, by factor family",
+    "MD1", "mean_disp_cor", "none; uses Sections 1 and 2 when present"),
+  c("Tests of contrasts", "The bootstrap sign test of the log2 mean and the dispersion family: type I error for Poisson and small equal dispersions and at low counts, power, cost of ties on the null side, and the leak of a mean difference into the dispersion tests under gamma, lognormal and bimodal factors",
+    "P1, P1_local", "sign_boot", "sign_boot array outputs (P1); Section 1 (P1_local)"),
   c("Tests of contrasts", "The cis and trans sign tests keep their size when f is estimated from the same cells", "C4", "sim", "none"),
   c("Multiple testing", "Genes at the p-value floor 2 / (B + 1) and the reach of BH", "D9", "data", "Section 2"),
   c("Appendix C", "Bias of the moment estimator; convergence and agreement on the data", "F1", "sim, data", "Section 2 (data arm)"),
@@ -86,6 +93,8 @@ DOC.SCRIPTS <- list(
   state_groups      = list(file = "analysis/checks/state_groups.R",      needs = 1,          settings = list()),
   state_conditioned = list(file = "analysis/checks/state_conditioned.R", needs = 1,          settings = list()),
   sign_boot         = list(file = "analysis/checks/sign_boot_test.R",    needs = integer(0), settings = list(P1.RUN = c("INPUTS", "MERGE"))),
+  dom_shift_sim     = list(file = "analysis/checks/dom_shift_sim.R",     needs = integer(0), settings = list(DOM2.RUN = c("INPUTS", "MERGE"))),
+  mean_disp_cor     = list(file = "analysis/checks/mean_disp_cor.R",     needs = integer(0), settings = list(MD1.RUN = "FULL")),
   text              = list(file = "analysis/checks/checks_text.R",       needs = integer(0), settings = list()))
 
 ## Each part runs in its own environment with its settings, so one part's objects never reach another; an error is recorded and the run goes on.
