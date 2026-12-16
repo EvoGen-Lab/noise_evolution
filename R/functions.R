@@ -156,7 +156,7 @@
 ###     seed_check_rows() - Summary rows (correlation, SE ratio median and IQR, count) of a two-seed bootstrap SE comparison, for the gene-level and co-expression checks.
 ###     se_floor_row() - count and median bootstrap SE (one column per SE vector) among items whose attenuation is at least floor f.
 ###     coexpr_seed_check() - two-seed adequacy check for the co-expression bootstrap.
-###     coexpr_perm_draw() - one permutation draw for the co-expression null of total and cis: the pooled-cell order and the per-cell allele swaps.
+###     coexpr_perm_draw() - one permutation draw for the co-expression nulls of total, cis and trans: the pooled-cell order and one set of allele swaps of the hybrid cells.
 ###     axis_mixture_summary() - variance explained, effective genes, mixture means and sigmas, and pole sizes of.
 ###     pole_trans_fractions() - for one gene group g, its size and the fraction in a class with a significant trans contrast (.TRANS_CLASSES).
 ###     allele_cor_boot_se_row() - bootstrap SE of row i's allele-residual correlation between sc and se: B.
@@ -3765,12 +3765,12 @@ coexpr_seed_check <- function(mode, cb1, cb2) {
   seed_compare_core(cb1[[mode]]$se, cb2[[mode]]$se, main = sprintf("%s: bootstrap SE, two seeds", mode), count_label = "n_pairs")
 }
 
-## coexpr_perm_draw: one permutation draw for the co-expression nulls of total, cis and trans: the pooled-cell order (n_tot parental cells) and per-cell
-## allele swaps of the nC cis and the nT trans hybrid cells. b is the draw index and is not used.
-coexpr_perm_draw <- function(b, nC, nT, n_tot) list(
-  idx    = sample(n_tot),
-  swap_c = sample(c(TRUE, FALSE), nC, replace = TRUE),
-  swap_t = sample(c(TRUE, FALSE), nT, replace = TRUE))
+## coexpr_perm_draw: one permutation draw for the co-expression nulls of total, cis and trans: the pooled-cell order (n_tot parental cells) and one set of
+## per-cell allele swaps of the nH undivided hybrid cells, shared by the cis and the trans null, as the axes share their cells. b is the draw index and is not
+## used.
+coexpr_perm_draw <- function(b, nH, n_tot) list(
+  idx  = sample(n_tot),
+  swap = sample(c(TRUE, FALSE), nH, replace = TRUE))
 
 ## coexpr_dom_draw: one draw of the dominance null (coexpr_perm_one()): a random order of the pooled Sc cells (the Sc parent's cells, then the Sc residuals of
 ## the nT trans hybrid cells) and of the pooled Se cells, split back into parental and hybrid groups of the original sizes. b is the draw index and is not used.
@@ -4693,18 +4693,19 @@ top_sq_eigen <- function(m, n_keep) {
 ## list(perm = element of DRAWS.PERM.COEXPR, dom = element of DRAWS.DOM.COEXPR). resid: the axis residuals (RESID.AXIS: the undivided hybrid cells as both the
 ## cis and the trans cells), with the decile of every pair (attr "dom_bins"); the correlations are shrunk, as the axes are (coexpr_decompose(shrink = TRUE)). nSC:
 ## Sc-parent cell count. The total null reassigns the pooled parental cells to groups of the original sizes; the cis null swaps the two alleles' residuals in a
-## random subset of cis cells; the trans null is the total null minus the allele contrast of the trans cells with their own random swaps. The dominance null
+## random subset of the hybrid cells; the trans null is the total null minus the cis null, the same swaps on the same cells, so total = cis + trans holds in
+## every draw as it does for the observed axes. The dominance null
 ## works within each genome: the Sc parent's cells are pooled with the Sc residuals of the trans cells and the Se parent's with the Se residuals, each pool is
 ## reassigned to parental and hybrid groups of the original sizes, and dom is recomputed with the shared-shift adjustment applied to the draw (the decile medians
 ## of the draw's own dom: under the null the hybrid and parental cells are exchangeable, so the observed shift is not subtracted). Returns the top n_keep squared
 ## eigenvalues by magnitude, descending, for each.
 coexpr_perm_one <- function(draw, n_keep, nSC, resid) {
+  stopifnot(identical(resid$HYC.SC, resid$HYT.SC), identical(resid$HYC.SE, resid$HYT.SE), length(draw$perm$swap) == ncol(resid$HYC.SC))
   pooled <- cbind(resid$MIX.SC, resid$MIX.SE)
   sw <- function(a, b, s) { a[, s] <- b[, s]; a }
-  hcc <- sw(resid$HYC.SC, resid$HYC.SE, draw$perm$swap_c); hce <- sw(resid$HYC.SE, resid$HYC.SC, draw$perm$swap_c)
-  htc <- sw(resid$HYT.SC, resid$HYT.SE, draw$perm$swap_t); hte <- sw(resid$HYT.SE, resid$HYT.SC, draw$perm$swap_t)
+  hsc <- sw(resid$HYC.SC, resid$HYC.SE, draw$perm$swap); hse <- sw(resid$HYC.SE, resid$HYC.SC, draw$perm$swap)
   d <- coexpr_decompose(list(MIX.SC = pooled[, draw$perm$idx[seq_len(nSC)]], MIX.SE = pooled[, draw$perm$idx[-seq_len(nSC)]],
-                             HYC.SC = hcc, HYC.SE = hce, HYT.SC = htc, HYT.SE = hte), bins = NULL, shrink = TRUE)
+                             HYC.SC = hsc, HYC.SE = hse, HYT.SC = hsc, HYT.SE = hse), bins = NULL, shrink = TRUE)
   pc <- cbind(resid$MIX.SC, resid$HYT.SC)[, draw$dom$c]; pe <- cbind(resid$MIX.SE, resid$HYT.SE)[, draw$dom$e]
   nSE <- ncol(resid$MIX.SE)
   dd <- coexpr_decompose(list(MIX.SC = pc[, seq_len(nSC)], HYT.SC = pc[, -seq_len(nSC)], MIX.SE = pe[, seq_len(nSE)], HYT.SE = pe[, -seq_len(nSE)],

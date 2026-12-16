@@ -366,8 +366,15 @@ stopifnot(identical(ctz$class, c("Cis: only", "No difference: conserved")), iden
 kd <- sapply(bz, function(b) .ratio_k(b$dom, b$total)); ud <- is.na(kd)
 stopifnot(acc$n == 6, max(abs(pt$se - apply(sapply(bz, `[[`, "dom"), 1, sd))) < 1e-10, all(kt$n == 6),
           max(abs(kt$F0 - rowMeans(ud | kd <= 0))) < 1e-12, max(abs(kt$G1 - rowMeans(!ud & kd < 1))) < 1e-12, max(abs(kt$est - .ratio_k(cd$dom[upz], cd$total[upz]))) < 1e-12)
-nz <- coexpr_perm_one(list(perm = coexpr_perm_draw(1, length(cisz), length(trz), 320), dom = coexpr_dom_draw(1, 150, 170, length(trz))), 3, 150, RZ)
+## coexpr_perm_one(): on the undivided hybrid cells the cis and trans nulls share their swaps, so the trans null is the total null minus the cis null
+attr(RA, "dom_bins") <- binz; pz <- coexpr_perm_draw(1, nH, 320)
+nz <- coexpr_perm_one(list(perm = pz, dom = coexpr_dom_draw(1, 150, 170, nH)), 3, 150, RA)
 stopifnot(identical(names(nz), c("total", "cis", "trans", "dom")), all(lengths(nz) == 3))
+pl <- cbind(RA$MIX.SC, RA$MIX.SE); hs <- Hc; hs[, pz$swap] <- He[, pz$swap]; he <- He; he[, pz$swap] <- Hc[, pz$swap]
+dz0 <- coexpr_decompose(list(MIX.SC = pl[, pz$idx[1:150]], MIX.SE = pl[, pz$idx[-(1:150)]], HYC.SC = hs, HYC.SE = he, HYT.SC = hs, HYT.SE = he),
+                        bins = NULL, shrink = TRUE)
+stopifnot(max(abs(dz0$total - dz0$cis - dz0$trans)) < 1e-12, max(abs(nz$trans - top_sq_eigen(dz0$total - dz0$cis, 3))) < 1e-10,
+          max(abs(nz$cis - top_sq_eigen(dz0$cis, 3))) < 1e-10)
 
 ## ---- the gate NAs a contrast's estimates, intervals and p-values ----
 G2 <- GATES; G2["g1", "log_cis"] <- FALSE; G2["g1", "kbal_trans"] <- FALSE; G2["g1", "bsize_cis"] <- FALSE

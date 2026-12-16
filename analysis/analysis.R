@@ -1865,20 +1865,21 @@ table(factor(CB.TDOM.CLASS$class, levels = c(TDOM.CLASS, "Ambiguous")))
 
 ## Draws for the joint null of the total, cis, trans and dom spectra (rank-matched axis testing); one draw yields all four null spectra (coexpr_perm_one()).
 ## The total null re-splits the pooled parent cells into pseudo-Sc and pseudo-Se groups of the original sizes; the cis null swaps the two alleles' residuals in a
-## random subset of cis cells (an independent coin flip per cell); the trans null is the total null minus the allele contrast of the trans cells with their own
-## random swaps. The dominance null pools the Sc parent's cells with the Sc residuals of the trans cells and the Se parent's cells with the Se residuals, reassigns
+## random subset of the hybrid cells (an independent coin flip per cell); the trans null is the total null minus the cis null, the same swaps on the same
+## cells, so total = cis + trans holds in every draw as for the observed axes. The dominance null pools the Sc parent's cells with the Sc residuals of the hybrid
+## cells and the Se parent's cells with the Se residuals, reassigns
 ## each pool to parental and hybrid groups of the original sizes, and recomputes dom with the decile-median adjustment applied to the draw itself (under the null
 ## the pooled cells are exchangeable, so the observed shift is not subtracted). The draws are pre-drawn from their own seed streams.
 N.SC  <- ncol(RESID$MIX.SC)
 N.SE  <- ncol(RESID$MIX.SE)
-N.HYC <- ncol(RESID.AXIS$HYC.SC)      # the axis nulls work on the undivided hybrid cells, as the axes do
-N.HYT <- ncol(RESID.AXIS$HYT.SC)
+N.HYB <- ncol(RESID.AXIS$HYC.SC)      # the axis nulls work on the undivided hybrid cells, as the axes do, with one set of allele swaps for cis and trans
+stopifnot(ncol(RESID.AXIS$HYT.SC) == N.HYB)
 N.KEEP        <- 15
 N.PERM.COEXPR <- 10000
 SEED.COEXPR.PERM <- 2     # permutation draws (total, cis)
 SEED.COEXPR.NULL <- 3     # within-genome reassignments of the dominance null
-DRAWS.PERM.COEXPR <- with_local_seed(SEED.COEXPR.PERM, lapply(seq_len(N.PERM.COEXPR), coexpr_perm_draw, nC = N.HYC, nT = N.HYT, n_tot = N.SC + N.SE))
-DRAWS.DOM.COEXPR  <- with_local_seed(SEED.COEXPR.NULL, lapply(seq_len(N.PERM.COEXPR), coexpr_dom_draw, nSC = N.SC, nSE = N.SE, nT = N.HYT))
+DRAWS.PERM.COEXPR <- with_local_seed(SEED.COEXPR.PERM, lapply(seq_len(N.PERM.COEXPR), coexpr_perm_draw, nH = N.HYB, n_tot = N.SC + N.SE))
+DRAWS.DOM.COEXPR  <- with_local_seed(SEED.COEXPR.NULL, lapply(seq_len(N.PERM.COEXPR), coexpr_dom_draw, nSC = N.SC, nSE = N.SE, nT = N.HYB))
 ## ---- Cluster round trip: Rscript coexpr_perm.R ----
 ## Reads coexpr_perm_inputs.rda (saved below), writes coexpr_perm_output.rda (NULL.TOTAL.RANKS, NULL.CIS.RANKS, NULL.TRANS.RANKS, NULL.DOM.RANKS)
 save(RESID.AXIS, N.SC, N.SE, N.KEEP, DRAWS.PERM.COEXPR, DRAWS.DOM.COEXPR, file = file.path(INPUT.DIR, "coexpr_perm_inputs.rda"))
