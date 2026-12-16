@@ -801,7 +801,9 @@ DRAWS.STAGE1 <- make_draws(NCELLS, N.BOOT.STAGE[1], SEED.BOOT, splits = DRAW.SPL
 ## Margins of the classes (Methods: Classification). An equivalence test asks whether a contrast lies within +-delta of zero (equiv_boot_p()). The log2
 ## dispersion and burst size take delta = log2(1.15), a 15% change, the effect the power analysis was designed to detect (burst frequency, alpha = 1 / phi, has
 ## the dispersion's log2 contrasts with the sign reversed and so the same margin); kinetic balance, kappa = 1 / (mu phi^2), carries phi squared and takes twice
-## that. The mean takes the margin that is the same multiple of its median SE as the dispersion margin is of the dispersion's, so the mean and the noise are
+## that. log2 beta and log2 kappa also carry the mean contrast (log2 beta = log2 mu + log2 phi, log2 kappa = -log2 mu - 2 log2 phi); their margins are the change
+## a delta_phi change in phi alone produces, which exceeds the change the mean alone produces at its own margin as long as delta_mu < delta_phi, which holds when
+## log2 mu is estimated more precisely than log2 phi and is checked below. The mean takes the margin that is the same multiple of its median SE as the dispersion margin is of the dispersion's, so the mean and the noise are
 ## tested alike: delta_mu = delta_phi median SE(log2 mu) / median SE(log2 phi), each SE that of the parental contrast (the pilot SEs of the two parents
 ## combined), the median over the pilot genes (for the dispersion, those with no zero or failed replicate, PILOT.RESOLVED). The pilot fixes the margins before
 ## any bootstrap job, and the jobs compute the equivalence p-values with them.
@@ -812,7 +814,9 @@ CLASS.MARGIN <- local({
   se_phi <- median(sqrt(PILOT.SE$MIX.SC_logdisp_se^2 + PILOT.SE$MIX.SE_logdisp_se^2)[res], na.rm = TRUE)
   c(mean = CLASS.DELTA.PHI * se_mu / se_phi, disp = CLASS.DELTA.PHI, bsize = CLASS.DELTA.PHI, kbal = 2 * CLASS.DELTA.PHI)
 })
-stopifnot(all(names(CLASS.MARGIN) == .CLASS.QUANTITIES), all(is.finite(CLASS.MARGIN) & CLASS.MARGIN > 0))
+stopifnot(all(names(CLASS.MARGIN) == .CLASS.QUANTITIES), all(is.finite(CLASS.MARGIN) & CLASS.MARGIN > 0),
+          "the mean margin must be below the dispersion margin, so the margins of burst size and kinetic balance can rest on their phi part" =
+            CLASS.MARGIN[["mean"]] < CLASS.MARGIN[["disp"]])
 cat("Margins of the equivalence tests (log2):\n"); print(round(CLASS.MARGIN, 4))
 
 ## ---- Cluster round trip 1: Rscript gene_boot.R, stage 1 (job array, one task per seed replicate) ----
