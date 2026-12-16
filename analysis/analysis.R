@@ -1315,6 +1315,29 @@ CLASS.COUNTS.UNSHIFTED <- with(CLASS.TABLE.UNSHIFTED, as.data.frame(table(scheme
                                                                     responseName = "genes"))
 write.csv(CLASS.COUNTS.UNSHIFTED, file.path(TABLE.DIR, "class_counts_unshifted.csv"), row.names = FALSE)
 write.csv(CLASS.TABLE.UNSHIFTED, file.path(TABLE.DIR, "gene_classes_unshifted.csv"), row.names = FALSE)
+# Precision of the primary contrasts beside the class counts. A class with "only" or "dominant" needs the other primary shown equivalent to zero, so the less
+# precise primary makes the other side's "only" class harder to reach (for cis and trans, the power asymmetry of the project context). For every scheme and
+# quantity: the median SE of X and of Y and the share of genes precise enough to be shown equivalent (SE < margin / 1.645), overall and by decile of log2 mu_H.
+CLASS.PRECISION <- do.call(rbind, Map(class_precision, quantity = CLASS.GRID$quantity, scheme = CLASS.GRID$scheme, delta = CLASS.MARGIN[CLASS.GRID$quantity],
+                                      MoreArgs = list(BURST.CONTRASTS = BURST.CONTRASTS, expr = BURST.CONTRASTS$log2_mu_H)))
+cat("Precision of the primary contrasts (all genes):\n"); print(CLASS.PRECISION[CLASS.PRECISION$decile == "all", ], digits = 3, row.names = FALSE)
+write.csv(CLASS.PRECISION, file.path(TABLE.DIR, "class_precision.csv"), row.names = FALSE)
+# Margin sensitivity: the classes rebuilt with the equivalence tests at 0.75 and 1.5 times each margin (.MARGIN.SENS), the counts at the three margins side by
+# side. The primary sign tests do not depend on the margin, so only the splits within each group move.
+CLASS.GRID.SENS <- merge(CLASS.GRID, data.frame(margin = names(.MARGIN.SENS)))
+CLASS.TABLE.SENS <- do.call(rbind, Map(function(q, sc, m) cbind(margin = m, two_test_class(BURST.CONTRASTS, PR, q, sc, margin = m)),
+                                       CLASS.GRID.SENS$quantity, CLASS.GRID.SENS$scheme, CLASS.GRID.SENS$margin))
+CLASS.COUNTS.MARGIN <- local({
+  t <- rbind(cbind(margin = "main", CLASS.TABLE[c("scheme", "quantity", "class")]), CLASS.TABLE.SENS[c("margin", "scheme", "quantity", "class")])
+  t <- t[!is.na(t$class), ]
+  ct <- aggregate(list(genes = rep(1L, nrow(t))), t[c("scheme", "quantity", "class", "margin")], sum)
+  w <- reshape(ct, idvar = c("scheme", "quantity", "class"), timevar = "margin", direction = "wide")
+  for (m in c("lo", "main", "hi")) { k <- paste0("genes.", m); w[[k]] <- if (k %in% names(w)) ifelse(is.na(w[[k]]), 0L, w[[k]]) else 0L }
+  w <- w[c("scheme", "quantity", "class", "genes.lo", "genes.main", "genes.hi")]
+  w[order(match(w$scheme, names(.TWO.TEST.LABELS)), match(w$quantity, QUANTITIES), match(w$class, unique(c(REG.CLASS, DOM.CLASS, "Ambiguous")))), ]
+})
+cat("Class counts at 0.75, 1 and 1.5 times the margin:\n"); print(CLASS.COUNTS.MARGIN, row.names = FALSE)
+write.csv(CLASS.COUNTS.MARGIN, file.path(TABLE.DIR, "class_counts_margin.csv"), row.names = FALSE)
 
 ## Figure S: the class counts of every scheme and quantity, kinetic balance and trans inheritance included
 fig_pdf("extended/S_class_counts.pdf", 16, 15)
@@ -1608,6 +1631,7 @@ dev.off()
 
 # Checkpoint
 save(REG.VEC, DOM.VEC, TDOM.VEC, CLASS.TABLE, CLASS.COUNTS, CLASS.TABLE.UNSHIFTED, CLASS.COUNTS.UNSHIFTED, REG.GVEC, DOM.GVEC, REG.OVERLAP.WITHIN,
+     CLASS.PRECISION, CLASS.TABLE.SENS, CLASS.COUNTS.MARGIN,
      REG.OVERLAP.MEAN.DISP, REG.OVERLAP.MEAN.BSIZE, REG.OVERLAP.DISP.BSIZE, REG.OVERLAP.MEAN.KBAL,
      STRUCT.DISP.BSIZE, STRUCT.MEAN.KBAL, STRUCT.COUPLING, REG.OVERLAP.SUMMARY,
      file = ckpt_path(3))

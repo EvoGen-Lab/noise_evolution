@@ -135,8 +135,15 @@ stopifnot(all(paste0(rep(.CLASS.QUANTITIES, each = 5), "_", .DOM.MODES, "_pe") %
 ## the cmt replicates and their signs: the product form agrees with the sign of every finite replicate value
 gv_t <- fit_group_values(FITS[.CONTRAST.GROUPS], "g1"); ac <- .all_contrasts(gv_t$mu, gv_t$disp); cs <- .cmt_signs(gv_t$mu, gv_t$disp)
 stopifnot(all(cs == sign(ac[paste0(.CLASS.QUANTITIES, "_cis")] - ac[paste0(.CLASS.QUANTITIES, "_trans")])))
-## the equivalence p-value of a contrast is the one equiv_boot_p() gives on its replicates (disp_total of g1, refitted as above)
-stopifnot(abs(bm$disp_total_pe[1] - equiv_boot_p(bt, MG[["disp"]])) < 1e-12)
+## the equivalence p-value of a contrast is the one equiv_boot_p() gives on its replicates (disp_total of g1, refitted as above), also at the sensitivity
+## multiples of the margin (.MARGIN.SENS), and a smaller margin never gives a smaller p-value
+stopifnot(abs(bm$disp_total_pe[1] - equiv_boot_p(bt, MG[["disp"]])) < 1e-12,
+          abs(bm$disp_total_pe_lo[1] - equiv_boot_p(bt, MG[["disp"]] * .MARGIN.SENS[["lo"]])) < 1e-12,
+          abs(bm$disp_total_pe_hi[1] - equiv_boot_p(bt, MG[["disp"]] * .MARGIN.SENS[["hi"]])) < 1e-12,
+          all(sub("_pe$", "_pe_lo", grep("_pe$", names(bm), value = TRUE)) %in% names(bm)),
+          all(sub("_pe$", "_pe_hi", grep("_pe$", names(bm), value = TRUE)) %in% names(bm)),
+          all(unlist(lapply(grep("_pe$", names(bm), value = TRUE), function(k) { l <- bm[[paste0(k, "_lo")]]; h <- bm[[paste0(k, "_hi")]]
+            ok <- !is.na(bm[[k]]); all(l[ok] >= bm[[k]][ok] & bm[[k]][ok] >= h[ok]) }))))
 ## with the shift, the hybrid contrasts of the shifted quantities get equivalence p-values both after the shift and before it (the supplementary unshifted
 ## classes), and the margins each test uses: Delta_dom (mid) against half the margin, once per quantity and side of the shift, every other contrast the margin
 equiv_rec <- numeric(0); equiv_orig <- equiv_boot_p
@@ -202,6 +209,14 @@ stopifnot(nrow(tc) == 2, all(tc$group %in% c(DOM.GROUP, NA)), isTRUE(all.equal(t
 tcu <- two_test_class(bc2, pr2, "disp", "inheritance", shifted = FALSE)
 stopifnot(isTRUE(all.equal(tcu$k_dom, 2 * bc2$disp_mid_est / bc2$disp_total_est)),
           identical(two_test_class(bc2, pr2, "disp", "regulation", shifted = FALSE), two_test_class(bc2, pr2, "disp", "regulation")))
+## the margin sensitivity reads the equivalence tests at the other margins; the primary branch does not move
+tcl <- two_test_class(bc2, pr2, "disp", "regulation", margin = "lo"); tch <- two_test_class(bc2, pr2, "disp", "regulation", margin = "hi")
+stopifnot(identical(tcl$branch, tc0 <- two_test_class(bc2, pr2, "disp", "regulation")$branch), identical(tch$branch, tc0),
+          inherits(try(two_test_class(bc2[!grepl("_pe_lo$", names(bc2))], pr2, "disp", "regulation", margin = "lo"), silent = TRUE), "try-error"))
+## class_precision(): median SEs of the primaries and the share of genes resolvable by equivalence, overall and by decile
+cp <- class_precision(bc2, "disp", "regulation", delta = MG[["disp"]], expr = c(1, 2), n_bins = 2)
+stopifnot(identical(cp$decile, c("all", "1", "2")), cp$genes == c(2, 1, 1), abs(cp$median_se_x[1] - bc2$disp_cis_se[1]) < 1e-12,
+          cp$frac_x_resolvable[1] == mean(bc2$disp_cis_se < MG[["disp"]] / qnorm(0.95)))
 ## the cis and trans class lists mirror each other: every class whose cis (trans) contrast is significant, the Opposing group in both
 stopifnot(setequal(sub(": .*$", "", .CIS_CLASSES), c("Cis", "Cis + trans", "Opposing")), setequal(sub(": .*$", "", .TRANS_CLASSES), c("Trans", "Cis + trans", "Opposing")),
           setequal(.CIS_CLASSES, REG.CLASS[sub(": .*$", "", REG.CLASS) %in% c("Cis", "Cis + trans", "Opposing")]),

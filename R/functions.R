@@ -75,6 +75,7 @@
 ###     classify_two_test() / two_test_class() - Genes: the two-test classes with equivalence splits (regulation, inheritance, trans inheritance), BH within each branch.
 ###     reg_class_vec() / dom_class_vec() - The regulatory and inheritance classes (every split) of two_test_class(), aligned to BURST.CONTRASTS's rows, for a quantity.
 ###     class_descriptor_plot() - Figure: the share and the bounded ratio (k or 1/k) of every gene within its class.
+###     class_precision() - The median SEs of the two primary contrasts of a scheme and the share of genes precise enough to be shown equivalent.
 ###     class_overlap_within() - The agreement of two classifications within each group (kappa on the sub-labels), the second level of the class tests.
 ###     class_stats() - Applies a per-class summary (class_mean_var, class_anova) to every regulatory and dominance class vector, named REG.MEAN ... DOM.KBAL.
 ###     split_eta() / nb_cell_info() - The split variances of the hybrid cells (eta_Hc, eta_He, eta_x); the per-cell information about phi that the split bias divides by.
@@ -1570,18 +1571,21 @@ classify_two_test <- function(qx, qy, ex, ey, pex, pey, ps, pes, es, po, peo, eo
 ## and k_dom = (X + Y) / (X - Y) = 2 Delta_dom / total, the degree of dominance (1 at Sc, -1 at Se, 0 at the midparent). Trans inheritance: pct_sc_trans and
 ## k_dom_trans = 2 Delta_dom / trans. Given the quadrant the class fixes, each descriptor determines the other: share = (1 + ratio) / 2 where the parts add
 ## to the total and (1 + ratio) / (2 ratio) where they oppose. shifted = FALSE classifies the inheritance schemes on the contrasts before the shared shift (a
-## supplement; regulation is the same either way). A missing column stops with a message naming it.
-two_test_class <- function(BURST.CONTRASTS, PR, quantity = .CLASS.QUANTITIES, scheme = names(.TWO.TEST.LABELS), sig = 0.05, shifted = TRUE) {
-  quantity <- match.arg(quantity); scheme <- match.arg(scheme)
+## supplement; regulation is the same either way). margin = "lo" or "hi" reads the equivalence tests at the multiples .MARGIN.SENS of the margin (the
+## margin sensitivity of Section 3). A missing column stops with a message naming it.
+two_test_class <- function(BURST.CONTRASTS, PR, quantity = .CLASS.QUANTITIES, scheme = names(.TWO.TEST.LABELS), sig = 0.05, shifted = TRUE,
+                           margin = c("main", names(.MARGIN.SENS))) {
+  quantity <- match.arg(quantity); scheme <- match.arg(scheme); margin <- match.arg(margin)
   stopifnot(is.logical(shifted), length(shifted) == 1, !is.na(shifted))
   cols <- .two_test_cols(quantity, scheme, shifted)
+  pe <- if (margin == "main") "pe" else paste0("pe_", margin)
   miss <- c(setdiff(paste0(cols[c("x", "y")], "_q"), names(PR)),
-            setdiff(c(paste0(cols, "_est"), paste0(cols, "_pe"), paste0(cols[c("s", "o")], "_p")), names(BURST.CONTRASTS)))
+            setdiff(c(paste0(cols, "_est"), paste0(cols, "_", pe), paste0(cols[c("s", "o")], "_p")), names(BURST.CONTRASTS)))
   if (length(miss)) stop(sprintf("two_test_class(): missing %s. Run gene_boot.R with CLASS.MARGIN (and stage 2 for the shifted contrasts).", paste(miss, collapse = ", ")))
   i <- match(BURST.CONTRASTS$gene, PR$gene)
   v <- function(k, s) BURST.CONTRASTS[[paste0(cols[[k]], "_", s)]]
-  r <- classify_two_test(PR[[paste0(cols[["x"]], "_q")]][i], PR[[paste0(cols[["y"]], "_q")]][i], v("x", "est"), v("y", "est"), v("x", "pe"), v("y", "pe"),
-                         v("s", "p"), v("s", "pe"), v("s", "est"), v("o", "p"), v("o", "pe"), v("o", "est"), .TWO.TEST.LABELS[[scheme]], sig)
+  r <- classify_two_test(PR[[paste0(cols[["x"]], "_q")]][i], PR[[paste0(cols[["y"]], "_q")]][i], v("x", "est"), v("y", "est"), v("x", pe), v("y", pe),
+                         v("s", "p"), v("s", pe), v("s", "est"), v("o", "p"), v("o", pe), v("o", "est"), .TWO.TEST.LABELS[[scheme]], sig)
   ## Every scheme returns all six descriptor columns, NA where they do not apply, so the tables of all schemes bind into one.
   X <- v("x", "est"); Y <- v("y", "est"); na <- rep(NA_real_, nrow(BURST.CONTRASTS))
   pct <- 100 * abs(X) / (abs(X) + abs(Y)); ratio <- if (scheme == "regulation") (X - Y) / (X + Y) else (X + Y) / (X - Y)
@@ -1591,6 +1595,27 @@ two_test_class <- function(BURST.CONTRASTS, PR, quantity = .CLASS.QUANTITIES, sc
 }
 
 ## ---- per-gene class vectors aligned to BURST.CONTRASTS rows -------------------------
+## class_precision: how precisely the two primary contrasts of one scheme and quantity are measured, which sets which classes can be reached. An "only" or
+## "dominant" class needs the other primary to be shown equivalent to zero, which needs its SE below about delta / 1.645 (the one-sided 5% point), so the
+## less precise primary makes the other side's "only" class harder to reach. For the genes with both primary estimates (all genes, and by decile of the
+## expression level expr when given), returns the median SE of X and of Y, their ratio, and the share of genes whose SE of X (and of Y) lies below
+## delta / 1.645. Reported beside the class counts (Section 3, CLASS.PRECISION).
+class_precision <- function(BURST.CONTRASTS, quantity = .CLASS.QUANTITIES, scheme = names(.TWO.TEST.LABELS), delta, expr = NULL, n_bins = 10) {
+  quantity <- match.arg(quantity); scheme <- match.arg(scheme)
+  stopifnot(is.numeric(delta), length(delta) == 1, is.finite(delta), delta > 0, is.null(expr) || length(expr) == nrow(BURST.CONTRASTS))
+  cols <- .two_test_cols(quantity, scheme)
+  sx <- BURST.CONTRASTS[[paste0(cols[["x"]], "_se")]]; sy <- BURST.CONTRASTS[[paste0(cols[["y"]], "_se")]]
+  ok <- is.finite(sx) & is.finite(sy) & is.finite(BURST.CONTRASTS[[paste0(cols[["x"]], "_est")]]) & is.finite(BURST.CONTRASTS[[paste0(cols[["y"]], "_est")]])
+  bin <- rep("all", length(sx))
+  if (!is.null(expr)) { ok <- ok & is.finite(expr); bin[ok] <- as.character(cut(rank(expr[ok]), n_bins, labels = FALSE)) }
+  lim <- delta / qnorm(0.95)
+  one <- function(k, lab) data.frame(scheme = scheme, quantity = quantity, decile = lab, genes = sum(k),
+                                median_se_x = median(sx[k]), median_se_y = median(sy[k]), se_ratio_x_y = median(sx[k]) / median(sy[k]),
+                                frac_x_resolvable = mean(sx[k] < lim), frac_y_resolvable = mean(sy[k] < lim))
+  rows <- c(list(one(ok, "all")), if (!is.null(expr)) lapply(as.character(seq_len(n_bins)), function(b) one(ok & bin == b, b)))
+  do.call(rbind, rows)
+}
+
 ## reg_class_vec: the regulatory class (REG.CLASS, every equivalence split) of every gene for one quantity, from two_test_class(scheme = "regulation"); NA where
 ## cis or trans has no q-value.
 reg_class_vec <- function(BURST.CONTRASTS, PR, quantity = .CLASS.QUANTITIES, sig = 0.05) {
@@ -4031,6 +4056,10 @@ equiv_boot_p <- function(x, delta) {
 ## the source mode of the cis minus trans contrast of each, from the partition of the quantity (cis and trans of disp, bsize and kbal come from their own
 ## partitions, .DISP_SOURCE, .BSIZE_SOURCE, .KBAL_SOURCE).
 .CLASS.QUANTITIES <- c("mean", "disp", "bsize", "kbal")
+## .MARGIN.SENS: the multiples of the margin at which every equivalence test is also stored (_pe_lo, _pe_hi), so the classes can be rebuilt locally at a
+## smaller and a larger margin (Section 3, CLASS.COUNTS.MARGIN): for phi about log2(1.11) and log2(1.23) beside log2(1.15). Only the main margin decides
+## staging, so the sensitivity classes may rest on fewer replicates where a split is close to its cutoff.
+.MARGIN.SENS <- c(lo = 0.75, hi = 1.5)
 .CMT.SOURCE <- c(mean = "cmt", disp = "cmt_n", bsize = "cmt_z", kbal = "cmt_k")
 
 ## .cmt_signs: the side of zero of the cis minus trans contrast of each classified quantity in one replicate, from the product form over its six groups
@@ -4154,7 +4183,7 @@ equiv_boot_p <- function(x, delta) {
 boot_family_cols <- function(nm, family = names(.BOOT.FAMILIES)) {
   family <- match.arg(family)
   q <- .BOOT.FAMILIES[[family]]
-  pat <- sprintf("^a?(%s)_(%s)_(se|lo|hi|p|pe)$", paste(q, collapse = "|"), paste(c(.OUT_MODES, "cmt"), collapse = "|"))
+  pat <- sprintf("^a?(%s)_(%s)_(se|lo|hi|p|pe|pe_lo|pe_hi)$", paste(q, collapse = "|"), paste(c(.OUT_MODES, "cmt"), collapse = "|"))
   keep <- grepl(pat, nm)
   if (family == "disp") keep <- keep | grepl("^kt?_", nm) | grepl("^fs_", nm)
   nm[keep]
@@ -4322,14 +4351,16 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
   }
   out <- list(gene = g, n_boot = B)
   ## put: one estimate with its bootstrap SE and 95% percentile interval of the replicate values x, with the sign-test p-value from the sign of the estimate
-  ## and the replicates' sides of zero sx (when given), and the equivalence p-value against the margin delta (when given)
+  ## and the replicates' sides of zero sx (when given), and the equivalence p-value against the margin delta (when given), also at the multiples .MARGIN.SENS
+  ## of it (_pe_lo, _pe_hi)
   put <- function(nm, est, x, inf = FALSE, sx = NULL, delta = NULL) {
     if (!is.finite(est)) est <- NA_real_
     s <- .boot_summary(x, inf)
     out[[paste0(nm, "_est")]] <<- est; out[[paste0(nm, "_se")]] <<- unname(s[["se"]])
     out[[paste0(nm, "_lo")]] <<- unname(s[["lo"]]); out[[paste0(nm, "_hi")]] <<- unname(s[["hi"]])
     if (!is.null(sx)) out[[paste0(nm, "_p")]] <<- if (is.na(est)) NA_real_ else sign_boot_p(sx, sign(est))
-    if (!is.null(delta)) out[[paste0(nm, "_pe")]] <<- if (is.na(est)) NA_real_ else equiv_boot_p(x, delta)
+    if (!is.null(delta)) for (m in c("", names(.MARGIN.SENS)))
+      out[[paste0(nm, "_pe", if (nzchar(m)) paste0("_", m))]] <<- if (is.na(est)) NA_real_ else equiv_boot_p(x, delta * (if (nzchar(m)) .MARGIN.SENS[[m]] else 1))
   }
   ## The margin of a contrast that the classes test for equivalence: total, cis and trans, and the hybrid against the parents, before and after the shared
   ## shift (the unshifted classes are a supplement). Every split contrast X +- Y of every scheme gets the margin of its quantity; Delta_dom is (X + Y) / 2 in
