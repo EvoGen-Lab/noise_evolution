@@ -120,7 +120,7 @@ stopifnot(abs(bo$disp_total_p[1] - sign_boot_p(bt, sign(bo$disp_total_est[1]))) 
 stopifnot(equiv_boot_p(c(-0.1, 0, 0.1, 0.05), 0.2) == 1 / 5, equiv_boot_p(c(-0.1, 0.3, 0.25, Inf, 0), 0.2) == 4 / 6,
           equiv_boot_p(c(NA, 0, 0, -Inf), 0.2) == 3 / 5, equiv_boot_p(c(0.2, -0.2), 0.2) == 2 / 3, equiv_boot_p(rep(0, 999), 0.2) == 1 / 1000)
 ## boot_contrasts_one(margin = ): cmt = cis - trans in the estimate and every replicate, a sign-test p-value from the product form, and equivalence p-values for
-## total, cis, trans and cmt (and, without the shift, the hybrid contrasts of the mean only)
+## total, cis, trans and cmt and the hybrid contrasts with the parents, before the shift too
 SHM <- setNames(rep(0.8, G), gn)
 MG <- c(mean = 0.15, disp = log2(1.15), bsize = log2(1.15), kbal = 2 * log2(1.15))
 bm <- do.call(rbind, lapply(gn, boot_contrasts_one, expos = E, fits = FITS, mats = M, draws = draws, etas = ET, gates = GATES, margin = MG))
@@ -129,7 +129,7 @@ for (q in .CLASS.QUANTITIES) {
             all(paste0(q, "_", c("total", "cis", "trans", "cmt"), "_pe") %in% names(bm)),
             all(is.na(bm[[paste0(q, "_cmt_pe")]]) | (bm[[paste0(q, "_cmt_pe")]] >= 1 / (length(draws) + 1) & bm[[paste0(q, "_cmt_pe")]] <= 1)))
 }
-stopifnot(all(paste0("mean_", .DOM.MODES, "_pe") %in% names(bm)), !any(paste0(rep(c("disp", "bsize", "kbal"), each = 5), "_", .DOM.MODES, "_pe") %in% names(bm)),
+stopifnot(all(paste0(rep(.CLASS.QUANTITIES, each = 5), "_", .DOM.MODES, "_pe") %in% names(bm)),
           !any(grepl("^(rdisp|rtheta|rbsize|rkbal)_.*_pe$", names(bm))), isTRUE(all.equal(bm[names(bo)[names(bo) %in% names(bm) & !grepl("^w", names(bo))]],
                                                                                               bo[names(bo)[names(bo) %in% names(bm) & !grepl("^w", names(bo))]], check.attributes = FALSE)))
 ## the cmt replicates and their signs: the product form agrees with the sign of every finite replicate value
@@ -137,11 +137,16 @@ gv_t <- fit_group_values(FITS[.CONTRAST.GROUPS], "g1"); ac <- .all_contrasts(gv_
 stopifnot(all(cs == sign(ac[paste0(.CLASS.QUANTITIES, "_cis")] - ac[paste0(.CLASS.QUANTITIES, "_trans")])))
 ## the equivalence p-value of a contrast is the one equiv_boot_p() gives on its replicates (disp_total of g1, refitted as above)
 stopifnot(abs(bm$disp_total_pe[1] - equiv_boot_p(bt, MG[["disp"]])) < 1e-12)
-## with the shift, the hybrid contrasts of the shifted quantities get equivalence p-values after the shift, and not before it
+## with the shift, the hybrid contrasts of the shifted quantities get equivalence p-values both after the shift and before it (the supplementary unshifted
+## classes), and the margins each test uses: Delta_dom (mid) against half the margin, once per quantity and side of the shift, every other contrast the margin
+equiv_rec <- numeric(0); equiv_orig <- equiv_boot_p
+equiv_boot_p <- function(x, delta) { equiv_rec <<- c(equiv_rec, delta); equiv_orig(x, delta) }
 bma <- boot_contrasts_one("g1", E, FITS, M, draws, ET, gates = GATES, shift = SHM, margin = MG)
+equiv_boot_p <- equiv_orig
 stopifnot(all(paste0("a", rep(c("disp", "bsize", "kbal"), each = 5), "_", .DOM.MODES, "_pe") %in% names(bma)),
-          !any(paste0(rep(c("disp", "bsize", "kbal"), each = 5), "_", .DOM.MODES, "_pe") %in% names(bma)),
-          abs(bma$disp_cmt_est - bm$disp_cmt_est[1]) < 1e-12)
+          all(paste0(rep(c("disp", "bsize", "kbal"), each = 5), "_", .DOM.MODES, "_pe") %in% names(bma)),
+          abs(bma$disp_cmt_est - bm$disp_cmt_est[1]) < 1e-12,
+          sum(abs(equiv_rec - MG[["mean"]] / 2) < 1e-12) == 1, sum(abs(equiv_rec - MG[["disp"]] / 2) < 1e-12) == 4)   # mean mid; disp and bsize mid, both sides
 
 ## ---- two-test classes with equivalence splits ----
 ## the class levels of R/setup.R (only those assignments are evaluated, so the check needs no project setup)
@@ -193,6 +198,25 @@ pr2 <- data.frame(gene = bc2$gene, bc2[grep("_p$", names(bc2))], check.names = F
 tc <- two_test_class(bc2, pr2, "disp", "inheritance")
 stopifnot(nrow(tc) == 2, all(tc$group %in% c(DOM.GROUP, NA)), isTRUE(all.equal(tc$k_dom, 2 * bc2$adisp_mid_est / bc2$disp_total_est)),
           inherits(try(two_test_class(bc2[!grepl("_pe$", names(bc2))], pr2, "disp", "inheritance"), silent = TRUE), "try-error"))
+## the unshifted inheritance classes read the contrasts before the shift (k from the unshifted Delta_dom); regulation is the same either way
+tcu <- two_test_class(bc2, pr2, "disp", "inheritance", shifted = FALSE)
+stopifnot(isTRUE(all.equal(tcu$k_dom, 2 * bc2$disp_mid_est / bc2$disp_total_est)),
+          identical(two_test_class(bc2, pr2, "disp", "regulation", shifted = FALSE), two_test_class(bc2, pr2, "disp", "regulation")))
+## the cis and trans class lists mirror each other: every class whose cis (trans) contrast is significant, the Opposing group in both
+stopifnot(setequal(sub(": .*$", "", .CIS_CLASSES), c("Cis", "Cis + trans", "Opposing")), setequal(sub(": .*$", "", .TRANS_CLASSES), c("Trans", "Cis + trans", "Opposing")),
+          setequal(.CIS_CLASSES, REG.CLASS[sub(": .*$", "", REG.CLASS) %in% c("Cis", "Cis + trans", "Opposing")]),
+          setequal(.TRANS_CLASSES, REG.CLASS[sub(": .*$", "", REG.CLASS) %in% c("Trans", "Cis + trans", "Opposing")]))
+## class_overlap_within(): agreement within each group; identical vectors agree perfectly in every group with two or more genes and two classes in use
+cw_a <- c("Cis: only", "Cis", "Cis: only", "Cis", "Opposing: compensatory", "Opposing", "Trans", "No difference", NA)
+cw <- class_overlap_within(cw_a, cw_a, levels = REG.CLASS, nperm = 50)
+stopifnot(identical(cw$group, c("No difference", "Cis", "Trans", "Opposing")[c(2, 4)]), all(cw$kappa == 1), all(cw$n_genes == c(4, 2)))
+## class_descriptor_plot(): the bounded ratio, k within +-1 and 1/k beyond, so every plotted value lies in [-1, 1]
+pdf(NULL)
+dt <- data.frame(scheme = "regulation", quantity = "disp", class = c("Cis + trans: cis larger", "Opposing: compensatory", "Opposing: cis larger"),
+                 pct_cis = c(70, 52, 60), k_cis = c(0.4, 25, 4))
+COLOR.GREY <- c(mid = "grey50"); dn <- class_descriptor_plot(dt, "regulation", "disp", "ratio", REG.CLASS, rep("black", length(REG.CLASS)))
+dev.off()
+stopifnot(sum(dn) == 3)
 ## the staging rule on a family of 60 genes at 1,000 replicates: with every p-value at 1 nothing continues; a gene whose cis and trans tests do not differ
 ## (the neither branch) and whose cis equivalence test sits at n0 = 1 is near its BH cutoff and continues in the dispersion family alone
 st <- bc2[rep(1, 60), ]; st$gene <- paste0("s", 1:60); st$n_boot_mean <- st$n_boot_disp <- 1000

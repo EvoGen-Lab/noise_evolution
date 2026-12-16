@@ -73,7 +73,9 @@
 ###     clean_reg() - Sets "Ambiguous" to NA in a class vector.
 ###     dom_col() - The column of a quantity after the shared shift.
 ###     classify_two_test() / two_test_class() - Genes: the two-test classes with equivalence splits (regulation, inheritance, trans inheritance), BH within each branch.
-###     reg_class_vec() / dom_class_vec() - The coarse regulatory and inheritance groups of two_test_class(), aligned to BURST.CONTRASTS's rows, for a quantity.
+###     reg_class_vec() / dom_class_vec() - The regulatory and inheritance classes (every split) of two_test_class(), aligned to BURST.CONTRASTS's rows, for a quantity.
+###     class_descriptor_plot() - Figure: the share and the bounded ratio (k or 1/k) of every gene within its class.
+###     class_overlap_within() - The agreement of two classifications within each group (kappa on the sub-labels), the second level of the class tests.
 ###     class_stats() - Applies a per-class summary (class_mean_var, class_anova) to every regulatory and dominance class vector, named REG.MEAN ... DOM.KBAL.
 ###     split_eta() / nb_cell_info() - The split variances of the hybrid cells (eta_Hc, eta_He, eta_x); the per-cell information about phi that the split bias divides by.
 ###     ploidy_components() - Per gene: extrinsic and intrinsic variances (ratio-of-sums rates, split corrected), the intrinsic share and the log2 and raw ploidy shifts Lambda (Methods Appendix D).
@@ -84,7 +86,7 @@
 ###     plot_cis_trans_class() - Cis vs trans scatter for one quantity, coloured by class, with SE bars drawn behind points.
 ###     plot_mean_disp_class() - Mean divergence vs a burst-parameter divergence (disp/bsize/kbal) scatter with per-class regulatory and dominance slopes.
 ###   8b. GO / KEGG enrichment for the regulatory classification
-###     build_reg_go_sets() - Builds one GO gene set per (class, direction) pair for a given classification quantity.
+###     build_reg_go_sets() - GO gene sets of the regulatory classes of one quantity: one per group and one per resolved sub-label within it, each by direction.
 ###     build_component_go_sets() - Builds pooled any-cis or any-trans GO gene sets, direction-matched on that component's own sign.
 ###     run_enrichment() - Runs GO (BP/MF/CC, simplified) and KEGG enrichment for one gene set against a fixed universe.
 ###     axis_pole_enrichment() - GO (BP/MF/CC) or KEGG enrichment of one pole of a co-expression axis against the co-expressed universe.
@@ -907,25 +909,38 @@ class_count_barplot <- function(cls, levels, cols, main, ylab = "# of genes") {
 }
 
 ## class_descriptor_plot: one descriptor of one scheme and quantity (CLASS.TABLE rows, two_test_class()) within each class: what "share" plots the share
-## (pct_cis, pct_sc or pct_sc_trans, 0 to 100, guides at 0, 50 and 100), what "ratio" the ratio to the total (k_cis, k_dom or k_dom_trans, guides at -1, 0
-## and 1; for k_dom, d/a). Each gene is a point in its class's colour, jittered across the class, with the class median as a black bar. Ratios beyond
-## +-k_lim, which occur where the parts oppose and the total is small, are drawn at the edge as open triangles. Returns the genes plotted per class.
-class_descriptor_plot <- function(tab, scheme, quantity, what = c("share", "ratio"), levels, cols, k_lim = 3, main = NULL) {
+## (pct_cis, pct_sc or pct_sc_trans, 0 to 100, guides at 0, 50 and 100), what "ratio" the bounded ratio of the two diagonals, the smaller over the larger:
+## the ratio of the scheme (k_cis or k_dom = d/a, k_dom_trans) where it lies within +-1, and its inverse where it lies beyond (guides at -1, 0 and 1).
+## Within +-1 the ratio is k_cis where cis and trans add (Cis + trans; 1 all cis, -1 all trans) and d/a where the hybrid lies between the parents; beyond, its
+## inverse is 1/k_cis = (cis + trans) / (cis - trans) where they oppose (the net change over the gross, 0 when fully compensated) and a/d where the hybrid
+## lies beyond both parents. In both schemes the bounded ratio is (X - Y) / (X + Y) where X and Y share a sign and (X + Y) / (X - Y) where they oppose, one
+## function of (X, Y), continuous at +-1. Each gene is a point in its class's colour, jittered across the class, with the class median as a black bar; the
+## groups whose parts oppose (Opposing, Overdominant, Underdominant), where the ratio is inverted, are shaded and labelled 1/k or a/d. Returns the genes
+## plotted per class.
+class_descriptor_plot <- function(tab, scheme, quantity, what = c("share", "ratio"), levels, cols, main = NULL) {
   what <- match.arg(what)
-  stopifnot(scheme %in% names(.TWO.TEST.LABELS), length(cols) == length(levels), is.numeric(k_lim), k_lim > 1)
+  stopifnot(scheme %in% names(.TWO.TEST.LABELS), length(cols) == length(levels))
   nm <- if (what == "share") c(regulation = "pct_cis", inheritance = "pct_sc", trans_inh = "pct_sc_trans")[[scheme]] else
     c(regulation = "k_cis", inheritance = "k_dom", trans_inh = "k_dom_trans")[[scheme]]
   t <- tab[tab$scheme == scheme & tab$quantity == quantity & tab$class %in% levels, ]
-  y <- t[[nm]]; x <- match(t$class, levels); ok <- is.finite(y)
-  ylim <- if (what == "share") c(0, 100) else c(-k_lim, k_lim)
-  yl <- c(pct_cis = "% cis", pct_sc = "% Sc (hybrid from Se, 0, to Sc, 100)", pct_sc_trans = "% Sc, trans environment", k_cis = "k_cis",
-          k_dom = "k_dom = d / a", k_dom_trans = "k_dom,trans = d / a (trans)")[[nm]]
+  y <- t[[nm]]; x <- match(t$class, levels)
+  inv <- what == "ratio" & is.finite(y) & abs(y) > 1
+  if (what == "ratio") y[inv] <- 1 / y[inv]
+  ok <- is.finite(y)
+  ylim <- if (what == "share") c(0, 100) else c(-1, 1.06)
+  yl <- c(pct_cis = "% cis", pct_sc = "% Sc (hybrid from Se, 0, to Sc, 100)", pct_sc_trans = "% Sc, trans environment",
+          k_cis = "k_cis, or 1/k_cis where the parts oppose", k_dom = "d/a, or a/d beyond both parents", k_dom_trans = "d/a (trans), or a/d beyond both")[[nm]]
   plot(NA, xlim = c(0.5, length(levels) + 0.5), ylim = ylim, xaxt = "n", xlab = "", ylab = yl, main = if (is.null(main)) paste(quantity, scheme) else main)
+  ## the groups whose quadrant puts the parts against each other, where the ratio is drawn inverted (1/k_cis, a/d), shaded and labelled at the top
+  if (what == "ratio") {
+    j <- which(sub(": .*$", "", levels) %in% c("Opposing", "Overdominant", "Underdominant"))
+    if (length(j)) { rect(j - 0.5, -1.1, j + 0.5, 1.1, col = adjustcolor(COLOR.GREY[["mid"]], 0.12), border = NA)
+                     text(j, 1.04, if (scheme == "regulation") "1/k" else "a/d", cex = 0.6, font = 3) }
+  }
   abline(h = if (what == "share") c(0, 50, 100) else c(-1, 0, 1), col = COLOR.GREY[["mid"]], lty = 3)
-  beyond <- ok & (y < ylim[1] | y > ylim[2]); yd <- pmin(pmax(y, ylim[1]), ylim[2])
-  points(x[ok] + runif(sum(ok), -0.3, 0.3), yd[ok], pch = ifelse(beyond[ok], 2, 16), cex = 0.35, col = adjustcolor(cols[x[ok]], 0.7))
+  points(x[ok] + runif(sum(ok), -0.3, 0.3), y[ok], pch = 16, cex = 0.35, col = adjustcolor(cols[x[ok]], 0.7))
   med <- tapply(y[ok], factor(x[ok], levels = seq_along(levels)), median)
-  i <- which(is.finite(med)); segments(i - 0.38, pmin(pmax(med[i], ylim[1]), ylim[2]), i + 0.38, lwd = 2.2)
+  i <- which(is.finite(med)); segments(i - 0.38, med[i], i + 0.38, lwd = 2.2)
   .class_axis(seq_along(levels), levels)
   invisible(table(factor(t$class[ok], levels = levels)))
 }
@@ -950,7 +965,7 @@ class_overlap_triptych <- function(path, classes, levels, width, height, mar) {
 
 ## class_heatmap_grid: figure of class-overlap heatmaps for the pairs of class vectors listed in panels
 ## (columns y_kind, y_q, x_kind, x_q: kind is the name in classes, e.g. REG or DOM, and q the quantity). Regulatory
-## vectors pass through clean_reg() so "Cis x Trans" counts as Compensatory and Ambiguous drops. Axis labels read
+## vectors pass through clean_reg(), so Ambiguous drops. Axis labels read
 ## "<quantity> <kind word> class<suffix>"; a kind word of "" leaves it out.
 class_heatmap_grid <- function(path, panels, classes, fdr, width, height, mfrow,
                                kind_words = c(REG = "regulatory", DOM = "dominance"), suffix = "") {
@@ -1512,11 +1527,14 @@ dom_col <- function(q, md) if (md %in% .SHIFT.QUANTITIES[[q]]) paste0("a", q, "_
 }
 
 ## .two_test_cols: the BURST.CONTRASTS column stems of the primary contrasts (x, y) and the split contrasts (s = X - Y, o = X + Y) of quantity q in one scheme,
-## the contrasts of the hybrid with the parents after the shared shift (dom_col()).
-.two_test_cols <- function(q, scheme) switch(scheme,
-  regulation  = c(x = paste0(q, "_cis"), y = paste0(q, "_trans"), s = paste0(q, "_cmt"), o = paste0(q, "_total")),
-  inheritance = c(x = dom_col(q, "par_se"), y = dom_col(q, "par_sc"), s = paste0(q, "_total"), o = dom_col(q, "mid")),
-  trans_inh   = c(x = dom_col(q, "inh_e"), y = dom_col(q, "inh_c"), s = paste0(q, "_trans"), o = dom_col(q, "mid")))
+## the contrasts of the hybrid with the parents after the shared shift (dom_col()), or before it with shifted = FALSE (the supplementary unshifted classes).
+.two_test_cols <- function(q, scheme, shifted = TRUE) {
+  h <- if (shifted) dom_col else function(q, md) paste0(q, "_", md)
+  switch(scheme,
+    regulation  = c(x = paste0(q, "_cis"), y = paste0(q, "_trans"), s = paste0(q, "_cmt"), o = paste0(q, "_total")),
+    inheritance = c(x = h(q, "par_se"), y = h(q, "par_sc"), s = paste0(q, "_total"), o = h(q, "mid")),
+    trans_inh   = c(x = h(q, "inh_e"), y = h(q, "inh_c"), s = paste0(q, "_trans"), o = h(q, "mid")))
+}
 
 ## classify_two_test: the classes of one scheme for every gene from the genome-wide q-values of X and Y (qx, qy), the estimates of X, Y and the two split
 ## contrasts (ex, ey, es for X - Y, eo for X + Y), the equivalence p-values of X, Y and the split contrasts (pex, pey, pes, peo) and the sign-test p-values of
@@ -1551,10 +1569,12 @@ classify_two_test <- function(qx, qy, ex, ey, pex, pey, ps, pes, es, po, peo, eo
 ## k_cis = (cis - trans) / (cis + trans) (1 all cis, -1 all trans, 0 equal). Inheritance: pct_sc (% Sc, the position of the hybrid from Se, 0, to Sc, 100)
 ## and k_dom = (X + Y) / (X - Y) = 2 Delta_dom / total, the degree of dominance (1 at Sc, -1 at Se, 0 at the midparent). Trans inheritance: pct_sc_trans and
 ## k_dom_trans = 2 Delta_dom / trans. Given the quadrant the class fixes, each descriptor determines the other: share = (1 + ratio) / 2 where the parts add
-## to the total and (1 + ratio) / (2 ratio) where they oppose. A missing column stops with a message naming it.
-two_test_class <- function(BURST.CONTRASTS, PR, quantity = .CLASS.QUANTITIES, scheme = names(.TWO.TEST.LABELS), sig = 0.05) {
+## to the total and (1 + ratio) / (2 ratio) where they oppose. shifted = FALSE classifies the inheritance schemes on the contrasts before the shared shift (a
+## supplement; regulation is the same either way). A missing column stops with a message naming it.
+two_test_class <- function(BURST.CONTRASTS, PR, quantity = .CLASS.QUANTITIES, scheme = names(.TWO.TEST.LABELS), sig = 0.05, shifted = TRUE) {
   quantity <- match.arg(quantity); scheme <- match.arg(scheme)
-  cols <- .two_test_cols(quantity, scheme)
+  stopifnot(is.logical(shifted), length(shifted) == 1, !is.na(shifted))
+  cols <- .two_test_cols(quantity, scheme, shifted)
   miss <- c(setdiff(paste0(cols[c("x", "y")], "_q"), names(PR)),
             setdiff(c(paste0(cols, "_est"), paste0(cols, "_pe"), paste0(cols[c("s", "o")], "_p")), names(BURST.CONTRASTS)))
   if (length(miss)) stop(sprintf("two_test_class(): missing %s. Run gene_boot.R with CLASS.MARGIN (and stage 2 for the shifted contrasts).", paste(miss, collapse = ", ")))
@@ -1747,6 +1767,23 @@ class_identity_overlap <- function(class_a, class_b, levels = REG.CLASS, nperm =
        jaccard = jacc)
 }
 
+## class_overlap_within: the agreement of two classifications within each group, the second level at which the classes are built. For every group of more
+## than one class (the group is the text before the colon), the genes in that group in both vectors are compared on their classes (class_identity_overlap():
+## kappa against a label permutation), so the sub-labels are tested apart from the group agreement that class_identity_overlap() on the groups measures.
+## Ambiguous and unclassified genes drop out. Returns one row per group with at least two genes: n, concordance, chance concordance, kappa and its p-value.
+class_overlap_within <- function(class_a, class_b, levels, nperm = 2000, seed = 1) {
+  stopifnot(length(class_a) == length(class_b), is.character(levels))
+  grp <- function(v) sub(": .*$", "", v)
+  lg <- grp(levels)
+  rows <- lapply(unique(lg[duplicated(lg)]), function(gp) {
+    sel <- grp(class_a) %in% gp & grp(class_b) %in% gp
+    if (sum(sel) < 2) return(NULL)
+    ov <- class_identity_overlap(class_a[sel], class_b[sel], levels = levels[lg == gp], nperm = nperm, seed = seed)
+    data.frame(group = gp, n_genes = ov$n_genes, concordance = ov$concordance, expected = ov$expected_concordance, kappa = ov$kappa, kappa_p = ov$kappa_p)
+  })
+  do.call(rbind, rows)
+}
+
 ## summarize_class_overlap: one printable row per classification-pair comparison (n,
 ## concordance, chance concordance, kappa, permutation p, and one Jaccard column per class
 ## level). Bind rows from several class_identity_overlap() results into one table.
@@ -1836,59 +1873,32 @@ plot_mean_disp_class <- function(BURST.CONTRASTS, PR, mode = "total", reg_class 
 ## ============================================================
 ## 8b. GO / KEGG enrichment for the regulatory classification
 ## ============================================================
-## build_reg_go_sets: one gene set per (class, direction) pair for a given
-## classification quantity ("mean" or "disp"). Direction comes from the
-## sign of the parental total contrast (mean_total_est or disp_total_est)
-## at the same sig threshold used for the class call, not from which
-## component (cis or trans) drives the class, so "Sc" and "Se" always mean
-## the same thing they mean everywhere else in this pipeline: which parent
-## is higher in the direct parent-vs-parent comparison. Genes whose total
-## contrast is not itself significant fall into neither direction and are
-## dropped from both sets (they still count in class totals elsewhere).
-## Set names strip spaces/punctuation from the class label for safe list
-## and file names, with "+" written as "and", e.g. "Cis + trans: equal" -> "Cisandtransequal_Sc".
-build_reg_go_sets <- function(BURST.CONTRASTS, PR, universe, quantity = c("mean", "disp", "bsize", "kbal"), levels = REG.CLASS, sig = 0.05) {
+## build_reg_go_sets: the gene sets of the regulatory classes of one quantity, tested at two levels as the classes are built: one set per group (what the two
+## primary tests establish: No difference, Cis, Trans, Cis + trans, Opposing) and, within each group, one set per resolved sub-label (Cis: only, Opposing:
+## compensatory, ...); an unresolved split names no sub-label and stays in its group's set only. Each set is split by direction, the species whose allele or
+## trans environment is higher: the sign of the cis contrast for the groups where cis is significant (Cis, Cis + trans, Opposing; in Cis + trans cis and
+## trans share it) and of the trans contrast for the Trans group, so a compensatory gene, whose parents do not differ, has a direction. No difference has none
+## and gives one set (_all). Set names strip spaces and punctuation, with "+" written as "and": "Cis + trans: equal" -> "Cisandtransequal_Sc".
+build_reg_go_sets <- function(BURST.CONTRASTS, PR, universe, quantity = c("mean", "disp", "bsize", "kbal"), sig = 0.05) {
   quantity <- match.arg(quantity)
-  cls  <- reg_class_vec(BURST.CONTRASTS, PR, quantity, sig)
-  est  <- BURST.CONTRASTS[[paste0(quantity, "_total_est")]]
-  i    <- match(BURST.CONTRASTS$gene, PR$gene)
-  p0   <- PR[[paste0(quantity, "_total_q")]][i]
-  dirn <- ifelse(!is.finite(p0) | p0 >= sig, NA, ifelse(est > 0, "Sc", "Se"))
+  ct   <- two_test_class(BURST.CONTRASTS, PR, quantity, "regulation", sig)
+  ref  <- ifelse(ct$group %in% "Trans", "trans", "cis")
+  est  <- ifelse(ref == "cis", BURST.CONTRASTS[[paste0(quantity, "_cis_est")]], BURST.CONTRASTS[[paste0(quantity, "_trans_est")]])
+  dirn <- ifelse(ct$group %in% "No difference", "all", ifelse(!is.finite(est) | est == 0, NA, ifelse(est > 0, "Sc", "Se")))
   genes <- BURST.CONTRASTS$gene
-
+  tag  <- function(k) gsub("[^A-Za-z]", "", gsub("+", "and", k, fixed = TRUE))
   sets <- list()
-  for (k in levels) {
-    tag <- gsub("[^A-Za-z]", "", gsub("+", "and", k, fixed = TRUE))
-    for (d in c("Sc", "Se")) {
-      sel <- !is.na(cls) & cls == k & !is.na(dirn) & dirn == d
-      sets[[paste0(tag, "_", d)]] <- intersect(genes[sel], universe)
-    }
-  }
+  for (lv in list(list(v = ct$group, k = unique(ct$group[!is.na(ct$group) & ct$group != "Ambiguous"])),
+                  list(v = ifelse(grepl(": ", ct$class, fixed = TRUE), ct$class, NA), k = unique(ct$class[grepl(": ", ct$class, fixed = TRUE)]))))
+    for (k in sort(lv$k)) for (d in unique(dirn[lv$v %in% k & !is.na(dirn)]))
+      sets[[paste0(tag(k), "_", d)]] <- intersect(genes[lv$v %in% k & dirn %in% d], universe)
   sets
 }
 
-## build_component_go_sets: "any-cis" or "any-trans" gene sets, pooled
-## across regulatory class and direction-matched on the sign of that
-## component's OWN estimate, not the total parental contrast
-##
-## This is deliberately different from build_reg_go_sets. There, direction
-## comes from the total contrast regardless of which component drives the
-## class, so e.g. "Cis_Sc" means a gene classified Cis whose overall
-## parent-vs-parent difference happens to be Sc-higher, which need not
-## track the cis estimate's own sign when trans partially opposes it in a
-## borderline call. Here, "any-cis" pools every gene with a significant cis
-## effect (p_cis < sig) regardless of trans significance -- i.e. the three
-## classes where the two-test scheme's cs flag is TRUE: Cis, Cis + Trans,
-## and Compensatory -- and splits that pool by whether the cis component
-## itself, cis_est, is Sc-higher or Se-higher. "any-trans" mirrors this
-## using p_trans and trans_est, pooling Trans, Cis + Trans, and
-## Compensatory. Genes are computed straight from p_cis/p_trans and
-## cis_est/trans_est rather than by filtering REG.CLASS labels, since that
-## is the exact definition of cs/ts in classify_reg and does not depend on
-## REG.CLASS staying in sync with classify_reg's internals.
-##
-## Returns a two-element named list, "AnyCis_Sc"/"AnyCis_Se" or
-## "AnyTrans_Sc"/"AnyTrans_Se" depending on `component`
+## build_component_go_sets: "any-cis" or "any-trans" gene sets, pooled across regulatory class: every gene whose cis (or trans) contrast is significant
+## (q < sig), which are the genes of .CIS_CLASSES (or .TRANS_CLASSES), split by the sign of that component's own estimate (Sc or Se higher). It is read
+## straight from the q-values and estimates, so it matches the class lists by construction.
+## Returns a two-element named list, "AnyCis_Sc"/"AnyCis_Se" or "AnyTrans_Sc"/"AnyTrans_Se" depending on `component`
 build_component_go_sets <- function(BURST.CONTRASTS, PR, universe, component = c("cis", "trans"), quantity = c("mean", "disp", "bsize", "kbal"), sig = 0.05) {
   component <- match.arg(component)
   quantity  <- match.arg(quantity)
@@ -1911,7 +1921,7 @@ build_component_go_sets <- function(BURST.CONTRASTS, PR, universe, component = c
 ## (p.adjust) alone: fdr is the BH cutoff (passed as pvalueCutoff, which clusterProfiler applies to
 ## p.adjust) and the Storey q-value cutoff is left open (qvalueCutoff = 1), so the qvalue column
 ## never filters terms and is not used. Results for small sets (roughly under 10-15 genes) are
-## exploratory; the direction-split class sets (e.g. Compensatory_Se) are the most likely to
+## exploratory; the direction-split sub-label sets (e.g. Opposingcompensatory_Se) are the most likely to
 ## be that small, and n_genes in the summary table flags it.
 run_enrichment <- function(genes, universe, orgdb = org.Sc.sgd.db, keytype = "ORF", kegg_org = "sce", fdr = 0.2, kegg_data = NULL) {
   stopifnot(is.numeric(fdr), length(fdr) == 1, fdr > 0, fdr <= 1)
@@ -2294,8 +2304,8 @@ shared_overlap_rng <- function(pairs, levels_common) {
 ## ============================================================
 ## Dominance scatter: parent frame (primary) or A/D rotation (supplement)
 ## ============================================================
-## plot_dom_class(): dominance scatter of the hybrid against each parent (frame = "parent": x = Delta_H,Pc, y = Delta_H,Pe, both after the shared shift where it
-## applies, dom_col()) or in the additive and dominance frame (frame = "AD": x = (Sc - Se) / 2 = (Delta_H,Pe - Delta_H,Pc) / 2, half the total contrast, and
+## plot_dom_class(): dominance scatter of the hybrid against each parent (frame = "parent": x = X = Delta_H,Pe, y = Y = Delta_H,Pc, the primary contrasts of the
+## inheritance classes in the order of cis and trans, both after the shared shift where it applies, dom_col()) or in the additive and dominance frame (frame = "AD": x = (Sc - Se) / 2 = (Delta_H,Pe - Delta_H,Pc) / 2, half the total contrast, and
 ## y = (Delta_H,Pc + Delta_H,Pe) / 2 = Delta_dom, an exact rotation of the two parental contrasts, since every midpoint is taken on the scale of its contrast). In the
 ## AD frame SE bars use cor_par_<quantity> when present (exact for the rotation) and independence otherwise. Points take the colour of their inheritance class
 ## (dom_class_vec(ref = "total")). Returns the class vector invisibly (finite genes only).
@@ -2312,8 +2322,8 @@ plot_dom_class <- function(BURST.CONTRASTS, PR, quantity = .CLASS.QUANTITIES, fr
   dsc<-dsc[ok]; dse<-dse[ok]; ssc<-ssc[ok]; sse<-sse[ok]; cls<-cls[ok]
   rdp <- if (!is.null(rdp_all)) { r<-rdp_all[ok]; ifelse(is.finite(r),r,0) } else rep(0,sum(ok))
   if (frame=="parent") {
-    x<-dsc; sx<-ssc; y<-dse; sy<-sse
-    xl<-"hybrid - Sc parent (log2)"; yl<-"hybrid - Se parent (log2)"
+    x<-dse; sx<-sse; y<-dsc; sy<-ssc     # X = H - Se on x and Y = H - Sc on y, as cis (X) and trans (Y) in plot_cis_trans_class()
+    xl<-"X: hybrid - Se parent (log2)"; yl<-"Y: hybrid - Sc parent (log2)"
   } else {
     x  <- (dse-dsc)/2; y  <- (dsc+dse)/2
     sx <- sqrt(pmax(0, ssc^2+sse^2-2*rdp*ssc*sse))/2
@@ -2765,10 +2775,11 @@ score_promoters_nupop <- function(seqs, occ_list, window = TATA.WINDOW) {
 }
 
 ## Regulatory classes with a cis component: every class whose cis contrast is significant (the Cis, Cis + trans and Opposing groups, classify_two_test()).
-## .TRANS_CLASSES: the classes whose trans contrast is significant and acts with cis or alone (the Trans and Cis + trans groups).
+## .TRANS_CLASSES: the mirror, every class whose trans contrast is significant (the Trans, Cis + trans and Opposing groups).
 .CIS_CLASSES <- c("Cis: only", "Cis", "Cis + trans: cis larger", "Cis + trans: equal", "Cis + trans: trans larger", "Cis + trans",
                   "Opposing: compensatory", "Opposing: cis larger", "Opposing: trans larger", "Opposing")
-.TRANS_CLASSES <- c("Trans: only", "Trans", "Cis + trans: cis larger", "Cis + trans: equal", "Cis + trans: trans larger", "Cis + trans")
+.TRANS_CLASSES <- c("Trans: only", "Trans", "Cis + trans: cis larger", "Cis + trans: equal", "Cis + trans: trans larger", "Cis + trans",
+                    "Opposing: compensatory", "Opposing: cis larger", "Opposing: trans larger", "Opposing")
 
 ## Predicted sign of each tested quantity's cis contrast relative to the promoter shift delta (Se - Sc), the one
 ## prespecified direction the concordance tests use. disp is the primary test: a higher TATA score or a longer
@@ -2899,11 +2910,11 @@ plot_concordance_by_magnitude <- function(cb, main = NULL) {
 ## Returns three tables (tata, polyat, occ). A gene needs a large shift in
 ## only one feature to qualify and may appear in several tables.
 ##
-## Gating is on regulatory class. Cis, Cis + Trans and Compensatory all
-## require a significant cis permutation p-value by construction
-## (classify_reg(), Section 3.1), so each candidate has a tested cis
-## effect rather than only a large total point estimate. Trans-only,
-## Conserved and Ambiguous genes are excluded.
+## Gating is on regulatory class. The Cis, Cis + trans and Opposing groups all
+## require a significant cis sign test by construction
+## (.CIS_CLASSES, classify_two_test(), Section 3.1), so each candidate has a tested cis
+## effect rather than only a large total point estimate. The Trans and
+## No difference groups and Ambiguous genes are excluded.
 ##
 ## "Large" is defined by rank, because a single-genome PWM score or
 ## tract-length difference has no null distribution: a gene qualifies when
@@ -3743,8 +3754,8 @@ axis_mixture_summary <- function(a) c(
   sigma_lo = a$sigma[1], sigma_hi = a$sigma[2],
   n_lo = length(a$genes_lo), n_hi = length(a$genes_hi))
 
-## pole_trans_fractions: for one gene group g, its size and the fraction in a class with a significant trans contrast acting alone or with cis
-## (.TRANS_CLASSES) on each burst-kinetics axis.
+## pole_trans_fractions: for one gene group g, its size and the fraction in a class with a significant trans contrast (.TRANS_CLASSES) on each
+## burst-kinetics axis.
 pole_trans_fractions <- function(g, contrasts, disp_class, bsize_class, kbal_class) {
   i <- match(g, contrasts$gene)
   c(n              = length(g),
@@ -4258,8 +4269,8 @@ load_stage_blocks <- function(stage, n_array, key, objects, dir = OUTPUT.DIR) {
 ## contrasts.
 ## The classified quantities (.CLASS.QUANTITIES) add the cis minus trans contrast <quantity>_cmt_* (estimate, SE, interval, sign-test p-value), defined when cis
 ## and trans both are, and margin (named by .CLASS.QUANTITIES, log2 units, CLASS.MARGIN of analysis.R) adds the equivalence p-value _pe (equiv_boot_p()) of every
-## contrast the classes use: total, cis, trans and cmt, and the contrasts of the hybrid with the parents (mid, par_sc, par_se, inh_c, inh_e) after the shared
-## shift (the unshifted mean, which carries no shift).
+## contrast the classes use: total, cis, trans and cmt, and the contrasts of the hybrid with the parents (mid, par_sc, par_se, inh_c, inh_e) before and after
+## the shared shift. Delta_dom (mid) is tested against half the margin, so that X + Y = 2 Delta_dom gets the margin, as X - Y and every other split do.
 ## family (the staged bootstrap) picks the columns returned: "all" every column, "mean" the mean contrasts alone (refitting the means only, with the ratio
 ## estimate), "disp" the dispersion family (boot_family_cols()); n_boot records the number of replicates.
 boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, methods = "NB", shift = NULL, family = c("all", "mean", "disp"), margin = NULL) {
@@ -4320,16 +4331,17 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
     if (!is.null(sx)) out[[paste0(nm, "_p")]] <<- if (is.na(est)) NA_real_ else sign_boot_p(sx, sign(est))
     if (!is.null(delta)) out[[paste0(nm, "_pe")]] <<- if (is.na(est)) NA_real_ else equiv_boot_p(x, delta)
   }
-  ## The margin of a contrast that the classes test for equivalence: total, cis and trans, and the hybrid against the parents after the shared shift (the mean,
-  ## which carries no shift, unshifted).
-  dlt <- function(q, md, shifted) if (is.null(margin) || !q %in% .CLASS.QUANTITIES) NULL else
-    if (md %in% c("total", "cis", "trans") || (md %in% .DOM.MODES && (shifted || !md %in% .SHIFT.QUANTITIES[[q]]))) unname(margin[[q]]) else NULL
+  ## The margin of a contrast that the classes test for equivalence: total, cis and trans, and the hybrid against the parents, before and after the shared
+  ## shift (the unshifted classes are a supplement). Every split contrast X +- Y of every scheme gets the margin of its quantity; Delta_dom is (X + Y) / 2 in
+  ## both inheritance schemes, so it is tested against half the margin.
+  dlt <- function(q, md) if (is.null(margin) || !q %in% .CLASS.QUANTITIES || !md %in% c("total", "cis", "trans", .DOM.MODES)) NULL else
+    unname(margin[[q]]) * (if (md == "mid") 0.5 else 1)
   cor_fin <- function(x, y) { ok <- is.finite(x) & is.finite(y); if (sum(ok) > 2) cor(x[ok], y[ok]) else NA_real_ }
   for (md in .OUT_MODES) {
     for (q in names(.NB.QUANTITIES)) {
       nm <- paste0(q, "_", md); inf <- .NB.QUANTITIES[[q]]
-      put(nm, o[[nm]], D[, nm], inf, SG[, nm], dlt(q, md, FALSE))
-      if (!is.null(xi) && md %in% .SHIFT.QUANTITIES[[q]]) put(paste0("a", nm), oa[[nm]], DA[, nm], inf, SA[, nm], dlt(q, md, TRUE))
+      put(nm, o[[nm]], D[, nm], inf, SG[, nm], dlt(q, md))
+      if (!is.null(xi) && md %in% .SHIFT.QUANTITIES[[q]]) put(paste0("a", nm), oa[[nm]], DA[, nm], inf, SA[, nm], dlt(q, md))
       if (do_w && q != "mean") {
         put(paste0("w", nm), ow[[nm]], DW[, nm], inf)
         lo <- out[[paste0(nm, "_lo")]]; hi <- out[[paste0(nm, "_hi")]]; we <- out[[paste0("w", nm, "_est")]]

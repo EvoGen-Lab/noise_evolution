@@ -1276,13 +1276,15 @@ set.seed(SEED.SECTION + 3)
 # Methods: Classification. Each scheme classifies a gene from two primary contrasts tested for a difference by the sign test (BH over the genome, PR):
 # regulation from cis and trans, inheritance from the per-genome hybrid against each parent (H - Pe and H - Pc), trans inheritance from each hybrid allele
 # against its own parent (He - Pe and Hc - Pc), the hybrid contrasts after the shared shift. Equivalence tests against the margin of the quantity
-# (CLASS.MARGIN) split the outcomes: a gene that differs in neither primary is conserved only when both are equivalent to zero, and inconclusive otherwise; a
-# gene that differs in one takes that contrast's group, "only" when the other is equivalent to zero (Cis: only) and with the other unresolved otherwise
-# (Cis: trans unresolved); a gene that differs in both is split by X - Y (cis - trans, the total, or the trans contrast) when the two share a sign and by X + Y (the
-# total, or Delta_dom) when they oppose (classify_two_test()). Each split test is adjusted by BH over the genes of its branch. REG.VEC, DOM.VEC and TDOM.VEC
+# (CLASS.MARGIN) split the outcomes: a gene that differs in neither primary is No difference: conserved when both are equivalent to zero, and No difference
+# otherwise; a gene that differs in one takes that contrast's group, with the sub-label "only" (or "dominant") when the other is equivalent to zero and the
+# bare group otherwise; a gene that differs in both is split by X - Y (cis - trans, the total, or the trans contrast) when the two share a sign and by X + Y
+# (the total, or 2 Delta_dom) when they oppose (classify_two_test()). Every split contrast X +- Y is tested against the margin of its quantity, so Delta_dom
+# against half of it. Each split test is adjusted by BH over the genes of its branch. REG.VEC, DOM.VEC and TDOM.VEC
 # hold the classes, with every split (REG.CLASS, DOM.CLASS, TDOM.CLASS, the order and colours of every figure); CLASS.TABLE$group keeps the group of the two
 # primary tests. The descriptors, never tested, are each scheme's share and ratio: pct_cis and k_cis (regulation), pct_sc and k_dom (inheritance),
-# pct_sc_trans and k_dom_trans (trans inheritance).
+# pct_sc_trans and k_dom_trans (trans inheritance). CLASS.TABLE.UNSHIFTED holds the inheritance classes of the noise quantities before the shared shift, a
+# supplement that shows how much of the over- and underdominance the shift decides.
 # REG.VEC$kbal classifies kbal (= -mean - 2 disp, the log2 of theta / b), the rotated quantity that
 # replaces a direct disp-vs-bsize comparison everywhere one would
 # otherwise be tempted below: disp and bsize are not independent
@@ -1292,6 +1294,9 @@ set.seed(SEED.SECTION + 3)
 QUANTITIES <- .CLASS.QUANTITIES
 CLASS.GRID <- expand.grid(quantity = QUANTITIES, scheme = names(.TWO.TEST.LABELS), stringsAsFactors = FALSE)
 CLASS.TABLE <- do.call(rbind, Map(two_test_class, quantity = CLASS.GRID$quantity, scheme = CLASS.GRID$scheme, MoreArgs = list(BURST.CONTRASTS = BURST.CONTRASTS, PR = PR)))
+CLASS.GRID.UNSHIFTED <- expand.grid(quantity = setdiff(QUANTITIES, "mean"), scheme = c("inheritance", "trans_inh"), stringsAsFactors = FALSE)
+CLASS.TABLE.UNSHIFTED <- do.call(rbind, Map(two_test_class, quantity = CLASS.GRID.UNSHIFTED$quantity, scheme = CLASS.GRID.UNSHIFTED$scheme,
+                                            MoreArgs = list(BURST.CONTRASTS = BURST.CONTRASTS, PR = PR, shifted = FALSE)))
 REG.VEC <- lapply(setNames(QUANTITIES, QUANTITIES), function(q) CLASS.TABLE$class[CLASS.TABLE$quantity == q & CLASS.TABLE$scheme == "regulation"])
 stopifnot(all(CLASS.TABLE$group[CLASS.TABLE$scheme == "regulation"] %in% c(REG.GROUP, "Ambiguous", NA)), all(CLASS.TABLE$group[CLASS.TABLE$scheme != "regulation"] %in% c(DOM.GROUP, "Ambiguous", NA)),
           all(CLASS.TABLE$class[CLASS.TABLE$scheme == "regulation"] %in% c(REG.CLASS, "Ambiguous", NA)), all(CLASS.TABLE$class[CLASS.TABLE$scheme == "inheritance"] %in% c(DOM.CLASS, "Ambiguous", NA)),
@@ -1305,6 +1310,11 @@ CLASS.COUNTS <- local({
 cat("Classes by scheme and quantity:\n"); print(CLASS.COUNTS, row.names = FALSE)
 write.csv(CLASS.COUNTS, file.path(TABLE.DIR, "class_counts.csv"), row.names = FALSE)
 write.csv(CLASS.TABLE, file.path(TABLE.DIR, "gene_classes.csv"), row.names = FALSE)
+# The inheritance classes before the shared shift (supplement): counts beside those after it show how many over- and underdominant calls the shift moves.
+CLASS.COUNTS.UNSHIFTED <- with(CLASS.TABLE.UNSHIFTED, as.data.frame(table(scheme = scheme, quantity = quantity, class = factor(class, levels = c(DOM.CLASS, "Ambiguous"))),
+                                                                    responseName = "genes"))
+write.csv(CLASS.COUNTS.UNSHIFTED, file.path(TABLE.DIR, "class_counts_unshifted.csv"), row.names = FALSE)
+write.csv(CLASS.TABLE.UNSHIFTED, file.path(TABLE.DIR, "gene_classes_unshifted.csv"), row.names = FALSE)
 
 ## Figure S: the class counts of every scheme and quantity, kinetic balance and trans inheritance included
 fig_pdf("extended/S_class_counts.pdf", 16, 15)
@@ -1315,9 +1325,20 @@ for (sc in names(.TWO.TEST.LABELS)) for (q in QUANTITIES) {
 }
 dev.off()
 
+## Figure S: the inheritance and trans inheritance classes of the noise quantities before the shared shift, laid out as the shifted ones above
+fig_pdf("extended/S_class_counts_unshifted.pdf", 12, 10)
+par(mfrow = c(2, 3), mar = c(13, 4.5, 2, 1))
+for (sc in c("inheritance", "trans_inh")) for (q in setdiff(QUANTITIES, "mean")) {
+  lv <- switch(sc, inheritance = COLOR.LIST.2, trans_inh = COLOR.LIST.2T)
+  class_count_barplot(CLASS.TABLE.UNSHIFTED$class[CLASS.TABLE.UNSHIFTED$quantity == q & CLASS.TABLE.UNSHIFTED$scheme == sc], names(lv), lv,
+                      paste0(QUANTITY.LABEL[[q]], ": ", sc, ", before the shift"))
+}
+dev.off()
+
 ## Figure S: the share and the ratio of every gene within its class, one page per scheme (regulation, inheritance, trans inheritance), one row per quantity.
 # The class fixes the quadrant of (X, Y), so within a class the share and the ratio carry the same information; together they show where genes sit inside
-# each class (how much cis within Cis + trans, how far toward a parent within partial dominance). For inheritance the ratio is the degree of dominance d/a.
+# each class (how much cis within Cis + trans, how far toward a parent between the parents). The ratio is drawn bounded, the smaller diagonal over the larger:
+# k_cis where cis and trans add and 1/k_cis (net over gross change) where they oppose; d/a between the parents and a/d beyond both (class_descriptor_plot()).
 fig_pdf("extended/S_class_descriptors.pdf", 16, 24)
 par(mfrow = c(length(QUANTITIES), 2), mar = c(12, 4.5, 2.5, 1))
 for (sc in names(.TWO.TEST.LABELS)) for (q in QUANTITIES) for (w in c("share", "ratio")) {
@@ -1344,7 +1365,11 @@ OVERLAP.FDR <- 0.01
 # Cell text = fold enrichment (obs/exp); * = BH-corrected q < OVERLAP.FDR
 # (0.01), adjusted across the cells of each heatmap.
 # Color ramp = log2(obs/exp), diverging through white at zero.
-class_overlap_triptych("main/02_overlap_regulatory.pdf", REG.VEC, REG.CLASS, width = 24, height = 8.5, mar = c(13, 13, 1, 1))
+# The classes are tested at the two levels they are built at: the groups of the two primary tests (main figure) and every class with its split (supplement).
+REG.GVEC <- lapply(setNames(QUANTITIES, QUANTITIES), function(q) CLASS.TABLE$group[CLASS.TABLE$quantity == q & CLASS.TABLE$scheme == "regulation"])
+DOM.GVEC <- lapply(setNames(QUANTITIES, QUANTITIES), function(q) CLASS.TABLE$group[CLASS.TABLE$quantity == q & CLASS.TABLE$scheme == "inheritance"])
+class_overlap_triptych("main/02_overlap_regulatory.pdf", REG.GVEC, REG.GROUP, width = 15, height = 5.5, mar = c(8, 8, 1, 1))
+class_overlap_triptych("extended/S_02_overlap_regulatory_classes.pdf", REG.VEC, REG.CLASS, width = 24, height = 8.5, mar = c(13, 13, 1, 1))
 
 ## 3.2 Significance histograms for total, cis, and trans effects
 fig_pdf("extra/S_reg_sig_hist.pdf", 12, 10)
@@ -1419,7 +1444,8 @@ for (q in c("mean", "disp", "bsize")) class_count_barplot(DOM.VEC[[q]], DOM.CLAS
 dev.off()
 
 ## Figure 6: dominance class overlap heatmaps, all three pairings.
-class_overlap_triptych("main/06_overlap_dominance.pdf", DOM.VEC, DOM.CLASS, width = 26, height = 9, mar = c(14, 14, 1, 1))
+class_overlap_triptych("main/06_overlap_dominance.pdf", DOM.GVEC, DOM.GROUP, width = 16, height = 6, mar = c(9, 9, 1, 1))
+class_overlap_triptych("extended/S_06_overlap_dominance_classes.pdf", DOM.VEC, DOM.CLASS, width = 26, height = 9, mar = c(14, 14, 1, 1))
 
 ## Figure 4: rotated burst kinetics. Left, net mean change (x) against kinetic balance (y = -mean - 2 disp)
 ## with SE bars, read from the mean_ and kbal_ columns add_burst_contrasts() stores. The rotation
@@ -1503,11 +1529,17 @@ class_heatmap_grid("extra/S_class_heatmaps.pdf", HEATMAP.PANELS, CLASS.VEC, OVER
 # class_identity_overlap() computes Cohen's kappa (chance-corrected
 # agreement between two class vectors across the whole table), a
 # permutation null on kappa, and a per-class Jaccard overlap on gene
-# membership.
-REG.OVERLAP.MEAN.DISP  <- class_identity_overlap(clean_reg(REG.VEC$mean),  clean_reg(REG.VEC$disp), levels = REG.CLASS, nperm = 2000)
-REG.OVERLAP.MEAN.BSIZE  <- class_identity_overlap(clean_reg(REG.VEC$mean),  clean_reg(REG.VEC$bsize), levels = REG.CLASS, nperm = 2000)
-REG.OVERLAP.DISP.BSIZE <- class_identity_overlap(clean_reg(REG.VEC$disp), clean_reg(REG.VEC$bsize), levels = REG.CLASS, nperm = 2000)
-REG.OVERLAP.MEAN.KBAL   <- class_identity_overlap(clean_reg(REG.VEC$mean),  clean_reg(REG.VEC$kbal),  levels = REG.CLASS, nperm = 2000)
+# membership. The comparison runs at the two levels the classes are built at: the groups of the two primary tests, and within each group its classes
+# (class_overlap_within(), REG.OVERLAP.WITHIN), so agreement on the sub-labels is read apart from agreement on the groups.
+REG.OVERLAP.MEAN.DISP  <- class_identity_overlap(clean_reg(REG.GVEC$mean),  clean_reg(REG.GVEC$disp), levels = REG.GROUP, nperm = 2000)
+REG.OVERLAP.MEAN.BSIZE  <- class_identity_overlap(clean_reg(REG.GVEC$mean),  clean_reg(REG.GVEC$bsize), levels = REG.GROUP, nperm = 2000)
+REG.OVERLAP.DISP.BSIZE <- class_identity_overlap(clean_reg(REG.GVEC$disp), clean_reg(REG.GVEC$bsize), levels = REG.GROUP, nperm = 2000)
+REG.OVERLAP.MEAN.KBAL   <- class_identity_overlap(clean_reg(REG.GVEC$mean),  clean_reg(REG.GVEC$kbal),  levels = REG.GROUP, nperm = 2000)
+REG.OVERLAP.PAIRS <- list(c("mean", "disp"), c("mean", "bsize"), c("disp", "bsize"), c("mean", "kbal"))
+REG.OVERLAP.WITHIN <- do.call(rbind, lapply(REG.OVERLAP.PAIRS, function(p) cbind(comparison = paste(p, collapse = " vs "),
+                                                                                 class_overlap_within(REG.VEC[[p[1]]], REG.VEC[[p[2]]], levels = REG.CLASS))))
+cat("Agreement of the regulatory classes within each group:\n"); print(REG.OVERLAP.WITHIN, digits = 3, row.names = FALSE)
+write.csv(REG.OVERLAP.WITHIN, file.path(TABLE.DIR, "gene_identity_overlap_within_groups.csv"), row.names = FALSE)
 
 # Structural disp-bsize correlation: for one mode, compares the observed disp-vs-bsize correlation with the
 # one forced by bsize = mean + disp. Algebra gives Cov(disp, bsize) = Cov(disp, mean) + Var(disp).
@@ -1575,7 +1607,7 @@ for (ov in list(list(ov = REG.OVERLAP.MEAN.DISP,  lab = "mean vs dispersion"),
 dev.off()
 
 # Checkpoint
-save(REG.VEC, DOM.VEC, TDOM.VEC, CLASS.TABLE, CLASS.COUNTS,
+save(REG.VEC, DOM.VEC, TDOM.VEC, CLASS.TABLE, CLASS.COUNTS, CLASS.TABLE.UNSHIFTED, CLASS.COUNTS.UNSHIFTED, REG.GVEC, DOM.GVEC, REG.OVERLAP.WITHIN,
      REG.OVERLAP.MEAN.DISP, REG.OVERLAP.MEAN.BSIZE, REG.OVERLAP.DISP.BSIZE, REG.OVERLAP.MEAN.KBAL,
      STRUCT.DISP.BSIZE, STRUCT.MEAN.KBAL, STRUCT.COUPLING, REG.OVERLAP.SUMMARY,
      file = ckpt_path(3))
@@ -3052,9 +3084,9 @@ GO.SETS <- list(Mean_Total_Sc  = MEAN.SC.UP,  Mean_Total_Se  = MEAN.SE.UP,
 
 ## 8.2 Regulatory classes, each split by direction: mean, dispersion,
 ## burst size, frequency-size balance (the direction of a dispersion class is that of phi, the opposite of burst frequency theta = 1 / phi)
-# Twenty class sets: five classes (Conserved, Cis, Trans, Cis + Trans,
-# Compensatory) x two directions (Sc-higher, Se-higher), for each of
-# four quantities.
+# The classes are tested at the two levels they are built at: each group of the two primary tests (No difference, Cis, Trans, Cis + trans,
+# Opposing) and, within it, each resolved sub-label, both by direction (the species whose allele or trans environment is higher;
+# build_reg_go_sets()), for each of four quantities.
 REG.SETS.MEAN  <- build_reg_go_sets(BURST.CONTRASTS, PR, universe = BURST.CONTRASTS$gene, quantity = "mean",  sig = GO.SIG)
 REG.SETS.DISP <- build_reg_go_sets(BURST.CONTRASTS, PR, universe = BURST.CONTRASTS$gene, quantity = "disp", sig = GO.SIG)
 REG.SETS.BSIZE <- build_reg_go_sets(BURST.CONTRASTS, PR, universe = BURST.CONTRASTS$gene, quantity = "bsize", sig = GO.SIG)
