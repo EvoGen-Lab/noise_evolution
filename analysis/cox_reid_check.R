@@ -1,7 +1,7 @@
 ###############################################################
 ### cox_reid_check.R
 ### Local unit checks of the Cox-Reid adjusted dispersion fit (.fit_one(), fit_dispersion()): the adjusted slope at zero matches its closed form and the
-### boundary rule, the fit recovers phi and flags a maximum at the end of the search range, and the library split correction lowers the fitted phi by the
+### boundary it sets, the fit recovers phi and flags a maximum at the end of the search range, and the library split correction lowers the fitted phi by the
 ### split bias delta = sum(eta M^2 / F^2) / (2 sum I) and truncates at zero. Also checks the matrix fitter on one core and on a PSOCK cluster. The
 ### likelihood bounds of the artefact tests (dispersion_bound_stats()) are checked at the start of analysis/checks/artefact_tests.R.
 ### Needs   : R/functions.R. Writes nothing; stops with an error when a check fails.
@@ -17,7 +17,7 @@ slope_cf  <- 0.5 * (sum((y - m)^2) - sum(m) + sum(m^2) / sum(m))
 stopifnot(abs(slope_num / slope_cf - 1) < 1e-3)
 y2 <- rpois(100, 3); m2 <- rep(mean(y2), 100)
 stopifnot(abs((sum((y2 - m2)^2) - sum(m2) + sum(m2^2) / sum(m2)) - (sum((y2 - m2)^2) - 99 * mean(y2))) < 1e-8)
-## a non-positive slope puts the fit on the boundary, a positive one does not
+## the boundary set by comparing the interior maximum with the adjusted likelihood at zero matches the sign of the adjusted slope at zero
 stopifnot(fit_dispersion(y2, rep(1, 100))[["boundary"]] == as.numeric(sum((y2 - m2)^2) <= 99 * mean(y2)))
 
 ## the fit recovers phi, its maximum matches a grid search, and a maximum at the end of the range is flagged
