@@ -194,6 +194,8 @@ pr2 <- data.frame(gene = bc2$gene, bc2[grep("_p$", names(bc2))], check.names = F
 tc <- two_test_class(bc2, pr2, "disp", "inheritance")
 stopifnot(nrow(tc) == 2, all(tc$group %in% c(DOM.GROUP, NA)), isTRUE(all.equal(tc$k, 2 * bc2$adisp_mid_est / bc2$disp_total_est)),
           inherits(try(two_test_class(bc2[!grepl("_pe$", names(bc2))], pr2, "disp", "inheritance"), silent = TRUE), "try-error"))
+tr2 <- two_test_class(bc2, pr2, "disp", "regulation")
+stopifnot(isTRUE(all.equal(tr2$k_R, bc2$disp_cmt_est / bc2$disp_total_est)), all(tr2$pct_cis >= 0 & tr2$pct_cis <= 100, na.rm = TRUE))
 
 ## percentile intervals: an undefined replicate counts as -Inf for the lower percentile and +Inf for the upper
 bs <- .boot_summary(c(NaN, NaN, 1:38)); bs2 <- .boot_summary(c(rep(NaN, 2), 1:118))

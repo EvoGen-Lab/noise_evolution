@@ -282,7 +282,7 @@ Open points:
 1. **Staging cost.** A gene clearly equivalent to zero has a small n0 in its equivalence test and continues to 10,000 and 100,000 replicates, as a clearly significant gene does. Most conserved genes with tight intervals will therefore reach stage 4. The number of genes per stage (`BOOT.STAGE.COUNTS`) should be read after stage 3 before stage 4 is submitted.
 2. **Co-expression pairs** keep `classify_reg()` (opposite signs now labelled Opposing) and the k-interval scheme `classify_dom()` with its own classes (`COEXPR.DOM.CLASS`), since pair contrasts carry no equivalence tests.
 3. **Figures** use the full classes (Dec 16, second change): `REG.VEC`, `DOM.VEC` and `TDOM.VEC` hold every split, ordered so an unresolved class sits beside its resolved class and its mirror, coloured as tints of the resolved class (`R/setup.R`). Tables: `gene_classes.csv`, `class_counts.csv`; all schemes and quantities in `figures/extended/S_class_counts.pdf`.
-4. **Methods text** describes the k-interval classes and the loess shift; both need updating.
+4. **Methods text** (Statistical Methods doc, Dec 16): suggestions laid for the Classification section (two-test scheme, equivalence test, margins, class table, BH within branches, descriptors), the robust-line shift, the bootstrap keeping each cell's partition, the tested contrasts of Multiple testing, the removal of the inheritance partition, and the co-expression pair inference (5,000 replicates, classify_reg and the k interval). The staging paragraph still says the stopping rule for the equivalence tests is to be set: the bootstrap levels are being reconsidered.
 
 ## The shared shift is a robust line on calibrators (MID6, Dec 15)
 

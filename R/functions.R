@@ -1480,9 +1480,10 @@ classify_two_test <- function(qx, qy, ex, ey, pex, pey, ps, pes, es, po, peo, eo
 }
 
 ## two_test_class: classify_two_test() for one quantity and scheme, aligned to BURST.CONTRASTS rows: the q-values of X and Y from PR (matched by gene), every
-## other input from BURST.CONTRASTS. Adds the descriptor of the scheme from the estimates, never tested: the share of cis, pct_cis = 100 |cis| / (|cis| + |trans|),
-## for regulation; the degree of dominance k = 2 Delta_dom / total (1 at Pc, -1 at Pe, 0 at the midparent) for inheritance; k_trans = 2 Delta_dom / trans for
-## trans inheritance. A missing column stops with a message naming it.
+## other input from BURST.CONTRASTS. Adds the descriptors of the scheme from the estimates, never tested: for regulation the share of cis,
+## pct_cis = 100 |cis| / (|cis| + |trans|), and the cis ratio k_R = (cis - trans) / total (1 all cis, -1 all trans, 0 equal; Methods: Ratio descriptors); the
+## degree of dominance k = 2 Delta_dom / total (1 at Pc, -1 at Pe, 0 at the midparent) for inheritance; k_trans = 2 Delta_dom / trans for trans inheritance.
+## A missing column stops with a message naming it.
 two_test_class <- function(BURST.CONTRASTS, PR, quantity = .CLASS.QUANTITIES, scheme = names(.TWO.TEST.LABELS), sig = 0.05) {
   quantity <- match.arg(quantity); scheme <- match.arg(scheme)
   cols <- switch(scheme,
@@ -1496,9 +1497,11 @@ two_test_class <- function(BURST.CONTRASTS, PR, quantity = .CLASS.QUANTITIES, sc
   v <- function(k, s) BURST.CONTRASTS[[paste0(cols[[k]], "_", s)]]
   r <- classify_two_test(PR[[paste0(cols[["x"]], "_q")]][i], PR[[paste0(cols[["y"]], "_q")]][i], v("x", "est"), v("y", "est"), v("x", "pe"), v("y", "pe"),
                          v("s", "p"), v("s", "pe"), v("s", "est"), v("o", "p"), v("o", "pe"), v("o", "est"), .TWO.TEST.LABELS[[scheme]], sig)
-  d <- if (scheme == "regulation") 100 * abs(v("x", "est")) / (abs(v("x", "est")) + abs(v("y", "est"))) else 2 * v("o", "est") / v("s", "est")
-  data.frame(gene = BURST.CONTRASTS$gene, quantity = quantity, scheme = scheme, r,
-             setNames(list(d), c(regulation = "pct_cis", inheritance = "k", trans_inh = "k_trans")[[scheme]]), stringsAsFactors = FALSE, check.names = FALSE)
+  ## Every scheme returns the four descriptor columns, NA where they do not apply, so the tables of all schemes bind into one.
+  na <- rep(NA_real_, nrow(BURST.CONTRASTS)); reg <- scheme == "regulation"
+  d <- list(pct_cis = if (reg) 100 * abs(v("x", "est")) / (abs(v("x", "est")) + abs(v("y", "est"))) else na, k_R = if (reg) v("s", "est") / v("o", "est") else na,
+            k = if (scheme == "inheritance") 2 * v("o", "est") / v("s", "est") else na, k_trans = if (scheme == "trans_inh") 2 * v("o", "est") / v("s", "est") else na)
+  data.frame(gene = BURST.CONTRASTS$gene, quantity = quantity, scheme = scheme, r, d, stringsAsFactors = FALSE, check.names = FALSE)
 }
 
 ## ---- per-gene class vectors aligned to BURST.CONTRASTS rows -------------------------
