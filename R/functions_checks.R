@@ -1652,3 +1652,86 @@ sel_task <- function(i, tasks, pools, chi, R, streams) with_stream(streams[[i]],
                phi_share_zero = mean(P == 0), row.names = NULL)
   }))
 })
+
+## ============================================================
+## Allele mis-assignment from the parents' minority reads (check MA1)
+## ============================================================
+
+## misassign_rates: the per-gene rate at which reads of a cell's own genome are assigned to the other genome, from the single-species cells of the mixed
+## parent sample. In a cell of species A, the reads of gene g assigned to genome B (other, m_gi) come from A molecules of g assigned to B, at rate rho_g
+## per A read kept (rho = e / (1 - e - d), e the share assigned to B and d the share discarded as ambiguous), and from ambient B molecules captured by the
+## droplet. Summed over cells the two cannot be told apart: any split of the B reads into ambient and mis-assigned reads fits the sums. They differ
+## within cells. Given the cell's expression rate lambda_gi of the gene, its kept reads c_gi and its mis-assigned reads are independent Poisson counts
+## with means lambda_gi and rho_g lambda_gi, while the ambient reads do not depend on the cell's own expression of the gene. With both counts residualized
+## on the cell's own library L_i (and an intercept), so that only the gene's own fluctuation between cells remains,
+##   Cov(m_g, c_g | L) = rho_g Var(lambda_g | L),   Var(c_g | L) = Var(lambda_g | L) + E[c_g],
+## so rho_cov = Cov(m, c | L) / (Var(c | L) - mean(c)), the covariance over the biological variance of the kept reads (the Poisson part removed). It needs
+## no ambient profile and is defined where the biological variance is positive. Its precision is limited by the gene's biological variance, so a second
+## estimate pools it: the genome-wide mis-assigned reads sum_g rho_cov,g C_g fix the total ambient reads A = sum_i M_i - sum_g rho_cov,g C_g (M_i the
+## cell's B reads, C_g the gene's kept reads over cells), and with the ambient reads following the gene profile q of the B cells,
+##   rho_prof,g = (S_g - q_g A) / C_g,   S_g the gene's B reads over cells.
+## w weights the cells (multinomial counts for a bootstrap replicate). own and other are genes x cells (dense or sparse) with the same rows and columns,
+## and q sums to one over the genes. Returns rho_cov, the biological share of the kept reads' variance (bio_share), rho_prof, the ambient total A, and per
+## gene the B reads (sum_m), their ambient part (sum_amb = q A) and the kept reads (sum_c), all weighted by w.
+misassign_rates <- function(own, other, q, w = rep(1, ncol(own))) {
+  stopifnot(identical(dim(own), dim(other)), is.numeric(q), length(q) == nrow(own), all(q >= 0), abs(sum(q) - 1) < 1e-8,
+            is.numeric(w), length(w) == ncol(own), all(w >= 0), sum(w) > 3)
+  L <- as.numeric(Matrix::colSums(own)); M <- as.numeric(Matrix::colSums(other))
+  X <- cbind(1, L); XtWX_inv <- solve(crossprod(X, X * w))
+  CW <- own %*% Matrix::Diagonal(x = w)
+  CX <- as.matrix(CW %*% X); MX <- as.matrix((other %*% Matrix::Diagonal(x = w)) %*% X)
+  nw <- sum(w)
+  sum_c <- as.numeric(CW %*% rep(1, ncol(own))); sum_m <- as.numeric(other %*% w)
+  cov_cm <- (Matrix::rowSums(CW * other) - rowSums((CX %*% XtWX_inv) * MX)) / (nw - 2)
+  var_c <- (Matrix::rowSums(CW * own) - rowSums((CX %*% XtWX_inv) * CX)) / (nw - 2)
+  bio <- var_c - sum_c / nw
+  rho_cov <- ifelse(bio > 0 & sum_c > 0, cov_cm / bio, NA_real_)
+  A <- sum(w * M) - sum((rho_cov * sum_c)[is.finite(rho_cov)])
+  list(rho_cov = setNames(rho_cov, rownames(own)), bio_share = ifelse(var_c > 0, pmax(bio, 0) / var_c, NA_real_),
+       rho_prof = setNames(ifelse(sum_c > 0, (sum_m - q * A) / sum_c, NA_real_), rownames(own)), A = A,
+       sum_m = sum_m, sum_amb = q * A, sum_c = sum_c)
+}
+
+## misassign_shift: how far mis-assignment at the rates rho_c (Sc reads assigned to Se, per Sc read kept) and rho_e (Se reads assigned to Sc) moves the
+## hybrid's moment estimates of each gene, and their values once it is undone. Given the expression rates of a hybrid cell, every molecule is assigned
+## to one allele independently, so the two observed allele counts are independent Poisson counts at the rates
+##   r_Hc,obs = r_c + rho_e r_e,   r_He,obs = rho_c r_c + r_e,   i.e. r_obs = A r with A = [[1, rho_e], [rho_c, 1]],
+## r the rates of the reads each genome keeps (a share kept that differs by genome thins an allele, which leaves phi, sigma2_v and omega unchanged and
+## enters the mean cis contrast as in the parents, so it is left out). The mean rates and the second-moment matrix of the observed rates are estimated
+## from the counts on the whole-cell offsets H = L_H / D, which mis-assignment leaves unchanged: mu = sum(y) / sum(H), and the cell averages of
+## y_c (y_c - 1), y_e (y_e - 1) and y_c y_e over H^2 (1 - 1 / L_H), the factor of counts drawn within the cell's library L_H. Undoing the assignment
+## gives mu = A^-1 mu_obs and E[r r'] = A^-1 E[r_obs r_obs'] A^-T, from which each allele's moment dispersion phi = E[r^2] / mu^2 - 1, the allele
+## covariance sigma2_v = E[r_c r_e] / (mu_c mu_e) - 1, sigma2_q = (phi_c + phi_e) / 2 - sigma2_v, and omega = sigma2_q / (sigma2_v + sigma2_q) with both
+## truncated at zero, as Appendix D does. yc and ye are genes x cells (the same cells), lib the whole-cell libraries, depth D, rho_c and rho_e one value
+## per gene (zero gives the observed values). Returns, per gene, the observed and corrected log2 cis mean and dispersion contrasts, sigma2_v and omega,
+## and their differences (corrected minus observed).
+misassign_shift <- function(yc, ye, lib, depth, rho_c, rho_e) {
+  stopifnot(identical(dim(yc), dim(ye)), is.numeric(lib), length(lib) == ncol(yc), all(lib > 1), is.numeric(depth), depth > 0,
+            length(rho_c) == nrow(yc), length(rho_e) == nrow(yc), all(rho_c >= 0), all(rho_e >= 0), all(rho_c * rho_e < 1))
+  H <- lib / depth; f <- 1 / (H^2 * (1 - 1 / lib))
+  mc <- as.numeric(Matrix::rowSums(yc)) / sum(H); me <- as.numeric(Matrix::rowSums(ye)) / sum(H)
+  Mcc <- as.numeric((yc * (yc - 1)) %*% f) / length(H); Mee <- as.numeric((ye * (ye - 1)) %*% f) / length(H)
+  Mce <- as.numeric((yc * ye) %*% f) / length(H)
+  obs <- .misassign_moments(mc, me, Mcc, Mee, Mce)
+  det <- 1 - rho_c * rho_e
+  tc <- (mc - rho_e * me) / det; te <- (me - rho_c * mc) / det
+  Tcc <- (Mcc - 2 * rho_e * Mce + rho_e^2 * Mee) / det^2
+  Tee <- (Mee - 2 * rho_c * Mce + rho_c^2 * Mcc) / det^2
+  Tce <- ((1 + rho_c * rho_e) * Mce - rho_c * Mcc - rho_e * Mee) / det^2
+  corr <- .misassign_moments(tc, te, Tcc, Tee, Tce)
+  out <- data.frame(gene = rownames(yc), setNames(obs, paste0(names(obs), "_obs")), setNames(corr, paste0(names(corr), "_cor")), row.names = NULL)
+  for (k in names(obs)) out[[paste0("d_", k)]] <- corr[[k]] - obs[[k]]
+  out
+}
+
+## .misassign_moments: the quantities misassign_shift() reports, from the mean rates of the two alleles and the second moments of their rates (observed
+## or with the mis-assignment undone): the log2 cis contrasts of the mean and of the moment dispersion, sigma2_v and omega (Appendix D, both variances
+## truncated at zero).
+.misassign_moments <- function(mc, me, Mcc, Mee, Mce) {
+  pc <- Mcc / mc^2 - 1; pe <- Mee / me^2 - 1; sv <- Mce / (mc * me) - 1; sq <- (pc + pe) / 2 - sv
+  ok <- mc > 0 & me > 0; okd <- ok & pc > 0 & pe > 0
+  cm <- cd <- rep(NA_real_, length(mc)); cm[ok] <- log2(mc[ok] / me[ok]); cd[okd] <- log2(pc[okd] / pe[okd])
+  data.frame(cis_mean = cm, cis_disp = cd,
+             sigma2_v = ifelse(ok, sv, NA_real_),
+             omega = ifelse(ok & pmax(sv, 0) + pmax(sq, 0) > 0, pmax(sq, 0) / (pmax(sv, 0) + pmax(sq, 0)), NA_real_))
+}

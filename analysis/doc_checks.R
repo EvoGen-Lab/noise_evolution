@@ -22,7 +22,7 @@ CHECK.SCRIPT   <- "analysis/doc_checks.R"
 CORES          <- if (.Platform$OS.type == "windows") 1 else max(1, detectCores() - 1)   # mclapply forks, so Windows runs on one core
 SEED.DOC       <- 9100
 ## Settings; a value set before sourcing this script is kept, so a run can select parts or sizes.
-if (!exists("DOC.PARTS"))      DOC.PARTS      <- c("sim", "data", "leak", "artefact", "mse", "state_groups", "state_conditioned", "finite_library", "positive_selection", "sign_boot", "dom_shift_sim", "mean_disp_cor",
+if (!exists("DOC.PARTS"))      DOC.PARTS      <- c("sim", "data", "leak", "artefact", "mse", "state_groups", "state_conditioned", "finite_library", "positive_selection", "misassignment", "sign_boot", "dom_shift_sim", "mean_disp_cor",
                                                     "DOM1", "M4", "text")   # text last: it writes REPORT.md
 if (!exists("DOC.CHECK.SIZE")) DOC.CHECK.SIZE <- 1     # replicate scale of checks_sim.R (1 = full size)
 if (!exists("DOM1.G"))         DOM1.G         <- 300   # genes per DOM1 cell
@@ -49,6 +49,8 @@ DOC.CHECKS <- data.frame(rbind(
   c("Hybrid allele offsets", "The observed share is binomial; a split-half estimate of sigma2_s agrees with the law of total variance", "B1, B2", "data", "Section 2"),
   c("Hybrid allele offsets", "The finite-library bias of every group: the closed-form floor for a gene sample, and the whole bias by simulation for the top genes",
     "FINITE.LIB, FL1", "pipeline, finite_library", "Section 1"),
+  c("Hybrid allele offsets", "Reads assigned to the wrong genome: per-gene rates from the parents' minority reads, and the change they make to the hybrid's cis contrasts and omega",
+    "MA1", "misassignment", "Section 1 and the raw parent count matrices"),
   c("Appendix D: the per-genome hybrid dispersion", "Route A against the summed counts and the predicted ploidy shift (F5 and F5_routes)", "F5, ROUTE.CHECK", "data, pipeline", "Section 2"),
   c("Contrasts: dominance", "The dominance contrasts are unbiased when the hybrid departs from its parents", "DOM1", "DOM1", "none (observed design with Section 2)"),
   c("Hybrid noise shift", "Remaining bias of Delta_dom of log2 mu and log2 phi by expression decile, before and after the shift fitted on equivalent calibrators, through the pipeline's route",
@@ -97,6 +99,7 @@ DOC.SCRIPTS <- list(
   state_conditioned = list(file = "analysis/checks/state_conditioned.R", needs = 1,          settings = list()),
   finite_library    = list(file = "analysis/checks/finite_library.R",    needs = 1,          settings = list()),
   positive_selection = list(file = "analysis/checks/positive_selection.R", needs = integer(0), settings = list()),
+  misassignment     = list(file = "analysis/checks/misassignment.R",     needs = 1,          settings = list()),
   sign_boot         = list(file = "analysis/checks/sign_boot_test.R",    needs = integer(0), settings = list(P1.RUN = c("INPUTS", "MERGE"))),
   dom_shift_sim     = list(file = "analysis/checks/dom_shift_sim.R",     needs = integer(0), settings = list(DOM2.RUN = c("INPUTS", "MERGE"))),
   mean_disp_cor     = list(file = "analysis/checks/mean_disp_cor.R",     needs = integer(0), settings = list(MD1.RUN = "FULL")),

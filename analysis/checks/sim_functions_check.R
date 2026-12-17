@@ -99,4 +99,37 @@ local({
             isTRUE(all.equal(s[["kbal.Hc.disp"]], ld2("Hc", n$c))), isTRUE(all.equal(s[["same.total.mean"]], lm2("Pc", 1:120) - lm2("Pe", 1:120))),
             isTRUE(all.equal(s[["disjoint.trans.disp"]], (ld2("Pc", 61:120) - ld2("Pe", 61:120)) - (ld2("Hc", cells$ntB) - ld2("He", cells$ntB)))))
 })
-cat("mean_disp_cor_stats(): ok\nAll simulation-function checks passed.\n")
+cat("mean_disp_cor_stats(): ok\n")
+
+## ---- misassign_rates() and misassign_shift() (MA1) on cells with planted rates ----
+## The minority reads of single-species cells are planted mis-assigned reads, at 1% to 3% in every gene, plus ambient reads with the other species'
+## profile that scale with the cell's library, the case the summed counts cannot separate. The covariance estimate is unbiased across genes and fixes
+## the genome-wide rate, and the profile estimate recovers each gene's rate. Undoing planted mis-assignment in a hybrid returns the clean allele
+## estimates, and zero rates change nothing.
+local({
+  set.seed(11)
+  G <- 150; n <- 2000
+  p <- rgamma(G, 0.6); p <- p / sum(p); q <- rgamma(G, 0.6); q <- q / sum(q)
+  e <- runif(G, 0.01, 0.03); rho <- e / (1 - e); L <- rgamma(n, 4, 4 / 3000)
+  Y <- matrix(rpois(G * n, outer(p, L) * matrix(rgamma(G * n, 3, 3), G)), G)
+  mis <- matrix(rbinom(G * n, Y, e), G)
+  other <- mis + sapply(rpois(n, 20 * L / mean(L)), function(k) rmultinom(1, k, q))
+  r <- misassign_rates(Matrix::Matrix(Y - mis, sparse = TRUE), Matrix::Matrix(other, sparse = TRUE), q)
+  ok <- p * sum(L) > 300; gr <- sum((r$rho_cov * r$sum_c)[is.finite(r$rho_cov)]) / sum(r$sum_c)
+  stopifnot(abs(median(r$rho_cov[ok] - rho[ok], na.rm = TRUE)) < 0.002, abs(gr - sum(mis) / sum(Y - mis)) < 0.003,
+            median(abs(r$rho_prof[ok] - rho[ok])) < 0.003, abs(median(r$rho_prof[ok] - rho[ok])) < 0.002)
+  G2 <- 12; n2 <- 20000; depth <- 1e4; H <- rgamma(n2, 5, 5); lib <- H * depth
+  mu_c <- exp(runif(G2, log(2), log(20))); mu_e <- mu_c * exp(rnorm(G2, 0, 0.5))
+  v <- matrix(rgamma(G2 * n2, 10, 10), G2)
+  Yc <- matrix(rpois(G2 * n2, sweep(mu_c * v * matrix(rgamma(G2 * n2, 4, 4), G2), 2, H, "*")), G2)
+  Ye <- matrix(rpois(G2 * n2, sweep(mu_e * v * matrix(rgamma(G2 * n2, 4, 4), G2), 2, H, "*")), G2)
+  rownames(Yc) <- rownames(Ye) <- paste0("g", seq_len(G2))
+  ec <- runif(G2, 0.01, 0.05); ee <- runif(G2, 0.01, 0.05)
+  mc <- matrix(rbinom(G2 * n2, Yc, ec), G2); me <- matrix(rbinom(G2 * n2, Ye, ee), G2)
+  clean <- misassign_shift(Yc, Ye, lib, depth, rep(0, G2), rep(0, G2))
+  stopifnot(all(as.matrix(clean[, grep("^d_", names(clean))]) == 0))
+  cont <- misassign_shift(Yc - mc + me, Ye - me + mc, lib, depth, ec / (1 - ec), ee / (1 - ee))
+  stopifnot(median(cont$omega_obs - clean$omega_obs) < 0, abs(median(cont$omega_cor - clean$omega_obs)) < 0.01,
+            abs(median(cont$cis_disp_cor - clean$cis_disp_obs)) < 0.02, abs(median(cont$sigma2_v_cor - clean$sigma2_v_obs)) < 0.005)
+})
+cat("misassign_rates(), misassign_shift(): ok\nAll simulation-function checks passed.\n")
