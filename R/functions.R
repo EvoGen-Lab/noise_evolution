@@ -26,7 +26,6 @@
 ###     fig_pdf() - Opens a PDF under FIGURE.DIR with the pipeline's figure settings.
 ###   2. CELL AND GENE QUALITY CONTROL (Section 1.1)
 ###     lib_by_cell() - Column sums of a count matrix aligned to a set of barcodes, 0 where a barcode is absent.
-###     minority_frac_valley() - The density minimum of log10 minority-read fractions between the ambient and the cross-species modes.
 ###     qc_cell_cutoff() - Library-size cell filter of one dataset (log10 median - k MAD, with a floor).
 ###     qc_upper_outliers() - Upper-tail library and detected-gene outliers of one dataset, the count-based multiplet signals.
 ###     qc_mito_flag() - Soft dying-cell flag of one dataset: high logit mitochondrial fraction with a below-median library.
@@ -389,21 +388,6 @@ lib_by_cell <- function(m, cells) {
   out <- setNames(numeric(length(cells)), cells)
   out[colnames(m)] <- colSums(m)
   out
-}
-
-## minority_frac_valley: where the minority-read fraction of the mixed parent sample separates ambient contamination from cross-species cells. The
-## density of log10(fraction) has an ambient mode at small fractions and a doublet mode near the cells' own share of the other species; the cutoff is
-## the density minimum between the two highest modes, returned on the fraction scale, NA with fewer than min_n positive fractions or without two modes.
-## Section 1 reports it beside MINORITY.FRAC.THRESHOLD, and check MA1 uses it to keep the singlet cells before any cell is removed.
-minority_frac_valley <- function(frac, adjust = 1.5, min_n = 50) {
-  stopifnot(is.numeric(frac), is.numeric(adjust), adjust > 0)
-  x <- log10(frac[is.finite(frac) & frac > 0])
-  if (length(x) < min_n) return(NA_real_)
-  d <- density(x, adjust = adjust)
-  pk <- which(diff(sign(diff(d$y))) == -2) + 1
-  if (length(pk) < 2) return(NA_real_)
-  top2 <- sort(pk[order(d$y[pk], decreasing = TRUE)[1:2]])
-  10^d$x[top2[1] + which.min(d$y[top2[1]:top2[2]]) - 1]
 }
 
 ## qc_cell_cutoff: library-size cell filter for one dataset s (a list with lib, the per-cell library
