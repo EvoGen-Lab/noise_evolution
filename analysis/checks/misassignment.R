@@ -39,7 +39,7 @@ set.seed(SEED.SECTION + 65)
 stopifnot("misassignment.R needs the Section 1 checkpoint" = file.exists(ckpt_path(1)))
 MA1.RAW.FILES <- setNames(file.path(SC.DIR, c("MixSc_for_genes_percell_pergene_count.csv", "MixSe_for_genes_percell_pergene_count.csv")), c("Sc", "Se"))
 stopifnot("misassignment.R needs the raw parent count matrices in data/single_cell" = all(file.exists(MA1.RAW.FILES)))
-load(ckpt_path(1))      # MIX.SC, MIX.SE (for the library floors), HYB.SC, HYB.SE, LIB.HYB, DEPTH.REF, GENE.QC
+load(ckpt_path(1))      # MIX.SC, MIX.SE (for the library floors), HYB.SC, HYB.SE, and LIB.HYB, DEPTH.REF, GENE.QC where present
 
 ## The raw parent matrices hold every cell with reads on each genome, before Section 1 removes the minority-species columns. The rows are the
 ## ortholog-matched genes, named alike on both genomes; the mitochondrial rows are left out, since their reads are not shared between the genomes.
@@ -128,7 +128,13 @@ MA1.SUMMARY <- do.call(rbind, lapply(MA1.ESTIMATED, function(sp) {
 
 ## The hybrid: undo mis-assignment at the point estimates and at the upper bounds of the rates (rates below zero set to zero) for the genes kept by
 ## the gene filter with a reported rate in every estimated direction, on the whole-cell libraries; a direction without rates enters at zero
-MA1.HYB.GENES <- MA1.GENES[MA1.GENES %in% GENE.QC$genes & MA1.RATES$Sc$reported & MA1.RATES$Se$reported]
+## The libraries and gene filter of Section 1, rebuilt with the same formulas where the checkpoint predates them: LIB.HYB the whole hybrid library,
+## DEPTH.REF the median library over all cells, and GENE.QC$genes the genes kept by the gene filter (else every gene with reads on both alleles)
+if (!exists("LIB.HYB")) LIB.HYB <- colSums(HYB.SC) + colSums(HYB.SE)
+if (!exists("DEPTH.REF")) DEPTH.REF <- median(c(colSums(MIX.SC), colSums(MIX.SE), LIB.HYB))
+MA1.QC.GENES <- if (exists("GENE.QC")) GENE.QC$genes else rownames(HYB.SC)[rowSums(HYB.SC) > 0 & rowSums(HYB.SE[rownames(HYB.SC), , drop = FALSE]) > 0]
+if (!exists("GENE.QC")) cat("MA1: the Section 1 checkpoint holds no GENE.QC; the hybrid part uses every gene with reads on both alleles\n")
+MA1.HYB.GENES <- MA1.GENES[MA1.GENES %in% MA1.QC.GENES & MA1.RATES$Sc$reported & MA1.RATES$Se$reported]
 MA1.HYB <- local({
   i <- match(MA1.HYB.GENES, MA1.GENES); yc <- Matrix(HYB.SC[MA1.HYB.GENES, ], sparse = TRUE); ye <- Matrix(HYB.SE[MA1.HYB.GENES, ], sparse = TRUE)
   stopifnot(identical(colnames(HYB.SC), names(LIB.HYB)) || is.null(names(LIB.HYB)))
