@@ -28,6 +28,7 @@ library(Matrix)
 CHECK.SCRIPT <- "analysis/checks/misassignment.R"
 if (!exists("MA1.B"))       MA1.B       <- 200   # cell bootstrap replicates of the rates
 if (!exists("MA1.MIN.OWN")) MA1.MIN.OWN <- 200   # own-genome reads a gene needs in the cells of a species for its rate to be reported
+if (!exists("MA1.MIN.CELLS")) MA1.MIN.CELLS <- 50 # kept cells a species needs in both raw matrices for its rates to be estimated
 set.seed(SEED.SECTION + 65)
 
 stopifnot("misassignment.R needs the Section 1 checkpoint" = file.exists(ckpt_path(1)))
@@ -52,35 +53,46 @@ for (sp in names(MA1.SPECIES)) {
   shared <- intersect(cells, colnames(MA1.RAW[[s$other]]))
   qo <- Matrix::rowSums(MA1.RAW[[o$own]][MA1.GENES, intersect(o$cells, colnames(MA1.RAW[[o$own]])), drop = FALSE])
   MA1.INPUT[[sp]] <- list(own = MA1.RAW[[s$own]][MA1.GENES, cells, drop = FALSE], other = MA1.RAW[[s$other]][MA1.GENES, shared, drop = FALSE], shared = cells %in% shared, q = as.numeric(qo / sum(qo)))
-  cat(sprintf("MA1 %s cells: %d kept, %d (%.1f%%) also in the %s matrix\n", sp, length(cells), length(shared), 100 * length(shared) / length(cells), s$other))
+  cat(sprintf("MA1 %s cells: %d kept (%d in the raw %s matrix), %d (%.1f%%) also in the raw %s matrix, which holds %d cells (%d of them in the raw %s matrix)\n",
+              sp, length(s$cells), length(cells), s$own, length(shared), 100 * length(shared) / max(1, length(cells)), s$other,
+              ncol(MA1.RAW[[s$other]]), length(intersect(colnames(MA1.RAW[[s$other]]), colnames(MA1.RAW[[s$own]]))), s$own))
 }
 rm(MA1.RAW)
 
 ## Rates per gene: the point estimate on the shared cells, the estimate with the absent cells' own reads added and no minority reads (ambient reads
 ## from the shared cells), and a cell bootstrap of the first, each replicate a multinomial reweighting of the shared cells started from the point
 ## estimate's ambient reads
+## A species with fewer than MA1.MIN.CELLS shared cells has no rates; its direction is left out of the hybrid correction (rates of zero), so the
+## hybrid changes are then a lower bound
 MA1.RATES <- list(); MA1.GENOME.BOOT <- list()
 for (sp in names(MA1.INPUT)) {
   x <- MA1.INPUT[[sp]]; own <- x$own[, x$shared, drop = FALSE]; other <- x$other
+  if (ncol(own) < MA1.MIN.CELLS) {
+    cat(sprintf("MA1 %s: %d shared cells, below MA1.MIN.CELLS = %d; no rates for %s reads assigned to %s\n", sp, ncol(own), MA1.MIN.CELLS, sp, MA1.SPECIES[[sp]]$other))
+    next
+  }
   pt <- misassign_rates(own, other, x$q)
   n <- ncol(own); bp <- bc <- matrix(NA_real_, nrow(own), MA1.B, dimnames = list(MA1.GENES, NULL)); gb <- numeric(MA1.B)
   for (b in seq_len(MA1.B)) {
     rb <- misassign_rates(own, other, x$q, w = tabulate(sample.int(n, n, replace = TRUE), n))
-    bp[, b] <- rb$rho_prof; bc[, b] <- rb$rho_cov; gb[b] <- sum((rb$rho_cov * rb$sum_c)[is.finite(rb$rho_cov)]) / sum(rb$sum_c)
+    bp[, b] <- rb$rho_prof; bc[, b] <- rb$rho_cov; gb[b] <- rb$rho_pool
   }
-  MA1.GENOME.BOOT[[sp]] <- c(est = sum((pt$rho_cov * pt$sum_c)[is.finite(pt$rho_cov)]) / sum(pt$sum_c), se = sd(gb))
+  MA1.GENOME.BOOT[[sp]] <- c(est = pt$rho_pool, se = sd(gb))
   MA1.RATES[[sp]] <- data.frame(gene = MA1.GENES, own_reads = pt$sum_c, minority_reads = pt$sum_m, ambient_reads = pt$sum_amb, rho = pt$rho_prof,
                                 rho_se = apply(bp, 1, sd, na.rm = TRUE), rho_lo = apply(bp, 1, quantile, 0.025, na.rm = TRUE),
                                 rho_hi = apply(bp, 1, quantile, 0.975, na.rm = TRUE), rho_cov = pt$rho_cov, rho_cov_se = apply(bc, 1, sd, na.rm = TRUE),
                                 bio_share = pt$bio_share, rho_absent_zero = (pt$sum_m - pt$sum_amb) / as.numeric(Matrix::rowSums(x$own)),
-                                q = x$q, reported = pt$sum_c >= MA1.MIN.OWN, row.names = NULL)
+                                q = x$q, reported = pt$sum_c >= MA1.MIN.OWN, estimated = TRUE, row.names = NULL)
   cat(sprintf("MA1 %s: %.1f%% of the minority reads ambient; genome-wide rate %.4f (SE %.4f)\n", sp, 100 * pt$A / sum(pt$sum_m),
               MA1.GENOME.BOOT[[sp]][["est"]], MA1.GENOME.BOOT[[sp]][["se"]]))
 }
+MA1.ESTIMATED <- names(MA1.RATES); MA1.MISSING <- setdiff(names(MA1.INPUT), MA1.ESTIMATED)
+stopifnot("MA1 has no species with enough shared cells for a rate" = length(MA1.ESTIMATED) > 0)
+for (sp in MA1.MISSING) MA1.RATES[[sp]] <- data.frame(gene = MA1.GENES, rho = 0, rho_lo = 0, rho_hi = 0, reported = TRUE, estimated = FALSE)
 
 ## Per-species summary: the genome-wide rate with its bootstrap SE, quantiles of the per-gene rates, the shares above 1% and 5%, the genes whose lower
 ## bound exceeds 1%, and the agreement of the two estimates: the Spearman correlation and the median difference, against its typical SE
-MA1.SUMMARY <- do.call(rbind, lapply(names(MA1.RATES), function(sp) {
+MA1.SUMMARY <- do.call(rbind, lapply(MA1.ESTIMATED, function(sp) {
   r <- MA1.RATES[[sp]]; k <- r$reported
   data.frame(direction = paste0(sp, " reads assigned to ", MA1.SPECIES[[sp]]$other), genes = sum(k),
              genome_rate = MA1.GENOME.BOOT[[sp]][["est"]], genome_rate_se = MA1.GENOME.BOOT[[sp]][["se"]], median_rho = median(r$rho[k]),
@@ -92,7 +104,7 @@ MA1.SUMMARY <- do.call(rbind, lapply(names(MA1.RATES), function(sp) {
 }))
 
 ## The hybrid: undo mis-assignment at the point estimates and at the upper bounds of the rates (rates below zero set to zero) for the genes kept by
-## the gene filter with a reported rate in both directions, on the whole-cell libraries
+## the gene filter with a reported rate in every estimated direction, on the whole-cell libraries; a direction without rates enters at zero
 MA1.HYB.GENES <- MA1.GENES[MA1.GENES %in% GENE.QC$genes & MA1.RATES$Sc$reported & MA1.RATES$Se$reported]
 MA1.HYB <- local({
   i <- match(MA1.HYB.GENES, MA1.GENES); yc <- Matrix(HYB.SC[MA1.HYB.GENES, ], sparse = TRUE); ye <- Matrix(HYB.SE[MA1.HYB.GENES, ], sparse = TRUE)
@@ -110,7 +122,7 @@ MA1.SHIFT <- NULL
 for (lev in c("point", "upper")) {
   sfx <- if (lev == "point") "" else "_hi"
   dm <- MA1.HYB[[paste0("d_cis_mean", sfx)]]; dp <- MA1.HYB[[paste0("d_cis_disp", sfx)]]; do <- MA1.HYB[[paste0("d_omega", sfx)]]
-  MA1.SHIFT <- rbind(MA1.SHIFT, data.frame(rates = lev, genes = nrow(MA1.HYB),
+  MA1.SHIFT <- rbind(MA1.SHIFT, data.frame(rates = lev, directions = paste(MA1.ESTIMATED, collapse = " and "), genes = nrow(MA1.HYB),
     median_d_cis_mean = median(dm, na.rm = TRUE), q95_abs_d_cis_mean = unname(quantile(abs(dm), 0.95, na.rm = TRUE)),
     share_cis_mean_beyond_quarter = mean(abs(dm) > MA1.QUARTER, na.rm = TRUE),
     median_d_cis_disp = median(dp, na.rm = TRUE), q95_abs_d_cis_disp = unname(quantile(abs(dp), 0.95, na.rm = TRUE)),
@@ -123,7 +135,7 @@ print(MA1.SUMMARY, digits = 3, row.names = FALSE); print(MA1.SHIFT, digits = 3, 
 ## Figure: each rate against the gene's own reads, with its bootstrap interval, and the change in the cis dispersion contrast against expression
 fig_pdf("extra/MA1_misassignment.pdf", 10, 3.6)
 par(mfrow = c(1, 3), mar = c(4.2, 4.2, 2.2, 0.8))
-for (sp in names(MA1.RATES)) {
+for (sp in MA1.ESTIMATED) {
   r <- MA1.RATES[[sp]][MA1.RATES[[sp]]$reported, ]
   plot(log10(r$own_reads), r$rho, pch = 19, cex = 0.3, col = adjustcolor("grey30", 0.5), ylim = range(c(r$rho_lo, r$rho_hi), finite = TRUE),
        xlab = sprintf("log10 %s reads in %s cells", sp, sp), ylab = expression(hat(rho)), main = sprintf("%s reads assigned to %s", sp, MA1.SPECIES[[sp]]$other))
@@ -143,9 +155,10 @@ check_save("MA1", list(rates = MA1.RATES, genome = MA1.GENOME.BOOT, summary = MA
            headline = c(sprintf("%s: genome rate %.4f (SE %.4f), median rho %.4f, 99th percentile %.4f, share above 1%% %.3f, lower bound above 1%% in %d genes; Spearman of the two estimates %.2f",
                                 MA1.SUMMARY$direction, MA1.SUMMARY$genome_rate, MA1.SUMMARY$genome_rate_se, MA1.SUMMARY$median_rho, MA1.SUMMARY$q99_rho,
                                 MA1.SUMMARY$share_above_1pct, MA1.SUMMARY$lower_bound_above_1pct, MA1.SUMMARY$spearman_cov_prof),
+                        if (length(MA1.MISSING)) sprintf("no rates for %s reads (too few shared cells): the hybrid changes leave that direction out and are a lower bound", MA1.MISSING),
                         sprintf("hybrid, %s rates: median change of cis log2 phi %.4f (share beyond a quarter of log2(1.15) %.3f), of cis log2 mu %.4f (%.3f), of omega %.4f",
                                 MA1.SHIFT$rates, MA1.SHIFT$median_d_cis_disp, MA1.SHIFT$share_cis_disp_beyond_quarter, MA1.SHIFT$median_d_cis_mean,
                                 MA1.SHIFT$share_cis_mean_beyond_quarter, MA1.SHIFT$median_d_omega)),
            mc_error = sprintf("cell bootstrap, %d replicates; median rho SE %s", MA1.B,
-                              paste(sprintf("%.2g", sapply(MA1.RATES, function(r) median(r$rho_se[r$reported], na.rm = TRUE))), collapse = " and ")),
+                              paste(sprintf("%.2g", sapply(MA1.RATES[MA1.ESTIMATED], function(r) median(r$rho_se[r$reported], na.rm = TRUE))), collapse = " and ")),
            script = CHECK.SCRIPT)

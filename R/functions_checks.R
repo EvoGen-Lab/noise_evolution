@@ -1666,12 +1666,15 @@ sel_task <- function(i, tasks, pools, chi, R, streams) with_stream(streams[[i]],
 ## on the cell's own library L_i (and an intercept), so that only the gene's own fluctuation between cells remains,
 ##   Cov(m_g, c_g | L) = rho_g Var(lambda_g | L),   Var(c_g | L) = Var(lambda_g | L) + E[c_g],
 ## so rho_cov = Cov(m, c | L) / (Var(c | L) - mean(c)), the covariance over the biological variance of the kept reads (the Poisson part removed). It needs
-## no ambient profile and is defined where the biological variance is positive. Its precision is limited by the gene's biological variance, so a second
-## estimate pools it: the genome-wide mis-assigned reads sum_g rho_cov,g C_g fix the total ambient reads A = sum_i M_i - sum_g rho_cov,g C_g (M_i the
-## cell's B reads, C_g the gene's kept reads over cells), and with the ambient reads following the gene profile q of the B cells,
+## no ambient profile and is defined where the biological variance is positive. A gene with little biological variance gives an unstable ratio, so the
+## genome-wide rate is a ratio of sums over genes, each gene's covariance and biological variance divided by its mean kept count c-bar_g:
+##   rho_pool = sum_g Cov_g / c-bar_g / sum_g Bio_g / c-bar_g,
+## a weighted mean of the per-gene rates with weights Bio_g / c-bar_g (about phi_g c-bar_g), close to the weights c-bar_g of the kept reads. It fixes the
+## total ambient reads A = sum_i M_i - rho_pool sum_g C_g (M_i the cell's B reads, C_g the gene's kept reads over cells), and with the ambient reads
+## following the gene profile q of the B cells,
 ##   rho_prof,g = (S_g - q_g A) / C_g,   S_g the gene's B reads over cells.
 ## w weights the cells (multinomial counts for a bootstrap replicate). own and other are genes x cells (dense or sparse) with the same rows and columns,
-## and q sums to one over the genes. Returns rho_cov, the biological share of the kept reads' variance (bio_share), rho_prof, the ambient total A, and per
+## and q sums to one over the genes. Returns rho_cov, the biological share of the kept reads' variance (bio_share), rho_pool, rho_prof, the ambient total A, and per
 ## gene the B reads (sum_m), their ambient part (sum_amb = q A) and the kept reads (sum_c), all weighted by w.
 misassign_rates <- function(own, other, q, w = rep(1, ncol(own))) {
   stopifnot(identical(dim(own), dim(other)), is.numeric(q), length(q) == nrow(own), all(q >= 0), abs(sum(q) - 1) < 1e-8,
@@ -1686,8 +1689,10 @@ misassign_rates <- function(own, other, q, w = rep(1, ncol(own))) {
   var_c <- (Matrix::rowSums(CW * own) - rowSums((CX %*% XtWX_inv) * CX)) / (nw - 2)
   bio <- var_c - sum_c / nw
   rho_cov <- ifelse(bio > 0 & sum_c > 0, cov_cm / bio, NA_real_)
-  A <- sum(w * M) - sum((rho_cov * sum_c)[is.finite(rho_cov)])
-  list(rho_cov = setNames(rho_cov, rownames(own)), bio_share = ifelse(var_c > 0, pmax(bio, 0) / var_c, NA_real_),
+  k <- sum_c > 0; cbar <- sum_c[k] / nw
+  rho_pool <- sum(cov_cm[k] / cbar) / sum(bio[k] / cbar)
+  A <- sum(w * M) - rho_pool * sum(sum_c)
+  list(rho_cov = setNames(rho_cov, rownames(own)), bio_share = ifelse(var_c > 0, pmax(bio, 0) / var_c, NA_real_), rho_pool = rho_pool,
        rho_prof = setNames(ifelse(sum_c > 0, (sum_m - q * A) / sum_c, NA_real_), rownames(own)), A = A,
        sum_m = sum_m, sum_amb = q * A, sum_c = sum_c)
 }

@@ -115,8 +115,8 @@ local({
   mis <- matrix(rbinom(G * n, Y, e), G)
   other <- mis + sapply(rpois(n, 20 * L / mean(L)), function(k) rmultinom(1, k, q))
   r <- misassign_rates(Matrix::Matrix(Y - mis, sparse = TRUE), Matrix::Matrix(other, sparse = TRUE), q)
-  ok <- p * sum(L) > 300; gr <- sum((r$rho_cov * r$sum_c)[is.finite(r$rho_cov)]) / sum(r$sum_c)
-  stopifnot(abs(median(r$rho_cov[ok] - rho[ok], na.rm = TRUE)) < 0.002, abs(gr - sum(mis) / sum(Y - mis)) < 0.003,
+  ok <- p * sum(L) > 300
+  stopifnot(abs(median(r$rho_cov[ok] - rho[ok], na.rm = TRUE)) < 0.002, abs(r$rho_pool - sum(mis) / sum(Y - mis)) < 0.003,
             median(abs(r$rho_prof[ok] - rho[ok])) < 0.003, abs(median(r$rho_prof[ok] - rho[ok])) < 0.002)
   G2 <- 12; n2 <- 20000; depth <- 1e4; H <- rgamma(n2, 5, 5); lib <- H * depth
   mu_c <- exp(runif(G2, log(2), log(20))); mu_e <- mu_c * exp(rnorm(G2, 0, 0.5))
