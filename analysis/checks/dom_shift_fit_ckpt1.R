@@ -12,7 +12,7 @@
 ### Two gene sets: all genes, and calibrators chosen by point estimates (|total| < MID6.TAU and |trans| < MID6.TAU on log2 phi), the genes whose parents
 ### and trans environments do not differ, as MID1 chooses them from the Section 1 checkpoint (the pipeline chooses them by the stage-1 tests).
 ### Fits: the pipeline's Cox-Reid NB on all cells of each group (fit_groups()), offsets of Section 2 (library_offsets(): D the median library over all cells),
-### the library split correction with the split variances computed from the hybrid counts (split_eta()). Genes need phi > 0 and a mean count of at least MID6.MIN.COUNT per cell in all four groups. Section 1 checkpoint only.
+### each hybrid allele on its own genome's library. Genes need phi > 0 and a mean count of at least MID6.MIN.COUNT per cell in all four groups. Section 1 checkpoint only.
 ### Writes results/checks/MID6_shift_fits.csv (decile residuals), MID6_shift_coef.csv (the quadratic coefficients), MID6_shift_cv.csv (parameters and
 ### cross-validation), MID6.rds, a row in summary.csv and
 ### figures/extra/check_MID6_shift_fits.pdf (also drawn on the screen in an interactive session).
@@ -34,15 +34,12 @@ stopifnot("dom_shift_fit_ckpt1.R needs the Section 1 checkpoint" = file.exists(c
 load(ckpt_path(1))      # MIX.SC, MIX.SE, HYB.SC, HYB.SE
 stopifnot(identical(rownames(MIX.SC), rownames(HYB.SC)), identical(rownames(MIX.SE), rownames(MIX.SC)), identical(rownames(HYB.SE), rownames(HYB.SC)))
 
-## Fits of the four groups on all cells: per-genome mean rate and split-corrected phi. Each allele is offset by its own genome's library; the split variance of
-## each hybrid cell follows from its share s = L_Hc / L_H and library L_H (split_eta()), as in Section 1.2.
-LIB.H <- colSums(HYB.SC) + colSums(HYB.SE); ETA.H <- split_eta(colSums(HYB.SC) / LIB.H, LIB.H)
+## Fits of the four groups on all cells: per-genome mean rate and phi. Each allele is offset by its own genome's library.
 M6.MATS  <- list(Pc = MIX.SC, Pe = MIX.SE, Hc = HYB.SC, He = HYB.SE)
 M6.EXPOS <- library_offsets(colSums(MIX.SC), colSums(MIX.SE), colSums(HYB.SC), colSums(HYB.SE))$expos
-M6.ETA   <- list(Pc = 0, Pe = 0, Hc = ETA.H$Hc, He = ETA.H$He)
 M6.GENE.IDS <- informative_genes(M6.MATS, MID6.MIN.COUNT)
 t0 <- Sys.time()
-M6.FIT <- fit_groups(M6.MATS, M6.EXPOS, M6.ETA, M6.GENE.IDS, CORES)
+M6.FIT <- fit_groups(M6.MATS, M6.EXPOS, M6.GENE.IDS, CORES)
 cat(sprintf("Fitted %d genes in 4 groups in %.1f min\n", length(M6.GENE.IDS), as.numeric(difftime(Sys.time(), t0, units = "mins"))))
 
 ## Per gene: log2 mu_H, the dominance contrast d of log2 phi, and the total and trans contrasts that choose the calibrators (all hybrid cells, no partition)

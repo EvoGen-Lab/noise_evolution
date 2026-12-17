@@ -55,10 +55,10 @@ set.seed(SEED.SECTION + 24)
 ## Unit checks of the likelihood bounds (dispersion_bound_stats()) on simulated genes, before the tests that read them (bound_pos in T8, T9 and T12). The
 ## critical value is the 0.90 quantile of chi-square(1), 2.7055, which makes each bound one-sided at 95%. Poisson genes give a likelihood-ratio statistic of
 ## zero about half the time and above 2.71 about 5% of the time; for NB genes each one-sided bound covers the true phi about 95% of the time, the lower bound
-## is zero whenever the LRT does not exceed the critical value, and both bounds take the split correction (the split bias at each bound, split_bias()).
+## is zero whenever the LRT does not exceed the critical value.
 ## Their own random stream leaves the stream of the tests unchanged.
 with_local_seed(SEED.ART + 21, local({
-  n <- 300; e <- rlnorm(n, 0, 0.5); et <- runif(n, 0.005, 0.02)
+  n <- 300; e <- rlnorm(n, 0, 0.5)
   stopifnot(round(BOUND.CRIT, 4) == 2.7055)
   lrt <- replicate(1000, dispersion_bound_stats(rpois(n, 5 * e), e)[["lrt"]])
   stopifnot(abs(mean(lrt > qchisq(0.9, 1)) - 0.05) < 0.02, abs(mean(lrt == 0) - 0.5) < 0.06)
@@ -66,10 +66,6 @@ with_local_seed(SEED.ART + 21, local({
   stopifnot(abs(mean(bd[, "disp_upper"] >= 0.3) - 0.95) < 0.04, abs(mean(bd[, "disp_lower"] <= 0.3) - 0.95) < 0.04, all(bd[, "disp_lower"] <= bd[, "disp_upper"]))
   st <- dispersion_bound_stats(rpois(n, 1 * e), e)
   stopifnot(st[["lrt"]] >= 0, st[["disp_upper"]] >= 0, st[["lrt"]] > BOUND.CRIT || st[["disp_lower"]] == 0)
-  y3 <- rnbinom(n, mu = 3 * e, size = 1 / 0.3); M3 <- sum(y3) / sum(e) * e
-  b0 <- dispersion_bound_stats(y3, e); b1 <- dispersion_bound_stats(y3, e, eta = et)
-  stopifnot(abs(b1[["disp_upper"]] - (b0[["disp_upper"]] - split_bias(M3, b0[["disp_upper"]], et))) < 1e-6,
-            b0[["disp_lower"]] == 0 || abs(b1[["disp_lower"]] - max(b0[["disp_lower"]] - split_bias(M3, b0[["disp_lower"]], et), 0)) < 1e-6)
 }))
 cat("Likelihood bound checks passed\n")
 
@@ -77,14 +73,13 @@ stopifnot("artefact_tests.R needs the Section 1 checkpoint" = file.exists(ckpt_p
 load(ckpt_path(1))
 dir.create(CHECK.DIR, recursive = TRUE, showWarnings = FALSE)
 
-## Groups, offsets and split variances as in analysis.R Section 2 (library_offsets(): D the median library over all cells) and estimator_leak.R; genes with
+## Groups and offsets as in analysis.R Section 2 (library_offsets(): D the median library over all cells) and estimator_leak.R; genes with
 ## data in all four groups. LIB holds each group's libraries (the whole hybrid library L_H for both alleles, against which the cells are ranked); each
 ## hybrid allele is offset by the library of its own genome.
 OFF       <- library_offsets(colSums(MIX.SC), colSums(MIX.SE), colSums(HYB.SC), colSums(HYB.SE))
 D.REF     <- OFF$D
 LIB       <- list(Pc = colSums(MIX.SC), Pe = colSums(MIX.SE), Hc = colSums(HYB.SC) + colSums(HYB.SE), He = colSums(HYB.SC) + colSums(HYB.SE))
 ART.EXPOS <- OFF$expos
-ART.ETA   <- list(Pc = 0, Pe = 0, Hc = SPLIT.ETA$Hc, He = SPLIT.ETA$He)
 FULL      <- list(Pc = MIX.SC, Pe = MIX.SE, Hc = HYB.SC, He = HYB.SE)
 ART.GENES <- informative_genes(FULL, LEAK.MIN.MEAN, LEAK.MIN.CELLS)
 ART.MATS  <- lapply(FULL, function(m) m[ART.GENES, , drop = FALSE])
@@ -110,19 +105,17 @@ writeLines(c("# T0 audit: definitions and the earlier NB baseline", "",
 
 ##############################################################################
 ## Observed statistics of every gene and group (T0, T3, T7a observed arms) and the per-gene fits for the data signature (T8, T9, T12)
-# T7a thins the whole matrices, so the libraries, the reference depth and the split variances are recomputed from the thinned counts.
+# T7a thins the whole matrices, so the libraries and the reference depth are recomputed from the thinned counts.
 THIN <- with_local_seed(SEED.ART + 2, lapply(FULL, thin_counts, p = ART.THIN))
 EXPO.THIN <- library_offsets(colSums(THIN$Pc), colSums(THIN$Pe), colSums(THIN$Hc), colSums(THIN$He))$expos
-LIB.THIN.H <- colSums(THIN$Hc) + colSums(THIN$He)
-ETA.THIN <- local({ lc <- pmin(pmax(colSums(THIN$Hc), 1), LIB.THIN.H - 1); et <- split_eta(lc / LIB.THIN.H, LIB.THIN.H); list(Pc = 0, Pe = 0, Hc = et$Hc, He = et$He) })
 OBS <- list(); OBS.TRIM <- list()
 for (k in ART.GROUPS) {
-  st <- mclapply(ART.GENES, function(g) art_gene_stats(as.numeric(ART.MATS[[k]][g, ]), ART.EXPOS[[k]], ART.ETA[[k]], ART.FRAC, ART.TERC[[k]], as.numeric(THIN[[k]][g, ]), EXPO.THIN[[k]],
-                                                       ETA.THIN[[k]]), mc.cores = CORES)
+  st <- mclapply(ART.GENES, function(g) art_gene_stats(as.numeric(ART.MATS[[k]][g, ]), ART.EXPOS[[k]], ART.FRAC, ART.TERC[[k]], as.numeric(THIN[[k]][g, ]), EXPO.THIN[[k]]),
+                mc.cores = CORES)
   OBS[[k]] <- data.frame(gene = ART.GENES, group = k, do.call(rbind, st), row.names = NULL); OBS.TRIM[[k]] <- lapply(st, attr, "trim")
 }
 OBS.ALL <- do.call(rbind, OBS)
-ART.CORE <- do.call(rbind, mclapply(ART.GENES, art_gene_core, mats = ART.MATS, expos = ART.EXPOS, eta = ART.ETA, halves = ART.HALVES, frac = ART.FRAC, mc.cores = CORES))
+ART.CORE <- do.call(rbind, mclapply(ART.GENES, art_gene_core, mats = ART.MATS, expos = ART.EXPOS, halves = ART.HALVES, frac = ART.FRAC, mc.cores = CORES))
 rownames(ART.CORE) <- ART.GENES
 DATA.SIG <- art_signature(ART.CORE, MBAR.BREAKS, seed = SEED.ART + 3)
 ART.FITS <- ART.CORE[, paste0(rep(ART.GROUPS, each = 2), c(".mu", ".phi"))]
@@ -138,7 +131,7 @@ ART.SCEN.GRID <- rbind(data.frame(scenario = "A", par1 = NA, par2 = NA, rep = se
 ART.TASKS <- rbind(data.frame(kind = "T0", index = seq_along(ART.CHUNKS)), data.frame(kind = "SCEN", index = seq_len(nrow(ART.SCEN.GRID))))
 ART.STREAMS.GENE <- setNames(check_streams(length(ART.GENES), SEED.ART + 4), ART.GENES)
 ART.STREAMS.SCEN <- check_streams(nrow(ART.SCEN.GRID), SEED.ART + 5)
-save(ART.MATS, ART.EXPOS, ART.ETA, ART.TERC, ART.FITS, ART.HALVES, ART.GENES, ART.CFG, ART.TASKS, ART.CHUNKS, ART.SCEN.GRID, ART.STREAMS.GENE, ART.STREAMS.SCEN,
+save(ART.MATS, ART.EXPOS, ART.TERC, ART.FITS, ART.HALVES, ART.GENES, ART.CFG, ART.TASKS, ART.CHUNKS, ART.SCEN.GRID, ART.STREAMS.GENE, ART.STREAMS.SCEN,
      file = file.path(INPUT.DIR, "artefact_inputs.rda"))
 ART.FILES <- list.files(OUTPUT.DIR, "^artefact_output_[0-9]+of[0-9]+\\.rda$", full.names = TRUE)
 ART.STATUS <- "run"
@@ -151,9 +144,9 @@ if (length(ART.FILES)) {
 } else if (ART.LOCAL) {
   ART.STATUS <- "reduced"
   LOCAL.GENES <- with_local_seed(SEED.ART + 6, sample(ART.GENES, min(ART.LOCAL.GENES, length(ART.GENES))))
-  T0.PARTS <- mclapply(split(LOCAL.GENES, (seq_along(LOCAL.GENES) - 1) %% CORES), art_null_chunk, mats = ART.MATS, expos = ART.EXPOS, eta = ART.ETA, frac = ART.FRAC,
+  T0.PARTS <- mclapply(split(LOCAL.GENES, (seq_along(LOCAL.GENES) - 1) %% CORES), art_null_chunk, mats = ART.MATS, expos = ART.EXPOS, frac = ART.FRAC,
                        terc = ART.TERC, R = ART.LOCAL.R, R4 = 3, R11 = 2, thin_p = ART.THIN, streams = ART.STREAMS.GENE, mc.cores = CORES, mc.preschedule = FALSE)
-  SCEN.RES <- lapply(seq_len(nrow(ART.SCEN.GRID)), art_scenario_task, grid = ART.SCEN.GRID, fits = ART.FITS, expos = ART.EXPOS, eta = ART.ETA, halves = ART.HALVES,
+  SCEN.RES <- lapply(seq_len(nrow(ART.SCEN.GRID)), art_scenario_task, grid = ART.SCEN.GRID, fits = ART.FITS, expos = ART.EXPOS, halves = ART.HALVES,
                      genes = LOCAL.GENES, frac = ART.FRAC, mbar_breaks = MBAR.BREAKS, streams = ART.STREAMS.SCEN, cores = CORES)
 } else {
   T0.PARTS <- NULL; SCEN.RES <- NULL
@@ -265,15 +258,13 @@ if (is.null(T1.CELLS)) check_save("T2", NULL, "not run", headline = NOT.RUN, scr
   RM$Hc <- RM$He <- sort(union(RM$Hc, RM$He))
   KEEP.MATS <- lapply(setNames(ART.GROUPS, ART.GROUPS), function(k) if (length(RM[[k]])) ART.MATS[[k]][, -RM[[k]], drop = FALSE] else ART.MATS[[k]])
   KEEP.EXPOS <- lapply(setNames(ART.GROUPS, ART.GROUPS), function(k) if (length(RM[[k]])) ART.EXPOS[[k]][-RM[[k]]] else ART.EXPOS[[k]])
-  KEEP.ETA <- lapply(setNames(ART.GROUPS, ART.GROUPS), function(k) if (length(RM[[k]])) .eta_at(ART.ETA[[k]], -RM[[k]]) else ART.ETA[[k]])
   KEEP.HALVES <- with_local_seed(SEED.ART + 8, random_halves(ncol(KEEP.MATS$Pc), ncol(KEEP.MATS$Pe), ncol(KEEP.MATS$Hc)))
   T2 <- list()
   for (arm in c("all cells", "retained cells")) {
     mats <- if (arm == "all cells") ART.MATS else KEEP.MATS; expos <- if (arm == "all cells") ART.EXPOS else KEEP.EXPOS; halves <- if (arm == "all cells") ART.HALVES else KEEP.HALVES
-    etas <- if (arm == "all cells") ART.ETA else KEEP.ETA
-    names(mats) <- names(expos) <- names(halves) <- names(etas) <- ART.GROUPS
-    fits <- do.call(rbind, mclapply(ART.GENES, estimator_pair_gene, mats = mats, expos = expos, eta = etas, halves = halves, mc.cores = CORES)); rownames(fits) <- ART.GENES
-    trimf <- do.call(rbind, mclapply(ART.GENES, estimator_pair_gene, mats = mats, expos = expos, eta = etas, halves = halves, trim = ART.FRAC, mc.cores = CORES)); rownames(trimf) <- ART.GENES
+    names(mats) <- names(expos) <- names(halves) <- ART.GROUPS
+    fits <- do.call(rbind, mclapply(ART.GENES, estimator_pair_gene, mats = mats, expos = expos, halves = halves, mc.cores = CORES)); rownames(fits) <- ART.GENES
+    trimf <- do.call(rbind, mclapply(ART.GENES, estimator_pair_gene, mats = mats, expos = expos, halves = halves, trim = ART.FRAC, mc.cores = CORES)); rownames(trimf) <- ART.GENES
     for (k in ART.GROUPS) {
       cr <- fits[, paste0("same.", k, ".phi_cr")]; mo <- fits[, paste0("same.", k, ".phi_mom")]; bp <- cut(cr, PHI.BREAKS, right = FALSE); ok <- cr > 0 & mo > 0
       tr <- log2(trimf[, paste0("same.", k, ".phi_cr")] / cr)
@@ -370,7 +361,7 @@ if (requireNamespace("scran", quietly = TRUE)) {
 }
 T6 <- list(); T6.COR <- list()
 for (sf in names(SF)) for (k in ART.GROUPS) {
-  ph <- vapply(ART.GENES, function(g) fit_dispersion(as.numeric(ART.MATS[[k]][g, ]), SF[[sf]][[k]], ART.ETA[[k]])[["disp"]], numeric(1))
+  ph <- vapply(ART.GENES, function(g) fit_dispersion(as.numeric(ART.MATS[[k]][g, ]), SF[[sf]][[k]])[["disp"]], numeric(1))
   le <- t(vapply(ART.GENES, linear_excess_gene, numeric(4), mat = ART.MATS[[k]], expo = SF[[sf]][[k]]))
   ok <- ph > 0 & OBS[[k]]$phi > 0; mb <- cut(OBS[[k]]$mbar, MBAR.BREAKS, right = FALSE)
   T6[[paste(sf, k)]] <- data.frame(size_factor = sf, group = k, median_log2_phi_vs_library = median(log2(ph[ok] / OBS[[k]]$phi[ok])), median_a = median(le[, "a"], na.rm = TRUE),
@@ -408,7 +399,7 @@ F.PC <- min(1, median(colSums(HYB.SC)) / median(LIB$Pc)); F.PE <- min(1, median(
 TH.FULL <- list(Pc = with_local_seed(SEED.ART + 12, thin_counts(MIX.SC, F.PC)), Pe = with_local_seed(SEED.ART + 13, thin_counts(MIX.SE, F.PE)))
 TH.MATS <- ART.MATS; TH.MATS$Pc <- TH.FULL$Pc[ART.GENES, , drop = FALSE]; TH.MATS$Pe <- TH.FULL$Pe[ART.GENES, , drop = FALSE]
 TH.EXPOS <- library_offsets(colSums(TH.FULL$Pc), colSums(TH.FULL$Pe), colSums(HYB.SC), colSums(HYB.SE))$expos
-TH.CORE <- do.call(rbind, mclapply(ART.GENES, art_gene_core, mats = TH.MATS, expos = TH.EXPOS, eta = ART.ETA, halves = ART.HALVES, frac = ART.FRAC, mc.cores = CORES)); rownames(TH.CORE) <- ART.GENES
+TH.CORE <- do.call(rbind, mclapply(ART.GENES, art_gene_core, mats = TH.MATS, expos = TH.EXPOS, halves = ART.HALVES, frac = ART.FRAC, mc.cores = CORES)); rownames(TH.CORE) <- ART.GENES
 TH.SIG <- art_signature(TH.CORE, MBAR.BREAKS, seed = SEED.ART + 16)
 T7B <- rbind(cbind(data = "observed depth", DATA.SIG$slopes), cbind(data = "parents thinned to hybrid depth", TH.SIG$slopes))
 check_save("T7b", T7B, "run",
@@ -480,7 +471,7 @@ if (!requireNamespace("org.Sc.sgd.db", quietly = TRUE)) {
 T11.G <- with_local_seed(SEED.ART + 20, sample(ART.GENES, min(T11.MAX.GENES, length(ART.GENES))))
 T11.D <- list()
 for (k in ART.GROUPS) T11.D[[k]] <- data.frame(group = k, gene = T11.G, mbar = OBS[[k]]$mbar[match(T11.G, ART.GENES)],
-                                               do.call(rbind, mclapply(T11.G, function(g) art_influence(as.numeric(ART.MATS[[k]][g, ]), ART.EXPOS[[k]], ART.ETA[[k]]), mc.cores = CORES)), row.names = NULL)
+                                               do.call(rbind, mclapply(T11.G, function(g) art_influence(as.numeric(ART.MATS[[k]][g, ]), ART.EXPOS[[k]]), mc.cores = CORES)), row.names = NULL)
 T11.D <- do.call(rbind, T11.D)
 T11 <- list()
 for (src in c("data", "NB null")) {

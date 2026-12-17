@@ -6,8 +6,7 @@
 ###
 ### Stage 1 (job array over seed replicates, gene_boot.sub)
 ###   Inputs  : gene_boot_inputs.rda (CONTRAST.MATS, CONTRAST.EXPOS, CONTRAST.FITS, GENES, BOOT.PLANS: the draw plans of every stage, $rep holding one
-###             plan of 1,000 draws per seed replicate; CONTRAST.ETAS: the split variance of every cell of every dataset, 0 for the parents, which every
-###             replicate reads for its resampled cells; GATES: the contrasts each gene's observed fits define; CLASS.MARGIN: the margin of the equivalence
+###             plan of 1,000 draws per seed replicate; GATES: the contrasts each gene's observed fits define; CLASS.MARGIN: the margin of the equivalence
 ###             tests of each classified quantity, which every stage applies, giving the _pe columns and the cis minus trans contrast _cmt; MDISP.TREND: the
 ###             group trends of log2 phi in log2 mu that give the mean-adjusted dispersion mdisp)
 ###   Output  : gene_boot_output_<k>of<K>.rda for array task k of K, holding BOOT.CONTRASTS (one row per gene) for seed replicate k, unshifted, 1,000 replicates,
@@ -34,7 +33,7 @@ STAGE <- as.integer(Sys.getenv("GENE_BOOT_STAGE", unset = "1"))
 stopifnot(STAGE %in% 1:4)
 write_pkg_versions(c("gene_boot", "gene_boot_shift", "gene_boot_stage3", "gene_boot_stage4")[STAGE])   # compared with renv.lock by check_pkg_versions()
 
-load("gene_boot_inputs.rda")     # GENES is the inference set (every gene for which at least one contrast is defined). CONTRAST.MATS, CONTRAST.EXPOS, CONTRAST.FITS, GENES, BOOT.PLANS, CONTRAST.ETAS, GATES, CLASS.MARGIN, MDISP.TREND
+load("gene_boot_inputs.rda")     # GENES is the inference set (every gene for which at least one contrast is defined). CONTRAST.MATS, CONTRAST.EXPOS, CONTRAST.FITS, GENES, BOOT.PLANS, GATES, CLASS.MARGIN, MDISP.TREND
 stopifnot(is.numeric(CLASS.MARGIN), all(.CLASS.QUANTITIES %in% names(CLASS.MARGIN)), is.list(MDISP.TREND))
 SHIFT <- NULL
 if (STAGE >= 2) {
@@ -80,10 +79,10 @@ for (fam in names(JOBS)) {
   cat(sprintf("bootstrap start: stage %d, task %d of %d, family %s, %d genes, B=%d, %d cores\n",
               STAGE, ARRAY.ID, N.ARRAY, fam, length(JOB$genes), JOB$plan$B, NUM.CORES))
   flush.console()
-  ## One gene's paired bootstrap: refits the contrast groups of its family on each draw of the plan with the split variances of its cells, forms every
+  ## One gene's paired bootstrap: refits the contrast groups of its family on each draw of the plan with the offsets of its cells, forms every
   ## contrast per replicate, and returns the estimate, bootstrap SE, percentile interval and sign-test p-value of every contrast (with the shift from stage 2).
   RES <- par_chunks(CL, JOB$genes, boot_contrasts_one, expos = CONTRAST.EXPOS, fits = CONTRAST.FITS, mats = CONTRAST.MATS, draws = JOB$plan,
-                    etas = CONTRAST.ETAS, gates = GATES, methods = JOB$methods, shift = SHIFT, family = JOB$family, margin = CLASS.MARGIN,
+                    gates = GATES, methods = JOB$methods, shift = SHIFT, family = JOB$family, margin = CLASS.MARGIN,
                     trend = MDISP.TREND, unit = "genes")
   OUT[[fam]] <- if (length(RES)) do.call(rbind, RES) else NULL
   cat(sprintf("family %s done: %d genes in %.1f min\n", fam, length(JOB$genes), as.numeric(difftime(Sys.time(), T0, units = "mins"))))

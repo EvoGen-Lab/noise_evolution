@@ -11,7 +11,7 @@
 ###      generator spanning mean counts 0.125 to 64 per cell), in three classes (DOM2.CLASS.SHARE): conserved (equal parental dispersions), no dominance (each
 ###      allele at its parent's values) and dominance (the alleles moved from their parents); every hybrid-allele dispersion carries a planted shared shift
 ###      log2 Xi = a + b log2 mu_H (scenario "none": no shift; "line": the Section 2 line DOM.SHIFT.COEF, else 1.5 - 0.23 log2 mu_H, of the size MID6 found).
-###   3. Estimates: the pipeline's NB fits with the library split correction, the contrasts of .mode_contrasts(), Delta_dom of log2 phi on the trans cells of
+###   3. Estimates: the pipeline's NB fits on the allele library offsets, the contrasts of .mode_contrasts(), Delta_dom of log2 phi on the trans cells of
 ###      the dispersion partition and of log2 mu on those of the mean partition, log2 mu_H from the allele means on all hybrid cells, and DOM2.B bootstrap
 ###      replicates for the sign and equivalence tests of the total and trans log2 dispersion contrasts (dom_sim_task()).
 ###   4. The shift, per experiment as Section 2.3 fits it: calibrators with both equivalence tests significant after BH across genes (margin CLASS.MARGIN of

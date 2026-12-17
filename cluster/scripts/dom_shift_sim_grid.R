@@ -1,7 +1,7 @@
 ###############################################################
 ### dom_shift_sim_grid.R
 ### Cluster array of check DOM2 (analysis/checks/dom_shift_sim.R): the dominance contrast Delta_dom simulated through the pipeline's route, one block of
-### genes of one simulated experiment per task (dom_sim_task()): the NB fits with the library split correction on the partitions, the contrasts and the
+### genes of one simulated experiment per task (dom_sim_task()): the NB fits on the allele library offsets of the partitions, the contrasts and the
 ### bootstrap sign and equivalence tests of the total and trans log2 dispersion contrasts that choose the calibrators of the shared shift.
 ###
 ### Inputs  : dom_shift_sim_inputs.rda (DOM2.TASKS, DOM2.SET, DOM2.STREAMS, DOM2.KEY), written by dom_shift_sim.R block INPUTS

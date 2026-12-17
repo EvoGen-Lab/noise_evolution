@@ -4,7 +4,7 @@
 ### stress program in the NB mean, on the bootstrap draws of the reported replicate, on a FORK cluster.
 ###
 ### Inputs  : gene_cond_inputs.rda (CONTRAST.MATS, CONTRAST.EXPOS, GENES, DRAWS: the resamples of bootstrap replicate 1, a list of draws or its draw plan;
-###           CONTRAST.ETAS: the split variance of every cell of every dataset, which every replicate reads for its resampled cells; GATES: the contrasts each
+###           GATES: the contrasts each
 ###           gene's fits define; STATE.COND: per tube each cell's
 ###           summed program count and depth factor, the program genes and the pseudocount; COND.KEY: the fingerprint of the inputs; N.COND.ARRAY;
 ###           DOM.SHIFT: the fixed shared shift log2 Xi per gene, so the shifted contrasts are conditioned too)
@@ -19,7 +19,7 @@ library('parallel')
 source("functions.R")
 write_pkg_versions("gene_cond")   # R and package versions of this job, compared with renv.lock by check_pkg_versions()
 
-load("gene_cond_inputs.rda")      # CONTRAST.MATS, CONTRAST.EXPOS, GENES, DRAWS, CONTRAST.ETAS, GATES, STATE.COND, COND.KEY, N.COND.ARRAY, DOM.SHIFT
+load("gene_cond_inputs.rda")      # CONTRAST.MATS, CONTRAST.EXPOS, GENES, DRAWS, GATES, STATE.COND, COND.KEY, N.COND.ARRAY, DOM.SHIFT
 
 ## Job-array position: task k runs gene block k.
 ARRAY.ID <- as.integer(Sys.getenv("SLURM_ARRAY_TASK_ID", unset = "1"))
@@ -38,7 +38,7 @@ cat(sprintf("state-conditioned bootstrap start: block %d of %d, %d genes, B=%d, 
 flush.console()
 T0 <- Sys.time()
 ## One gene: every group refitted on every resample without and with the program score in the mean, and every contrast built from both sets of fits.
-COND.CONTRASTS <- do.call(rbind, par_chunks(CL, BLOCK, cond_contrasts_one, expos = CONTRAST.EXPOS, mats = CONTRAST.MATS, draws = DRAWS, etas = CONTRAST.ETAS,
+COND.CONTRASTS <- do.call(rbind, par_chunks(CL, BLOCK, cond_contrasts_one, expos = CONTRAST.EXPOS, mats = CONTRAST.MATS, draws = DRAWS,
                                             state = STATE.COND, gates = GATES, shift = DOM.SHIFT, unit = "genes"))
 save(COND.CONTRASTS, COND.KEY, file = OUT.FILE)
 cat(sprintf("state-conditioned bootstrap done: %d genes in %.1f min [block %d]\n", nrow(COND.CONTRASTS),

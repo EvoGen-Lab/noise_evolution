@@ -1,7 +1,7 @@
 ###############################################################
 ### state_conditioned.R
 ### State-conditioned dispersion: how much of each gene's dispersion, and of the cis and trans noise contrasts, comes from cell states that other genes
-### mark. Runs from the Section 1 checkpoint alone (no Section 2 rerun and no cluster output), with the offsets and split corrections of Section 2 as in
+### mark. Runs from the Section 1 checkpoint alone (no Section 2 rerun and no cluster output), with the offsets of Section 2 as in
 ### estimator_leak.R (library_offsets(): a parent's library over D, the median library over all cells, and each hybrid allele's own library over D).
 ### No cells are removed and no cells are clustered. Each gene is fitted twice by the same Cox-Reid NB fit (state_cr_glm()): with a constant mean (phi0,
 ### the total dispersion) and with continuous state scores in the mean (phiZ, the dispersion given the states). Clustering cells on expression and then
@@ -37,15 +37,14 @@ MBAR.BREAKS      <- c(0, 0.1, 0.3, 1, 3, 10, Inf)
 set.seed(SEED.SECTION + 29)
 
 stopifnot("state_conditioned.R needs the Section 1 checkpoint" = file.exists(ckpt_path(1)))
-load(ckpt_path(1))      # MIX.SC, MIX.SE, HYB.SC, HYB.SE (cells after QC, genes after the union filter), SPLIT.ETA
+load(ckpt_path(1))      # MIX.SC, MIX.SE, HYB.SC, HYB.SE (cells after QC, genes after the union filter)
 
-## Offsets and split variances of Section 2 (as estimator_leak.R). The state scores of the hybrid cells use the whole hybrid depth (STATE.ZEXPOS), so both alleles
+## Offsets of Section 2 (as estimator_leak.R). The state scores of the hybrid cells use the whole hybrid depth (STATE.ZEXPOS), so both alleles
 ## of a cell share one score.
 STATE.OFF   <- library_offsets(colSums(MIX.SC), colSums(MIX.SE), colSums(HYB.SC), colSums(HYB.SE))
 STATE.MATS  <- list(Pc = MIX.SC, Pe = MIX.SE, Hc = HYB.SC, He = HYB.SE)
 STATE.EXPOS <- STATE.OFF$expos
 STATE.ZEXPOS <- c(STATE.EXPOS[c("Pc", "Pe")], list(Hc = STATE.OFF$H, He = STATE.OFF$H))
-STATE.ETA   <- list(Pc = 0, Pe = 0, Hc = SPLIT.ETA$Hc, He = SPLIT.ETA$He)
 
 ## Module members present in the data, and each module's summed counts per cell (both alleles together in the hybrid cells).
 SC.MODULE.MEMBERS <- lapply(SC.MODULE.SETS, function(ids) intersect(unique(unlist(lapply(ids, go_gene_set))), rownames(MIX.SC)))
@@ -61,7 +60,7 @@ STATE.GENES <- informative_genes(STATE.MATS, STATE.MIN.MEAN, STATE.MIN.CELLS)
 if (is.finite(STATE.MAX.GENES) && length(STATE.GENES) > STATE.MAX.GENES) STATE.GENES <- with_local_seed(SEED.STATE, sample(STATE.GENES, STATE.MAX.GENES))
 cat(sprintf("State-conditioned fits: %d genes; cells Pc %d, Pe %d, hybrid %d\n", length(STATE.GENES), ncol(MIX.SC), ncol(MIX.SE), ncol(HYB.SC)))
 
-STATE.FITS <- do.call(rbind, mclapply(STATE.GENES, state_gene, mats = STATE.MATS, expos = STATE.EXPOS, eta = STATE.ETA, totals = STATE.TOTALS,
+STATE.FITS <- do.call(rbind, mclapply(STATE.GENES, state_gene, mats = STATE.MATS, expos = STATE.EXPOS, totals = STATE.TOTALS,
                                       members = SC.MODULE.MEMBERS, zexpos = STATE.ZEXPOS, mc.cores = CORES, mc.preschedule = FALSE))
 rownames(STATE.FITS) <- STATE.GENES
 GROUPS <- names(STATE.MATS)

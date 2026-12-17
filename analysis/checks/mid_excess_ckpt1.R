@@ -12,7 +12,7 @@
 ###      linear term explains the shift; if d_lin stays near the Cox-Reid d, phi itself is higher in the hybrid.
 ###   3. the raw-scale version, phi_lin midpoints as arithmetic means (no positivity needed), and the share of genes with a negative phi_lin per group.
 ### Offsets as in Section 2 (library_offsets(): parents' libraries over D, the median library over all cells; hybrid alleles the library of their own genome over D); the
-### allele dispersions carry the library split correction (split variances SPLIT.ETA), and phi_lin has the split bias delta of the gene's Cox-Reid fit subtracted. Genes need a mean count of at least MID2.MIN.COUNT per cell in every group.
+### allele counts are binomial within their own genome's library, so no split correction enters. Genes need a mean count of at least MID2.MIN.COUNT per cell in every group.
 ### Writes results/checks/MID2_excess.csv (per group and per decile summaries), MID2_genes.csv, MID2.rds and a row in summary.csv.
 ###############################################################
 library(here); source(here("R", "setup.R")); source(here("R", "functions_checks.R"))
@@ -24,20 +24,19 @@ if (!exists("MID2.MIN.COUNT")) MID2.MIN.COUNT <- 0.1      # minimum mean count p
 set.seed(SEED.SECTION + 42)
 
 stopifnot("mid_excess_ckpt1.R needs the Section 1 checkpoint" = file.exists(ckpt_path(1)))
-load(ckpt_path(1))      # MIX.SC, MIX.SE, HYB.SC, HYB.SE, SPLIT.ETA
+load(ckpt_path(1))      # MIX.SC, MIX.SE, HYB.SC, HYB.SE
 stopifnot(identical(rownames(MIX.SC), rownames(HYB.SC)), identical(rownames(MIX.SE), rownames(MIX.SC)), identical(rownames(HYB.SE), rownames(HYB.SC)))
 
 M2.MATS  <- list(Pc = MIX.SC, Pe = MIX.SE, Hc = HYB.SC, He = HYB.SE)
 M2.EXPOS <- library_offsets(colSums(MIX.SC), colSums(MIX.SE), colSums(HYB.SC), colSums(HYB.SE))$expos
-M2.ETA   <- list(Pc = 0, Pe = 0, Hc = SPLIT.ETA$Hc, He = SPLIT.ETA$He)
 M2.GENE.IDS <- informative_genes(M2.MATS, MID2.MIN.COUNT)
 cat(sprintf("%d genes with a mean count of at least %g per cell in every group\n", length(M2.GENE.IDS), MID2.MIN.COUNT))
 
-## Per gene and group: the linear coefficient a with its SE, phi_lin and the Cox-Reid phi (both split corrected) and the mean count per cell
+## Per gene and group: the linear coefficient a with its SE, phi_lin and the Cox-Reid phi and the mean count per cell
 M2.FIT <- lapply(setNames(names(M2.MATS), names(M2.MATS)), function(k) {
   le <- do.call(rbind, mclapply(M2.GENE.IDS, linear_excess_gene, mat = M2.MATS[[k]], expo = M2.EXPOS[[k]], mc.cores = CORES))
-  cr <- t(vapply(M2.GENE.IDS, function(g) fit_dispersion(M2.MATS[[k]][g, ], M2.EXPOS[[k]], M2.ETA[[k]], "NB")[c("disp", "split_bias")], numeric(2)))
-  data.frame(a = le[, "a"], a_se = le[, "a_se"], phi_lin = le[, "phi_lin"] - ifelse(is.finite(cr[, "split_bias"]), cr[, "split_bias"], 0), phi_cr = cr[, "disp"], mbar = le[, "mbar"],
+  cr <- vapply(M2.GENE.IDS, function(g) fit_dispersion(M2.MATS[[k]][g, ], M2.EXPOS[[k]], "NB")[["disp"]], numeric(1))
+  data.frame(a = le[, "a"], a_se = le[, "a_se"], phi_lin = le[, "phi_lin"], phi_cr = cr, mbar = le[, "mbar"],
              row.names = M2.GENE.IDS)
 })
 

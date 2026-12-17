@@ -8,9 +8,9 @@
 ### library over all cells (Pc, Pe), and the library of the Sc genome over D for a hybrid allele (H, both simulated alleles of a cell sharing it); every
 ### simulated dataset uses all the observed cells of its group. The mu and phi values span
 ### the data: mu (the expected count of a cell at the reference depth) runs over MSE.N.MU log-spaced values between the MSE.MU.Q quantiles of the genes'
-### fitted rates, and phi takes the MSE.PHI.Q quantiles of the positive Cox-Reid fits of MSE.FIT.GENES genes per group (split corrected in the hybrid).
+### fitted rates, and phi takes the MSE.PHI.Q quantiles of the positive Cox-Reid fits of MSE.FIT.GENES genes per group.
 ### Each cell of the grid (group x factor family x mu x phi) simulates MSE.R datasets (mse_cell()); the bias, variance and MSE are averaged over
-### MSE.NBATCH batches of the replicates with their SE. The simulated hybrid alleles carry no library split error (eta about 7e-5 in the data).
+### MSE.NBATCH batches of the replicates with their SE. The simulated hybrid alleles are drawn on their own allele offsets, as the data's are.
 ### Results: results/checks/M1.rds and M1_estimator_mse.csv (raw and relative scales), a row in summary.csv, and one PDF per measure in
 ### figures/extra/check_M1_<measure>.pdf: x = mu (log scale), one colored line per phi, the mean as a solid line and mean +- 1 SE as light lines, panels by
 ### group (rows) and estimator (columns), one page per factor family. MSE.PLOT.SCALE "relative" plots bias / phi, variance / phi^2 and MSE / phi^2 so the
@@ -44,7 +44,7 @@ if (!exists("MSE.RUN")) MSE.RUN <- c("M1", "M2", "M3")   # which parts to run; M
 set.seed(SEED.SECTION + 25)
 
 stopifnot("estimator_mse.R needs the Section 1 checkpoint" = file.exists(ckpt_path(1)))
-load(ckpt_path(1))      # MIX.SC, MIX.SE, HYB.SC, HYB.SE (cells after QC), SPLIT.ETA
+load(ckpt_path(1))      # MIX.SC, MIX.SE, HYB.SC, HYB.SE (cells after QC)
 
 ## Offsets of Section 2: D is the median library over all cells (parents and whole hybrid cells); a hybrid allele is offset by the library of its own genome
 ## over D. The simulations give both alleles of a hybrid cell the Sc allele's offset (H), an allele depth; the fits of the data below use each allele's own offset.
@@ -54,18 +54,17 @@ cat(sprintf("Cells: Pc %d, Pe %d, hybrid %d; offset CV %.2f, %.2f, %.2f\n", leng
             sd(MSE.EXPOS$Pc) / mean(MSE.EXPOS$Pc), sd(MSE.EXPOS$Pe) / mean(MSE.EXPOS$Pe), sd(MSE.EXPOS$H) / mean(MSE.EXPOS$H)))
 
 ## The ranges in the data. Each group's genes with MSE.MIN.MEAN counts per cell and MSE.MIN.CELLS cells with a count give the fitted rates
-## sum(y) / sum(O) (the two hybrid alleles pooled, each on its own offset with its split correction for phi); a random MSE.FIT.GENES of them per group are fitted
+## sum(y) / sum(O) (the two hybrid alleles pooled, each on its own offset); a random MSE.FIT.GENES of them per group are fitted
 ## with the Cox-Reid estimator for the dispersion quantiles.
 MSE.DATA <- list(Pc = list(MIX.SC), Pe = list(MIX.SE), H = list(HYB.SC, HYB.SE))
 MSE.DATA.EXPOS <- list(Pc = list(MSE.OFF$Pc), Pe = list(MSE.OFF$Pe), H = list(MSE.OFF$Hc, MSE.OFF$He))
-MSE.ETA  <- list(Pc = list(0), Pe = list(0), H = list(SPLIT.ETA$Hc, SPLIT.ETA$He))
 MU.OBS <- list(); PHI.OBS <- list()
 for (k in MSE.GROUPS) for (a in seq_along(MSE.DATA[[k]])) {
   m <- MSE.DATA[[k]][[a]]; e <- MSE.DATA.EXPOS[[k]][[a]]
   ok <- rowMeans(m) >= MSE.MIN.MEAN & rowSums(m > 0) >= MSE.MIN.CELLS
   MU.OBS[[paste(k, a)]] <- rowSums(m[ok, , drop = FALSE]) / sum(e)
   gs <- with_local_seed(SEED.MSE + a, sample(which(ok), min(MSE.FIT.GENES, sum(ok))))
-  ph <- vapply(gs, function(i) fit_dispersion(as.numeric(m[i, ]), e, MSE.ETA[[k]][[a]], "NB")[["disp"]], numeric(1))
+  ph <- vapply(gs, function(i) fit_dispersion(as.numeric(m[i, ]), e, "NB")[["disp"]], numeric(1))
   PHI.OBS[[paste(k, a)]] <- ph[is.finite(ph) & ph > 0]
 }
 MU.RANGE <- quantile(unlist(MU.OBS), MSE.MU.Q, names = FALSE)

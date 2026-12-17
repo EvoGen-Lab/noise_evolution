@@ -7,7 +7,7 @@
 ### scale of the quantity, for every tau in MID1.TAU, so the dependence of the median on the choice shows. Point estimates only; no intervals.
 ### Fits: the pipeline's Cox-Reid NB estimator (fit_groups()) on all cells of each group, with the offsets of analysis.R Section 2 (library_offsets(): a
 ### parent's library over D, the median library over all cells; the library of its own genome over D for each hybrid allele, so the allele means are
-### per-genome rates), and the library split correction of the allele dispersions with the split variances SPLIT.ETA of each cell. Contrasts on all hybrid cells (no cis and trans
+### per-genome rates). Contrasts on all hybrid cells (no cis and trans
 ### partition): total = log2 Pc - log2 Pe, cis = log2 Hc - log2 He, trans = total - cis, d = (log2 Hc + log2 He) / 2 - (log2 Pc + log2 Pe) / 2.
 ### A gene enters a quantity when all four groups have a finite positive value (mean, or phi > 0) and a mean count of at least MID1.MIN.COUNT per cell.
 ### Writes results/checks/MID1_ckpt1.csv (summary), MID1_ckpt1_genes.csv (per gene), MID1_ckpt1.rds and a row in summary.csv.
@@ -22,16 +22,15 @@ if (!exists("MID1.MIN.COUNT")) MID1.MIN.COUNT <- 0.1                 # minimum m
 set.seed(SEED.SECTION + 41)
 
 stopifnot("mid_shift_ckpt1.R needs the Section 1 checkpoint" = file.exists(ckpt_path(1)))
-load(ckpt_path(1))      # MIX.SC, MIX.SE, HYB.SC, HYB.SE, SPLIT.ETA
+load(ckpt_path(1))      # MIX.SC, MIX.SE, HYB.SC, HYB.SE
 stopifnot(identical(rownames(MIX.SC), rownames(HYB.SC)), identical(rownames(MIX.SE), rownames(MIX.SC)), identical(rownames(HYB.SE), rownames(HYB.SC)))
 
-## Offsets and split variances of Section 2
+## Offsets of Section 2
 M1.MATS  <- list(Pc = MIX.SC, Pe = MIX.SE, Hc = HYB.SC, He = HYB.SE)
 M1.EXPOS <- library_offsets(colSums(MIX.SC), colSums(MIX.SE), colSums(HYB.SC), colSums(HYB.SE))$expos
-M1.ETA   <- list(Pc = 0, Pe = 0, Hc = SPLIT.ETA$Hc, He = SPLIT.ETA$He)
 
 ## Fits of every gene in the four groups: per-genome mean rate mu, dispersion phi and mean count per cell
-M1.FIT <- fit_groups(M1.MATS, M1.EXPOS, M1.ETA, rownames(MIX.SC), CORES)
+M1.FIT <- fit_groups(M1.MATS, M1.EXPOS, rownames(MIX.SC), CORES)
 M1.FIT <- lapply(setNames(names(M1.MATS), names(M1.MATS)), function(k) cbind(M1.FIT[[k]], count = rowMeans(M1.MATS[[k]])))
 cat(sprintf("fitted %d genes in each of Pc, Pe, Hc, He\n", nrow(M1.FIT$Pc)))
 

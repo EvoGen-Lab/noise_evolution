@@ -22,7 +22,7 @@ CHECK.SCRIPT   <- "analysis/doc_checks.R"
 CORES          <- if (.Platform$OS.type == "windows") 1 else max(1, detectCores() - 1)   # mclapply forks, so Windows runs on one core
 SEED.DOC       <- 9100
 ## Settings; a value set before sourcing this script is kept, so a run can select parts or sizes.
-if (!exists("DOC.PARTS"))      DOC.PARTS      <- c("sim", "data", "leak", "artefact", "mse", "state_groups", "state_conditioned", "sign_boot", "dom_shift_sim", "mean_disp_cor",
+if (!exists("DOC.PARTS"))      DOC.PARTS      <- c("sim", "data", "leak", "artefact", "mse", "state_groups", "state_conditioned", "finite_library", "sign_boot", "dom_shift_sim", "mean_disp_cor",
                                                     "DOM1", "M4", "text")   # text last: it writes REPORT.md
 if (!exists("DOC.CHECK.SIZE")) DOC.CHECK.SIZE <- 1     # replicate scale of checks_sim.R (1 = full size)
 if (!exists("DOM1.G"))         DOM1.G         <- 300   # genes per DOM1 cell
@@ -37,17 +37,18 @@ set.seed(SEED.SECTION + 27)
 DOC.CHECKS <- data.frame(rbind(
   c("Sequencing depth offset", "A gene's own counts in its library bias its dispersion little", "A7", "sim, data", "Section 1 (data arm)"),
   c("Estimating mu", "The ratio mean costs at most 1 + CV2(O) in variance; realized cost per gene", "G3, A5", "text, data", "Section 2"),
-  c("Estimating phi", "Slope rule, optimizer, and fits at the ends of the search range", "A2, A3", "sim, data", "Section 2 (A3)"),
-  c("Estimating phi", "Cox-Reid bias against the unadjusted and moment estimators; truncation at zero", "A1, A9", "sim", "none"),
-  c("Estimating phi; Notes: non-gamma factors", "Non-gamma expression factors bias Cox-Reid; the data's third moment", "B4, A11, L4", "sim, data, leak", "Section 1"),
+  c("Estimating mu and phi", "Adjusted slope at zero, optimizer, and fits at the ends of the search range", "A2, A3", "sim, data", "Section 2 (A3)"),
+  c("Estimating mu and phi", "Cox-Reid bias against the unadjusted and moment estimators; truncation at zero", "A1, A9", "sim", "none"),
+  c("Estimating mu and phi; Notes: non-gamma factors", "Non-gamma expression factors bias Cox-Reid; the data's third moment", "B4, A11, L4", "sim, data, leak", "Section 1"),
   c("Notes: Cox-Reid adjustment and estimator choice", "Bias, variance and MSE of both estimators per group and per contrast at the observed depths", "M1, M2", "mse", "Section 1"),
   c("Burst kinetics", "The dispersion is estimated far less precisely than the mean", "PILOT.PRECISION", "pipeline", "Section 2"),
   c("Burst kinetics", "Burst size and kinetic balance couple to the mean and dispersion only as their definitions force", "STRUCT.COUPLING", "pipeline", "Section 3"),
   c("Burst kinetics", "UMI capture thins counts binomially and leaves phi unchanged", "A8", "data", "Section 2"),
   c("Negative binomial model: CV2 and Fano", "CV2 and the Fano factor are reported for every gene and group, without contrasts or tests", "GENE.TABLE", "pipeline", "Section 2"),
   c("Negative binomial model: dropout", "UMI counts need no dropout term beyond the NB", "DROPOUT.AIC", "pipeline", "Section 2"),
-  c("Library split correction", "The observed share is binomial; a split-half estimate of sigma2_s agrees with the law of total variance", "B1, B2", "data", "Section 2"),
-  c("Library split correction", "The split correction closes the loop; fits truncated by the correction", "B3, B6", "sim, data", "Section 2 (B6)"),
+  c("Hybrid allele offsets", "The observed share is binomial; a split-half estimate of sigma2_s agrees with the law of total variance", "B1, B2", "data", "Section 2"),
+  c("Hybrid allele offsets", "The finite-library bias of every group: the closed-form floor for a gene sample, and the whole bias by simulation for the top genes",
+    "FINITE.LIB, FL1", "pipeline, finite_library", "Section 1"),
   c("Appendix D: the per-genome hybrid dispersion", "Route A against the summed counts and the predicted ploidy shift (F5 and F5_routes)", "F5, ROUTE.CHECK", "data, pipeline", "Section 2"),
   c("Contrasts: dominance", "The dominance contrasts are unbiased when the hybrid departs from its parents", "DOM1", "DOM1", "none (observed design with Section 2)"),
   c("Hybrid noise shift", "Remaining bias of Delta_dom of log2 mu and log2 phi by expression decile, before and after the shift fitted on equivalent calibrators, through the pipeline's route",
@@ -79,7 +80,7 @@ names(DOC.CHECKS) <- c("section", "statement", "checks", "part", "needs")
 
 ## Where each pipeline table lives: the checkpoint file that holds it
 DOC.MODES.CKPT <- file.path(CHECKPOINT.DIR, "section10_modes_checkpoint.rda")
-DOC.PIPELINE <- c(PILOT.PRECISION = ckpt_path(2), STRUCT.COUPLING = ckpt_path(3), GENE.TABLE = ckpt_path(2), DROPOUT.AIC = ckpt_path(2), ROUTE.CHECK = ckpt_path(2),
+DOC.PIPELINE <- c(FINITE.LIB = ckpt_path(1), PILOT.PRECISION = ckpt_path(2), STRUCT.COUPLING = ckpt_path(3), GENE.TABLE = ckpt_path(2), DROPOUT.AIC = ckpt_path(2), ROUTE.CHECK = ckpt_path(2),
                   PARTITION.REPORT = ckpt_path(2), STATE.FLAG.SUMMARY = ckpt_path(2), MODES.MDE = DOC.MODES.CKPT, CHI.CROSS = DOC.MODES.CKPT, SD.WIDE = DOC.MODES.CKPT)
 
 ## ---- The check scripts and what each needs ----
@@ -92,6 +93,7 @@ DOC.SCRIPTS <- list(
   mse               = list(file = "analysis/checks/estimator_mse.R",     needs = 1,          settings = list(MSE.RUN = c("M1", "M2", "M3"))),
   state_groups      = list(file = "analysis/checks/state_groups.R",      needs = 1,          settings = list()),
   state_conditioned = list(file = "analysis/checks/state_conditioned.R", needs = 1,          settings = list()),
+  finite_library    = list(file = "analysis/checks/finite_library.R",    needs = 1,          settings = list()),
   sign_boot         = list(file = "analysis/checks/sign_boot_test.R",    needs = integer(0), settings = list(P1.RUN = c("INPUTS", "MERGE"))),
   dom_shift_sim     = list(file = "analysis/checks/dom_shift_sim.R",     needs = integer(0), settings = list(DOM2.RUN = c("INPUTS", "MERGE"))),
   mean_disp_cor     = list(file = "analysis/checks/mean_disp_cor.R",     needs = integer(0), settings = list(MD1.RUN = "FULL")),

@@ -17,7 +17,7 @@
 ### dispersion over the replicates of each dataset (averaged over the datasets, the bootstrap correlation) and over the datasets (the Monte Carlo
 ### correlation), and, for the parent, the Monte Carlo covariance against the first-order covariance of the moment estimator on shared cells,
 ### (E[(a - 1)^3] - 2 phi^2) / (N phi (log 2)^2) on the log2 scale (zero for a gamma factor and for disjoint cells). The fits are the pipeline's (ratio means,
-### Cox-Reid NB dispersions with the split correction for the alleles; mean_disp_cor_cell(), mean_disp_cor_stats()).
+### Cox-Reid NB dispersions, each allele on its own library offset; mean_disp_cor_cell(), mean_disp_cor_stats()).
 ### The study's values (check_study_values()): the design from the Section 2 checkpoint, else the Section 1 checkpoint, else stand-in pools; the mean counts
 ### and dispersions at the quartiles of the parental fits (gene_mu_phi_table.R, else CONTRAST.FITS of the Section 2 checkpoint), else 0.5, 2, 8 and 0.1, 0.3,
 ### 1; the partition fractions SPLIT.FRAC and the median omega of PLOIDY.COMP of the Section 2 checkpoint, else the placeholders chi 0.5 (mean), 0.42

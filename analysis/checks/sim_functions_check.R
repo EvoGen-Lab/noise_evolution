@@ -28,7 +28,7 @@ cat("check_design_pools(), check_study_values(): ok\n")
 local({
   set.seed(2)
   ds <- depth_order_design(sim_design(check_design_pools(new.env(), n_stand = c(Pc = 50, Pe = 50, H = 80))))
-  stopifnot(!is.unsorted(rev(ds$L)), isTRUE(all.equal(ds$O_Hc, ds$S * ds$shat)), isTRUE(all.equal(ds$eta$Hc, split_eta(ds$shat, ds$L)$Hc)))
+  stopifnot(!is.unsorted(rev(ds$L)), isTRUE(all.equal(ds$O_Hc, ds$S * ds$shat)))
 })
 cat("depth_order_design(): ok\n")
 
@@ -94,7 +94,7 @@ local({
   s <- mean_disp_cor_stats(x, cells)
   stopifnot(setequal(unique(sub("\\.(mean|disp)$", "", names(s))), unlist(Map(function(a, l) paste(a, l, sep = "."), names(MD1.ARMS), MD1.ARMS))))
   lm2 <- function(k, ix) log2(sum(x$y[[k]][ix]) / sum(x$O[[k]][ix]))
-  ld2 <- function(k, ix) log2(fit_dispersion(x$y[[k]][ix], x$O[[k]][ix], if (k %in% c("Hc", "He")) x$eta[[k]][ix] else 0)[["disp"]])
+  ld2 <- function(k, ix) log2(fit_dispersion(x$y[[k]][ix], x$O[[k]][ix])[["disp"]])
   stopifnot(isTRUE(all.equal(s[["partitions.cis.mean"]], lm2("Hc", m$c) - lm2("He", m$c))), isTRUE(all.equal(s[["partitions.cis.disp"]], ld2("Hc", n$c) - ld2("He", n$c))),
             isTRUE(all.equal(s[["kbal.Hc.disp"]], ld2("Hc", n$c))), isTRUE(all.equal(s[["same.total.mean"]], lm2("Pc", 1:120) - lm2("Pe", 1:120))),
             isTRUE(all.equal(s[["disjoint.trans.disp"]], (ld2("Pc", 61:120) - ld2("Pe", 61:120)) - (ld2("Hc", cells$ntB) - ld2("He", cells$ntB)))))

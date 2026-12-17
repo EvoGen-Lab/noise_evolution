@@ -29,8 +29,7 @@
 ###   replicates.
 ### Blocks (P1.RUN): INPUTS writes sign_boot_inputs.rda for the cluster array (cluster/scripts/sign_boot_grid.R, cluster/submit/sign_boot.sub); LOCAL runs
 ### a reduced grid here (P1_local, status "reduced"); MERGE reads the array outputs and writes P1, results/checks/P1_sign_boot.csv and
-### figures/extra/check_P1_sign_boot.pdf. Both hybrid alleles of a cell share one allele offset and carry no library split error, so the split correction is
-### not part of this test. MERGE needs outputs that cover every cell of the current grid (the Nov 20 outputs cover the first 72 cells without the mean
+### figures/extra/check_P1_sign_boot.pdf. Both hybrid alleles of a cell share one allele offset, so the library split is not part of this test. MERGE needs outputs that cover every cell of the current grid (the Nov 20 outputs cover the first 72 cells without the mean
 ### statistics, so the array reruns in full) and reads burst size as beta, also from outputs that name it zeta.
 ###############################################################
 library(here); source(here("R", "setup.R")); source(here("R", "functions_checks.R"))

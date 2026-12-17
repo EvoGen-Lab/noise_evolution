@@ -1,6 +1,6 @@
 ###############################################################
 ### boot_stage_check.R
-### Local unit checks of the dispersion boundary, the zero-tolerant sign test, the contrast-level shared shift and the staged bootstrap (Methods: Estimating phi,
+### Local unit checks of the dispersion boundary, the zero-tolerant sign test, the contrast-level shared shift and the staged bootstrap (Methods: Estimating mu and phi,
 ### Failed and zero refits, Hybrid noise shift, Bootstrap tests of significance, Dominance), run before any cluster job:
 ###   boundary rule   on simulated Poisson and NB counts, phi from the comparison with the adjusted likelihood at zero is the maximum of the adjusted likelihood on a direct grid,
 ###                   a search that returns no finite maximum is restarted and still finds it, and one that fails every restart is a failed fit
@@ -25,20 +25,20 @@ for (i in 1:120) {
   n <- sample(c(60, 400), 1); e <- rlnorm(n, 0, 0.4); mu <- exp(runif(1, log(0.05), log(15))); phi <- sample(c(0, 0, 0.02, 0.3), 1)
   y <- if (phi == 0) rpois(n, mu * e) else rnbinom(n, mu = mu * e, size = 1 / phi)
   if (sum(y) == 0) next
-  f <- fit_dispersion(y, e, 0, "NB"); ll <- .cr_loglik(y, sum(y) / sum(e) * e)
+  f <- fit_dispersion(y, e, "NB"); ll <- .cr_loglik(y, sum(y) / sum(e) * e)
   grid <- c(0, exp(seq(log(3e-7), log(55), length.out = 3000))); v <- vapply(grid, ll, numeric(1))
   stopifnot(f[["converged"]] == 1, ll(f[["disp"]]) >= max(v) - 1e-6 * max(1, abs(max(v))))
   if (f[["disp"]] == 0) stopifnot(f[["interior"]] == 0, max(v) <= ll(0) + CR.INTERIOR.TOL * max(1, abs(ll(0))) + 1e-9)
 }
 ## a search that returns no finite maximum is restarted from CR.RESTART.LOGPHI and the moment estimate, and reaches the same maximum
-y <- rnbinom(300, mu = 3, size = 1 / 0.4); e <- rep(1, 300); f0 <- fit_dispersion(y, e, 0, "NB")
+y <- rnbinom(300, mu = 3, size = 1 / 0.4); e <- rep(1, 300); f0 <- fit_dispersion(y, e, "NB")
 optimize <- function(...) stop("no finite maximum")
-f1 <- fit_dispersion(y, e, 0, "NB")
+f1 <- fit_dispersion(y, e, "NB")
 rm(optimize)
 stopifnot(f1[["restarted"]] == 1, f1[["converged"]] == 1, abs(log(f1[["disp"]] / f0[["disp"]])) < 1e-3)
 ## a search that returns no finite maximum from the first search or any restart is a failed fit, whatever the counts
 optimize <- function(...) stop("no finite maximum"); optim <- function(...) stop("no finite maximum")
-f2 <- fit_dispersion(rpois(300, 3), e, 0, "NB")
+f2 <- fit_dispersion(rpois(300, 3), e, "NB")
 rm(optimize, optim)
 stopifnot(f2[["converged"]] == 0, is.na(f2[["disp"]]))
 
@@ -99,16 +99,15 @@ lib <- rlnorm(nH, log(2e4), 0.35); si <- rbeta(nH, 1e3, 1e3); libh <- round(lib)
 nb <- function(m, ph) matrix(rnbinom(length(m), mu = m, size = 1 / rep(ph, ncol(m))), nrow(m), dimnames = list(gn, NULL))
 Hsc <- nb(outer(mu, lib * si / 2e4), phi); Hse <- nb(outer(mu, lib * (1 - si) / 2e4), phi * 1.5)
 eP <- rlnorm(nP, 0, 0.3); Msc <- nb(outer(mu, eP), phi); Mse <- nb(outer(mu * 0.7, eP), phi)
-Lc <- rbinom(nH, libh, si); eta <- split_eta(Lc / libh, libh); oc <- Lc / 2e4; oe <- (libh - Lc) / 2e4
+Lc <- rbinom(nH, libh, si); oc <- Lc / 2e4; oe <- (libh - Lc) / 2e4
 ix <- list(MEAN = split_indices_by_depth(nH, 0.4), DISP = split_indices_by_depth(nH, 0.35), KBAL = split_indices_by_depth(nH, 0.3), BSIZE = split_indices_by_depth(nH, 0.33))
 M <- list(MIX.SC = Msc, MIX.SE = Mse, HYB.SC = Hsc, HYB.SE = Hse, HYB.COMB = Hsc + Hse)
 E <- list(MIX.SC = eP, MIX.SE = eP, HYB.SC = oc, HYB.SE = oe, HYB.COMB = libh / 2e4)
-ET <- list(MIX.SC = 0, MIX.SE = 0, HYB.SC = eta$Hc, HYB.SE = eta$He, HYB.COMB = 0)
 for (sp in names(ix)) for (side in c("c", "t")) for (al in c("SC", "SE")) {
   nm <- paste0("HY", toupper(side), ".", al, switch(sp, MEAN = "", DISP = ".N", KBAL = ".K", BSIZE = ".Z")); cells <- ix[[sp]][[side]]
-  M[[nm]] <- (if (al == "SC") Hsc else Hse)[, cells]; E[[nm]] <- (if (al == "SC") oc else oe)[cells]; ET[[nm]] <- (if (al == "SC") eta$Hc else eta$He)[cells]
+  M[[nm]] <- (if (al == "SC") Hsc else Hse)[, cells]; E[[nm]] <- (if (al == "SC") oc else oe)[cells]
 }
-FITS <- lapply(names(M), function(k) { f <- fit_counts_offset(M[[k]], E[[k]], eta = ET[[k]]); data.frame(MU = f$MU, DISP = f$DISP, row.names = rownames(f)) })
+FITS <- lapply(names(M), function(k) { f <- fit_counts_offset(M[[k]], E[[k]]); data.frame(MU = f$MU, DISP = f$DISP, row.names = rownames(f)) })
 names(FITS) <- names(M)
 splits <- list(HYC = ix$MEAN$c, HYC.N = ix$DISP$c, HYC.K = ix$KBAL$c, HYC.Z = ix$BSIZE$c); NC <- c(MIX.SC = nP, MIX.SE = nP, HYB.COMB = nH)
 
@@ -120,22 +119,22 @@ set.seed(99); r1 <- runif(1); set.seed(99); invisible(plan_draw(pl, 3)); r2 <- r
 
 ## ---- Xi fixed, fit status, families ----
 LOG2.XI <- 0.6; SH <- setNames(rep(LOG2.XI, G), gn)
-b0 <- boot_contrasts_one("g1", E, FITS, M, pl, ET, shift = NULL)
-ba <- boot_contrasts_one("g1", E, FITS, M, pl, ET, shift = SH)
+b0 <- boot_contrasts_one("g1", E, FITS, M, pl, shift = NULL)
+ba <- boot_contrasts_one("g1", E, FITS, M, pl, shift = SH)
 ## the shifted dispersion replicates of disp_mid: the unshifted replicates minus log2 Xi, recomputed here from the same draws
 dmid <- vapply(1:30, function(b) { d <- plan_draw(pl, b)
-  f <- lapply(setNames(grp, grp), function(g) { i <- d[[.DRAW.KEY[[g]]]]; .fit_one(M[[g]]["g1", i], E[[g]][i], if (length(ET[[g]]) > 1) ET[[g]][i] else ET[[g]]) })
+  f <- lapply(setNames(grp, grp), function(g) { i <- d[[.DRAW.KEY[[g]]]]; .fit_one(M[[g]]["g1", i], E[[g]][i]) })
   ph <- lapply(f, function(x) if (is.finite(x[["disp"]])) unname(x[["disp"]]) else 0); mu_ <- lapply(f, function(x) unname(x[["mu"]]))
   .all_contrasts(mu_, ph)[["disp_mid"]] }, numeric(1))
 stopifnot(abs(ba$adisp_mid_p - sign_boot_p(sign(dmid - LOG2.XI), sign(ba$adisp_mid_est))) < 1e-12, abs(b0$disp_mid_p - sign_boot_p(sign(dmid), sign(b0$disp_mid_est))) < 1e-12,
           isTRUE(all.equal(ba$adisp_mid_lo, .boot_summary(dmid - LOG2.XI)[["lo"]])), abs(ba$adisp_mid_est - (b0$disp_mid_est - LOG2.XI)) < 1e-12)
 for (g in grp) stopifnot(ba[[paste0("fs_", g, "_fit")]] + ba[[paste0("fs_", g, "_bnd")]] + ba[[paste0("fs_", g, "_fail")]] == 30)
 ## the mean family refits means alone, with the same estimates and replicates as the full run; the dispersion family keeps every non-mean column
-bm <- boot_contrasts_one("g1", E, FITS, M, pl, ET, shift = SH, family = "mean"); bd <- boot_contrasts_one("g1", E, FITS, M, pl, ET, shift = SH, family = "disp")
+bm <- boot_contrasts_one("g1", E, FITS, M, pl, shift = SH, family = "mean"); bd <- boot_contrasts_one("g1", E, FITS, M, pl, shift = SH, family = "disp")
 stopifnot(all(grepl("^mean_|^gene$|^n_boot$", names(bm))), isTRUE(all.equal(unlist(bm[-1]), unlist(ba[names(bm)][-1]))),
           isTRUE(all.equal(unlist(bd[-1]), unlist(ba[names(bd)][-1]))), !any(grepl("^mean_|^w|^cor_", names(bd))), all(boot_family_cols(names(ba), "disp") %in% names(bd)))
 ## a gene absent from the shift (no finite log2 mu_H) has every shifted column NA, interval and tests included
-bx <- boot_contrasts_one("g1", E, FITS, M, pl, ET, shift = SH[-1])
+bx <- boot_contrasts_one("g1", E, FITS, M, pl, shift = SH[-1])
 ax <- grep("^a(disp|rdisp|ralpha|bsize|rbsize|kbal|rkbal)_", names(bx), value = TRUE)
 stopifnot(length(ax) > 0, all(vapply(bx[ax], is.na, logical(1))), isTRUE(all.equal(unlist(bx[names(b0)][-1]), unlist(b0[-1]))))
 ## the dominance degree's interval: an undefined replicate is -Inf below and +Inf above

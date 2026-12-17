@@ -4,7 +4,7 @@
 ### trimming, depth-stratum and thinning statistics with the per-cell burden of T1 and the nulls of T4 and T11, over chunks of genes; and T8 and T12,
 ### simulated datasets under the null-divergence scenarios A and B and the artefact scenarios S1 to S5, each fitted and summarized like the data.
 ###
-### Inputs  : artefact_inputs.rda (ART.MATS, ART.EXPOS, ART.ETA, ART.TERC, ART.FITS, ART.HALVES, ART.GENES, ART.CFG, ART.TASKS, ART.CHUNKS,
+### Inputs  : artefact_inputs.rda (ART.MATS, ART.EXPOS, ART.TERC, ART.FITS, ART.HALVES, ART.GENES, ART.CFG, ART.TASKS, ART.CHUNKS,
 ###           ART.SCEN.GRID, ART.STREAMS.GENE, ART.STREAMS.SCEN), written by artefact_tests.R
 ### Output  : artefact_output_<k>of<K>.rda for array task k of K, holding ART.PART: the results of the tasks of ART.TASKS this array task ran
 ###           (round-robin), keyed by task id. Every gene and every scenario draws from its own L'Ecuyer-CMRG stream, so the results do not
@@ -38,10 +38,10 @@ for (i in MY.TASKS) {
   tk <- ART.TASKS[i, ]
   ART.PART[[as.character(i)]] <- if (tk$kind == "T0") {
     sub <- split(ART.CHUNKS[[tk$index]], (seq_along(ART.CHUNKS[[tk$index]]) - 1) %% NUM.CORES)     # one sub-chunk per core, round-robin
-    mclapply(sub, art_null_chunk, mats = ART.MATS, expos = ART.EXPOS, eta = ART.ETA, frac = ART.CFG$frac, terc = ART.TERC, R = ART.CFG$R, R4 = ART.CFG$R4,
+    mclapply(sub, art_null_chunk, mats = ART.MATS, expos = ART.EXPOS, frac = ART.CFG$frac, terc = ART.TERC, R = ART.CFG$R, R4 = ART.CFG$R4,
              R11 = ART.CFG$R11, thin_p = ART.CFG$thin_p, streams = ART.STREAMS.GENE, mc.cores = NUM.CORES, mc.preschedule = FALSE)
   } else {
-    art_scenario_task(tk$index, grid = ART.SCEN.GRID, fits = ART.FITS, expos = ART.EXPOS, eta = ART.ETA, halves = ART.HALVES, genes = ART.GENES, frac = ART.CFG$frac,
+    art_scenario_task(tk$index, grid = ART.SCEN.GRID, fits = ART.FITS, expos = ART.EXPOS, halves = ART.HALVES, genes = ART.GENES, frac = ART.CFG$frac,
                       mbar_breaks = ART.CFG$mbar_breaks, streams = ART.STREAMS.SCEN, cores = NUM.CORES)
   }
   cat(sprintf("[%s] task %d (%s %d) done, %.1f min elapsed\n", format(Sys.time(), "%H:%M:%S"), i, tk$kind, tk$index, as.numeric(difftime(Sys.time(), t0, units = "mins"))))

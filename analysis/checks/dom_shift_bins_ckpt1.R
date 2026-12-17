@@ -9,7 +9,7 @@
 ### over-correct at its edges (split it, or use a smooth fit). With 30 deciles tested at 2 SE, about 1 to 2 flags arise by chance; a slope that matters is
 ### large against its SE and agrees with the loess fit in the figure.
 ### Fits: the pipeline's Cox-Reid NB on all cells of each group (fit_groups()), offsets of Section 2 (library_offsets(): D the median library over all cells),
-### the library split correction (SPLIT.ETA). Genes need phi > 0 and a mean count
+### each hybrid allele on its own genome's library. Genes need phi > 0 and a mean count
 ### of at least MID5.MIN.COUNT per cell in all four groups. Section 1 checkpoint only. Point estimates.
 ### Writes results/checks/MID5_dom_bins.csv, MID5.rds, a row in summary.csv and figures/extra/check_MID5_dom_shift.pdf.
 ###############################################################
@@ -23,15 +23,14 @@ if (!exists("MID5.BINS"))      MID5.BINS      <- 10    # equal-count bins of log
 set.seed(SEED.SECTION + 45)
 
 stopifnot("dom_shift_bins_ckpt1.R needs the Section 1 checkpoint" = file.exists(ckpt_path(1)))
-load(ckpt_path(1))      # MIX.SC, MIX.SE, HYB.SC, HYB.SE, SPLIT.ETA
+load(ckpt_path(1))      # MIX.SC, MIX.SE, HYB.SC, HYB.SE
 stopifnot(identical(rownames(MIX.SC), rownames(HYB.SC)), identical(rownames(MIX.SE), rownames(MIX.SC)), identical(rownames(HYB.SE), rownames(HYB.SC)))
 
 ## Fits of the four groups (as MID1): per-genome mean rate and split-corrected phi
 M5.MATS  <- list(Pc = MIX.SC, Pe = MIX.SE, Hc = HYB.SC, He = HYB.SE)
 M5.EXPOS <- library_offsets(colSums(MIX.SC), colSums(MIX.SE), colSums(HYB.SC), colSums(HYB.SE))$expos
-M5.ETA   <- list(Pc = 0, Pe = 0, Hc = SPLIT.ETA$Hc, He = SPLIT.ETA$He)
 M5.GENE.IDS <- informative_genes(M5.MATS, MID5.MIN.COUNT)
-M5.FIT <- fit_groups(M5.MATS, M5.EXPOS, M5.ETA, M5.GENE.IDS, CORES)
+M5.FIT <- fit_groups(M5.MATS, M5.EXPOS, M5.GENE.IDS, CORES)
 
 ## Per gene: log2 mu_H and the three dominance contrasts of log2 phi, on the genes with phi > 0 in every group
 M5.GENES <- local({

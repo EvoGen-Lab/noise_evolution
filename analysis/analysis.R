@@ -406,30 +406,25 @@ QC.SUMMARY <- data.frame(
 cat("Cell and gene QC summary\n"); print(round(QC.SUMMARY, 3))
 cat(sprintf("Genes retained: %d, minimum detected cells: %d\n", length(GENE.SET), GENE.QC$n_min))
 
-## 1.2 Transcriptome share and the library split
+## 1.2 Transcriptome share and the finite-library bias
 # s-hat_i = L_Hc / L_H is the observed fraction of a hybrid cell's UMIs assigned to the Sc genome (L is a library size), and its mean s-bar is the genome-wide
-# balance of the two species. Section 2 offsets each hybrid allele by the library of its own genome, L_Hc / D and L_He / D (Methods: Library split correction),
-# so each allele mean is a per-genome rate on the parents' scale and s-bar enters no contrast. Given the hybrid library L_H, the Sc library is a binomial draw
-# around the cell's true share, so each allele offset carries a relative error with variance eta_Hc = (1 - s) / (s L_H) or eta_He = s / ((1 - s) L_H)
-# (split_eta(), evaluated at s-hat_i). That error adds a split bias delta to each fitted allele dispersion phi*, which fit_dispersion(eta) subtracts. The check
-# below sizes the split bias against the allele dispersions of a random sample of genes informative in both hybrid alleles, fitted with the Section 2 estimator
-# and offsets, so the correction is reported next to what it corrects. SHARE.TOL is the fraction of the median allele dispersion above which the split
-# correction starts to matter, and a warning is issued.
+# balance of the two species. Section 2 offsets each hybrid allele by the library of its own genome, L_Hc / D and L_He / D (Methods: Hybrid allele offsets),
+# so each allele mean is a per-genome rate on the parents' scale and s-bar enters no contrast. The UMIs of a cell are a multinomial sample of its molecules,
+# so given its allele library a gene's count is binomial within that library: the allele library is the conditioning offset, as a parent's library is, and
+# the binomial split of a hybrid cell's library between the genomes needs no correction.
 # LIB.HYB is each hybrid cell's whole library L_H. DEPTH.REF is the reference depth D of every offset (Section 2): the median library size over all cells,
 # parental and hybrid, taken here on the final cells and genes of Section 1.1.
 LIB.HYB   <- colSums(HYB.SC) + colSums(HYB.SE)
 DEPTH.REF <- median(c(colSums(MIX.SC), colSums(MIX.SE), LIB.HYB))
 S.HAT     <- colSums(HYB.SC) / LIB.HYB
 S.BAR     <- mean(S.HAT)
-SPLIT.ETA <- split_eta(S.HAT, LIB.HYB)
 N.SHARE.BOOT <- 2000; SEED.SHARE <- 1
 # Bootstrap of s-bar over the hybrid cells, every resample drawn at once from one seeded stream
 SHARE.BOOT <- with_local_seed(SEED.SHARE, colMeans(matrix(S.HAT[sample.int(length(S.HAT), length(S.HAT) * N.SHARE.BOOT, replace = TRUE)], length(S.HAT))))
 SHARE.TABLE <- data.frame(
   quantity = c("n hybrid cells", "s-bar, mean Sc share", "95% CI of s-bar, low", "95% CI of s-bar, high", "SD of the observed share across cells",
-               "log2[s-bar / (1 - s-bar)], the genome-wide Sc:Se balance (enters no contrast)", "median eta_Hc", "median eta_He", "median eta_x"),
-  value = c(length(S.HAT), S.BAR, quantile(SHARE.BOOT, 0.025), quantile(SHARE.BOOT, 0.975), sd(S.HAT), log2(S.BAR / (1 - S.BAR)),
-            median(SPLIT.ETA$Hc), median(SPLIT.ETA$He), median(SPLIT.ETA$x)))
+               "log2[s-bar / (1 - s-bar)], the genome-wide Sc:Se balance (enters no contrast)"),
+  value = c(length(S.HAT), S.BAR, quantile(SHARE.BOOT, 0.025), quantile(SHARE.BOOT, 0.975), sd(S.HAT), log2(S.BAR / (1 - S.BAR))))
 cat("Transcriptome share of the hybrid cells\n"); print(SHARE.TABLE, digits = 4, row.names = FALSE)
 write.csv(SHARE.TABLE, file.path(TABLE.DIR, "transcriptome_share.csv"), row.names = FALSE)
 fig_pdf("extra/S_transcriptome_share.pdf", 10, 4.5)
@@ -440,37 +435,51 @@ plot(log10(LIB.HYB), S.HAT, pch = 19, cex = 0.3, col = "grey40", xlab = "log10 h
 abline(h = S.BAR, col = COLOR.ACCENT, lwd = 2)
 dev.off()
 
-# Size of the split correction in the allele dispersions. For each hybrid allele: the median fitted phi* (before the correction), the median split bias delta
-# over the genes with phi* > 0, the bias at the median as a fraction of the median phi* (the quantity compared with SHARE.TOL), the median per-gene fraction
-# delta / phi* and the share of genes above SHARE.TOL, and the shares of genes at the Poisson limit before and after the correction.
-SHARE.TOL <- 0.01; N.SHARE.GENES <- 1000
-SHARE.DISP <- local({
-  informative <- rownames(GENE.QC$pass)[GENE.QC$pass[, "HYB.SC"] & GENE.QC$pass[, "HYB.SE"]]
-  genes <- sort(with_local_seed(SEED.SHARE, sample(informative, min(N.SHARE.GENES, length(informative)))))
-  sets <- list(HYB.SC = list(m = HYB.SC, o = colSums(HYB.SC) / DEPTH.REF, eta = SPLIT.ETA$Hc), HYB.SE = list(m = HYB.SE, o = colSums(HYB.SE) / DEPTH.REF, eta = SPLIT.ETA$He))
-  rows <- list()
-  for (ds in names(sets)) {
-    st <- sets[[ds]]
-    f <- t(vapply(genes, function(g) fit_dispersion(st$m[g, ], st$o, st$eta, "NB")[c("disp_app", "split_bias", "disp")], numeric(3)))
-    pos <- is.finite(f[, "disp_app"]) & f[, "disp_app"] > 0
-    rows[[length(rows) + 1]] <- data.frame(
-      dataset = ds, n_genes = length(genes), median_phi_star = median(f[pos, "disp_app"]), median_split_bias = median(f[pos, "split_bias"]),
-      bias_over_median_phi = median(f[pos, "split_bias"]) / median(f[pos, "disp_app"]), median_gene_fraction = median(f[pos, "split_bias"] / f[pos, "disp_app"]),
-      share_genes_above_tol = mean(f[pos, "split_bias"] / f[pos, "disp_app"] > SHARE.TOL), share_at_poisson_limit_before = mean(f[is.finite(f[, "disp_app"]), "disp_app"] == 0),
-      share_at_poisson_limit_after = mean(f[is.finite(f[, "disp"]), "disp"] == 0), row.names = NULL)
-  }
-  do.call(rbind, rows)
+# Size of the finite-library bias in the dispersion fits. A count drawn within a finite library is slightly sub-Poisson, so every fit falls below phi by about
+# (1 + phi) / L_eff, L_eff the harmonic mean of the cells' offset libraries weighted by M^2 / (1 + phi M)^2 (finite_library_floor()). The bias is reported, not
+# corrected. Two groups differ in it only through their libraries, so it enters the contrasts of a hybrid allele with a parent most (an allele library is
+# about half a hybrid cell's) and makes the alleles look less noisy than the parents. Each group of a random sample of genes informative in all four
+# datasets, joined by the N.FINITE.TOP most highly expressed of them, is fitted with the Section 2 estimator and offsets (finite_library_gene()). The relative
+# bias of a gene in a group is floor / (phi + floor), the share of its true phi the fit misses. FINITE.LIB$groups gives per group the median floor and
+# relative bias, the shares of genes above 1% and 5%, and the median and largest relative bias of the top genes; FINITE.LIB$pairs gives, for each allele
+# against its parent, the log2 shift log2(1 - rel_allele) - log2(1 - rel_parent) that the bias puts into their log2 dispersion contrast, by quantile, and the
+# share of genes whose shift exceeds FINITE.LIB.TOL of the dispersion margin log2(1.15) (CLASS.DELTA.PHI, Section 2.3), which raises a warning when the 5%
+# quantile passes it. The floor leaves out the gene's own share of its library, a compositional term that grows with the mean count; check FL1
+# (analysis/checks/finite_library.R) sizes the whole bias by simulation at the observed libraries for the top genes.
+FINITE.LIB.TOL <- 0.25; FINITE.LIB.MARGIN <- log2(1.15); N.FINITE.GENES <- 1000; N.FINITE.TOP <- 50
+FINITE.LIB <- local({
+  mats <- list(Pc = MIX.SC, Pe = MIX.SE, Hc = HYB.SC, He = HYB.SE)
+  libs <- list(Pc = colSums(MIX.SC), Pe = colSums(MIX.SE), Hc = colSums(HYB.SC), He = colSums(HYB.SE))
+  informative <- rownames(GENE.QC$pass)[rowSums(GENE.QC$pass) == ncol(GENE.QC$pass)]
+  expr <- Reduce(`+`, lapply(mats, function(m) rowSums(m) / ncol(m))) / length(mats)          # mean count per cell, averaged over the four groups
+  top <- names(sort(expr[informative], decreasing = TRUE))[seq_len(min(N.FINITE.TOP, length(informative)))]
+  genes <- sort(union(with_local_seed(SEED.SHARE, sample(informative, min(N.FINITE.GENES, length(informative)))), top))
+  res <- do.call(rbind, lapply(genes, finite_library_gene, mats = mats, libs = libs, depth = DEPTH.REF)); rownames(res) <- genes
+  rel <- sapply(names(mats), function(k) ifelse(res[, paste0(k, ".phi")] > 0, res[, paste0(k, ".floor")] / (res[, paste0(k, ".phi")] + res[, paste0(k, ".floor")]), NA_real_))
+  istop <- genes %in% top
+  shift <- cbind(Hc_vs_Pc = log2(1 - rel[, "Hc"]) - log2(1 - rel[, "Pc"]), He_vs_Pe = log2(1 - rel[, "He"]) - log2(1 - rel[, "Pe"]))
+  list(groups = data.frame(group = colnames(rel), genes = colSums(is.finite(rel)), median_floor = apply(res[, paste0(colnames(rel), ".floor")], 2, median, na.rm = TRUE),
+                           median_relative_bias = apply(rel, 2, median, na.rm = TRUE), share_above_1pct = colMeans(rel > 0.01, na.rm = TRUE),
+                           share_above_5pct = colMeans(rel > 0.05, na.rm = TRUE), median_relative_bias_top = apply(rel[istop, , drop = FALSE], 2, median, na.rm = TRUE),
+                           max_relative_bias_top = apply(rel[istop, , drop = FALSE], 2, max, na.rm = TRUE), row.names = NULL),
+       pairs = data.frame(comparison = colnames(shift), genes = colSums(is.finite(shift)), median_log2_shift = apply(shift, 2, median, na.rm = TRUE),
+                          q05_log2_shift = apply(shift, 2, quantile, 0.05, na.rm = TRUE, names = FALSE),
+                          share_beyond_tol = colMeans(abs(shift) > FINITE.LIB.TOL * FINITE.LIB.MARGIN, na.rm = TRUE),
+                          median_log2_shift_top = apply(shift[istop, , drop = FALSE], 2, median, na.rm = TRUE), row.names = NULL),
+       genes = data.frame(gene = genes, top = istop, res, row.names = NULL, check.names = FALSE))
 })
-cat(sprintf("Split correction delta of the hybrid allele dispersions (%d sampled genes; tolerance %g of the median phi*)\n", SHARE.DISP$n_genes[1], SHARE.TOL))
-print(SHARE.DISP, digits = 3, row.names = FALSE)
-write.csv(SHARE.DISP, file.path(TABLE.DIR, "split_correction_check.csv"), row.names = FALSE)
-if (any(SHARE.DISP$bias_over_median_phi > SHARE.TOL))
-  warning(sprintf("the split correction is %.2g of the median allele dispersion, above SHARE.TOL = %g", max(SHARE.DISP$bias_over_median_phi), SHARE.TOL))
+cat(sprintf("Finite-library bias of the dispersion fits (%d genes, %d of them the most highly expressed)\n", nrow(FINITE.LIB$genes), sum(FINITE.LIB$genes$top)))
+print(FINITE.LIB$groups, digits = 3, row.names = FALSE); print(FINITE.LIB$pairs, digits = 3, row.names = FALSE)
+write.csv(FINITE.LIB$groups, file.path(TABLE.DIR, "finite_library_groups.csv"), row.names = FALSE)
+write.csv(FINITE.LIB$pairs, file.path(TABLE.DIR, "finite_library_pairs.csv"), row.names = FALSE)
+if (any(abs(FINITE.LIB$pairs$q05_log2_shift) > FINITE.LIB.TOL * FINITE.LIB.MARGIN, na.rm = TRUE))
+  warning(sprintf("the 5%% quantile of the finite-library log2 shift between an allele and its parent passes %g of the margin log2(1.15)", FINITE.LIB.TOL))
 
-# Checkpoint: the QC'd count matrices, the gene QC floors and the library split that Section 2 reads (GENE.QC, LIB.HYB, DEPTH.REF, S.HAT, S.BAR,
-# SPLIT.ETA, SHARE.BOOT), and the Section 1 report tables. The checks of analysis/checks/ read the matrices, SPLIT.ETA, S.HAT, MITO.QC and MULTIPLET.SCORE.
+# Checkpoint: the QC'd count matrices, the gene QC floors and the libraries that Section 2 reads (GENE.QC, LIB.HYB, DEPTH.REF, S.HAT, S.BAR, SHARE.BOOT), the
+# finite-library sizing that check FL1 reads (FINITE.LIB), and the Section 1 report tables. The checks of analysis/checks/ read the matrices, S.HAT, MITO.QC and
+# MULTIPLET.SCORE.
 save(MIX.SC, MIX.SE, HYB.SC, HYB.SE, GENE.QC, LIB.HYB, DEPTH.REF, QC.SUMMARY, MULTIPLET.SUMMARY, MULTIPLET.CALIBRATION, MULTIPLET.K.SWEEP, GENE.QC.PATTERN,
-     HYB.SHARE.SWEEP.N, MITO.SUMMARY, S.HAT, S.BAR, SPLIT.ETA, SHARE.BOOT, SHARE.TABLE, SHARE.DISP, MITO.QC, MULTIPLET.SCORE, file = ckpt_path(1))
+     HYB.SHARE.SWEEP.N, MITO.SUMMARY, S.HAT, S.BAR, SHARE.BOOT, SHARE.TABLE, FINITE.LIB, MITO.QC, MULTIPLET.SCORE, file = ckpt_path(1))
 
 console_start(2)
 set.seed(SEED.SECTION + 2)
@@ -485,7 +494,7 @@ HYB.SE   <- HYB.SE[, HYB.ORD]
 LIB.HYB  <- LIB.HYB[HYB.ORD]
 HYB.COMB <- HYB.SC + HYB.SE
 
-# Per-cell offsets of the negative binomial fits are direct library-size factors (Methods: Library split correction). L is a library size (UMI count) and
+# Per-cell offsets of the negative binomial fits are direct library-size factors (Methods: Hybrid allele offsets). L is a library size (UMI count) and
 # D = DEPTH.REF (Section 1.2) the median library size over all cells, parental and hybrid (a hybrid cell's library is L_H, both genomes), so a fitted mean is
 # the expected count of a cell at depth D. D is one constant shared by every group, so it sets only the units of mu and cancels in every log2 contrast and
 # in every dispersion. Each parent uses L / D. Each hybrid allele is offset by the library of its own genome, L_Hc / D or L_He / D, so its fitted mean is a
@@ -498,11 +507,9 @@ EXPO.HYB.SC <- colSums(HYB.SC) / DEPTH.REF
 EXPO.HYB.SE <- colSums(HYB.SE) / DEPTH.REF
 stopifnot(all(c(EXPO.MIX.SC, EXPO.MIX.SE, EXPO.HYB.SC, EXPO.HYB.SE) > 0))
 
-## 2.0 The library split of the hybrid cells
-# The share S.HAT and the split variances SPLIT.ETA of every hybrid cell (Section 1.2) follow the cells' depth order. Every allele dataset carries the split
-# variances of its own cells (eta_Hc for the Sc allele, eta_He for the Se allele) and every parental dataset 0; fit_dispersion(eta) subtracts the split bias
-# from each fitted allele dispersion, and each bootstrap replicate recomputes it on its resampled cells.
-S.HAT <- S.HAT[HYB.ORD]; SPLIT.ETA <- lapply(SPLIT.ETA, function(v) v[HYB.ORD])
+## 2.0 The transcriptome share of the hybrid cells
+# The share S.HAT of every hybrid cell (Section 1.2) follows the cells' depth order. It enters no fit: each allele is offset by its own genome's library.
+S.HAT <- S.HAT[HYB.ORD]
 stopifnot(isTRUE(all.equal(S.HAT, colSums(HYB.SC) / LIB.HYB)))
 
 # Seeds and resample counts of the gene bootstrap
@@ -516,16 +523,14 @@ N.BOOT.REP <- 2                           # seed replicates of stage 1 (and of t
 PILOT.LAMBDA0 <- 0.001; PILOT.CELL.FRAC <- 0.10
 PILOT.MATS  <- list(MIX.SC = MIX.SC, MIX.SE = MIX.SE, HYB.SC = HYB.SC, HYB.SE = HYB.SE)
 PILOT.EXPOS <- list(MIX.SC = EXPO.MIX.SC, MIX.SE = EXPO.MIX.SE, HYB.SC = EXPO.HYB.SC, HYB.SE = EXPO.HYB.SE)
-# The split variance of every cell (Section 2.0, depth order): each pilot allele refit subtracts the split bias of its resampled cells, as every allele fit does.
-PILOT.ETAS  <- list(MIX.SC = 0, MIX.SE = 0, HYB.SC = SPLIT.ETA$Hc, HYB.SE = SPLIT.ETA$He)
 PILOT.GENES <- qc_gene_keep(PILOT.MATS, lambda0 = PILOT.LAMBDA0, cell_frac = PILOT.CELL.FRAC, rule = "all")$genes
 
 ## ---- Cluster round trip: Rscript gene_pilot.R ----
 ## Reads gene_pilot_inputs.rda (saved below), writes gene_pilot_output.rda (PILOT.SE, PILOT.KEY). PILOT.KEY fingerprints the inputs (genes, cells, total
-## counts, offsets and split variances of each dataset, B and the seed); the job echoes it and check_cluster_key() confirms the output was built from these inputs.
+## counts and offsets of each dataset, B and the seed); the job echoes it and check_cluster_key() confirms the output was built from these inputs.
 PILOT.KEY <- list(genes = PILOT.GENES, cells = vapply(PILOT.MATS, ncol, integer(1)), counts = vapply(PILOT.MATS, function(m) as.numeric(sum(m)), numeric(1)),
-                  expos = vapply(PILOT.EXPOS, sum, numeric(1)), etas = vapply(PILOT.ETAS, sum, numeric(1)), n_boot = N.BOOT, seed = SEED.BOOT)
-save(PILOT.MATS, PILOT.EXPOS, PILOT.ETAS, PILOT.GENES, N.BOOT, SEED.BOOT, PILOT.KEY, file = file.path(INPUT.DIR, "gene_pilot_inputs.rda"))
+                  expos = vapply(PILOT.EXPOS, sum, numeric(1)), n_boot = N.BOOT, seed = SEED.BOOT)
+save(PILOT.MATS, PILOT.EXPOS, PILOT.GENES, N.BOOT, SEED.BOOT, PILOT.KEY, file = file.path(INPUT.DIR, "gene_pilot_inputs.rda"))
 PILOT.SE <- local({
   env <- new.env()
   load_cluster_output(file.path(OUTPUT.DIR, "gene_pilot_output.rda"), "gene_pilot.R", envir = env)   # PILOT.SE, PILOT.KEY
@@ -619,9 +624,8 @@ cat("Precision of the dispersion against the mean (pilot bootstrap, genes withou
 write.csv(PILOT.PRECISION, file.path(TABLE.DIR, "pilot_precision.csv"), row.names = FALSE)
 write.csv(PARTITION.REPORT, file.path(TABLE.DIR, "partition_report.csv"), row.names = FALSE)
 
-# SPLIT.FIT.MATS/SPLIT.FIT.EXPOS/SPLIT.FIT.ETAS hold 21 datasets, each with its own offsets (a hybrid allele its own library L_Hc / D or L_He / D,
-# HYB.COMB the summed L_H / D) and the split variances of its cells (eta_Hc or eta_He for an allele dataset, 0 for the parents and for the summed counts,
-# which are reported only and fitted without a correction):
+# SPLIT.FIT.MATS/SPLIT.FIT.EXPOS hold 21 datasets, each with its own offsets (a hybrid allele its own library L_Hc / D or L_He / D, HYB.COMB, which is
+# reported only, the summed L_H / D):
 # 5 split-independent (MIX.SC, MIX.SE, HYB.SC, HYB.SE, HYB.COMB)
 # 4 at chi_mean (HYC/HYT x SC/SE)
 # 4 at chi_disp (HYC.N/HYT.N x SC/SE)
@@ -629,7 +633,6 @@ write.csv(PARTITION.REPORT, file.path(TABLE.DIR, "partition_report.csv"), row.na
 # 4 at chi_bsize (HYC.Z/HYT.Z x SC/SE)
 SPLIT.FIT.MATS  <- list(MIX.SC = MIX.SC, MIX.SE = MIX.SE, HYB.SC = HYB.SC, HYB.SE = HYB.SE, HYB.COMB = HYB.COMB)
 SPLIT.FIT.EXPOS <- list(MIX.SC = EXPO.MIX.SC, MIX.SE = EXPO.MIX.SE, HYB.SC = EXPO.HYB.SC, HYB.SE = EXPO.HYB.SE, HYB.COMB = EXPO.HYB)
-SPLIT.FIT.ETAS  <- list(MIX.SC = 0, MIX.SE = 0, HYB.SC = SPLIT.ETA$Hc, HYB.SE = SPLIT.ETA$He, HYB.COMB = 0)
 for (q in names(SPLIT.IDX)) {
   for (side in c("c", "t")) {
     for (al in c("SC", "SE")) {
@@ -637,12 +640,11 @@ for (q in names(SPLIT.IDX)) {
       idx <- SPLIT.IDX[[q]][[side]]
       SPLIT.FIT.MATS[[nm]]  <- list(SC = HYB.SC, SE = HYB.SE)[[al]][, idx]
       SPLIT.FIT.EXPOS[[nm]] <- list(SC = EXPO.HYB.SC, SE = EXPO.HYB.SE)[[al]][idx]
-      SPLIT.FIT.ETAS[[nm]]  <- list(SC = SPLIT.ETA$Hc, SE = SPLIT.ETA$He)[[al]][idx]
     }
   }
 }
 stopifnot(setequal(names(SPLIT.FIT.MATS), names(.DRAW.KEY)))
-SPLIT.FIT.MATS <- SPLIT.FIT.MATS[names(.DRAW.KEY)]; SPLIT.FIT.EXPOS <- SPLIT.FIT.EXPOS[names(.DRAW.KEY)]; SPLIT.FIT.ETAS <- SPLIT.FIT.ETAS[names(.DRAW.KEY)]
+SPLIT.FIT.MATS <- SPLIT.FIT.MATS[names(.DRAW.KEY)]; SPLIT.FIT.EXPOS <- SPLIT.FIT.EXPOS[names(.DRAW.KEY)]
 
 # The NB fits of every gene in the 21 datasets, in the order of .DRAW.KEY, on a local PSOCK cluster (closed when the fits end)
 SPLIT.FITS <- local({
@@ -652,7 +654,7 @@ SPLIT.FITS <- local({
   for (nm in names(SPLIT.FIT.MATS)) {
     cat(sprintf("[%s] fitting %-10s %d genes, %d cells\n", format(Sys.time(), "%H:%M:%S"), nm, nrow(SPLIT.FIT.MATS[[nm]]), ncol(SPLIT.FIT.MATS[[nm]])))
     flush.console()
-    fits[[nm]] <- fit_counts_offset(SPLIT.FIT.MATS[[nm]], SPLIT.FIT.EXPOS[[nm]], cl = cl, eta = SPLIT.FIT.ETAS[[nm]])
+    fits[[nm]] <- fit_counts_offset(SPLIT.FIT.MATS[[nm]], SPLIT.FIT.EXPOS[[nm]], cl = cl)
   }
   cat(sprintf("split fits done: %d datasets in %.1f min\n", length(fits), as.numeric(difftime(Sys.time(), t0, units = "mins"))))
   fits
@@ -660,7 +662,7 @@ SPLIT.FITS <- local({
 
 NCELLS <- vapply(SPLIT.FIT.MATS, ncol, integer(1))
 
-## The cost of the ratio mean (Methods: Estimating mu). Every group's mean is the ratio estimate mu-hat = sum(y) / sum(O), free of phi. Its variance exceeds
+## The cost of the ratio mean (Methods: Estimating mu and phi). Every group's mean is the ratio estimate mu-hat = sum(y) / sum(O), free of phi. Its variance exceeds
 ## that of the NB maximum likelihood mean by a factor between 1 and the cap 1 + CV^2(O) = N sum O^2 / (sum O)^2 (CV the population CV of the group's offsets),
 ## the factor at which mu-hat is as precise as the NB mean would be with N_eff = (sum O)^2 / sum O^2 cells. OFFSET.CAP gives the CV and the cap of each group
 ## (the parents on their offsets L / D, each hybrid allele on its allele offsets L_Hc / D or L_He / D, all cells) and the quartiles of each gene's realized ratio
@@ -699,20 +701,20 @@ FILTER.FLOOR <- GENE.QC$p_min * SPLIT.DEPTH[FILTER.GROUPS]   # the Section 1 rel
                                                               # rule matches Section 1's within the count share of the genes Section 1 drops)
 FILTER.NMIN  <- GENE.QC$n_min                                 # the Section 1 detected-cell floor, one number for every dataset
 
-## Fit summary of every dataset: the genes with a dispersion estimate, those at the Poisson limit (phi = 0), the fits whose maximum reached either end of the
-## search range, and the genes whose split correction moved a positive fit to zero.
+## Fit summary of every dataset: the genes with a dispersion estimate, those at the Poisson limit (phi = 0) and the fits whose maximum reached either end of
+## the search range.
 FIT.COUNTS <- data.frame(dataset = FILTER.GROUPS, genes = vapply(SPLIT.FITS, function(f) sum(is.finite(f$DISP)), numeric(1)),
                          phi_zero = vapply(SPLIT.FITS, function(f) sum(f$DISP %in% 0), numeric(1)), hit_range = vapply(SPLIT.FITS, function(f) sum(f$HIT_RANGE %in% 1), numeric(1)),
-                         zero_after_split_correction = vapply(SPLIT.FITS, function(f) sum(f$DISP %in% 0 & f$DISP_APP > 0, na.rm = TRUE), numeric(1)), row.names = NULL)
+                         row.names = NULL)
 print(FIT.COUNTS, row.names = FALSE)
 write.csv(FIT.COUNTS, file.path(TABLE.DIR, "dispersion_fit_counts.csv"), row.names = FALSE)
 
 ## Weighted method-of-moments fits of every gene in the 21 datasets, in the layout of SPLIT.FITS (MU, DISP; MEAN_CT and N_EXPR are shared), local
-## and serial (a few seconds per dataset per thousand genes). They carry the same split corrections as the NB fits and share the NB definition flags.
+## and serial (a few seconds per dataset per thousand genes). They use the same offsets as the NB fits and share the NB definition flags.
 SPLIT.FITS.W <- local({
   out <- list()
   for (g in FILTER.GROUPS) {
-    f <- fit_counts_offset(SPLIT.FIT.MATS[[g]], SPLIT.FIT.EXPOS[[g]], eta = SPLIT.FIT.ETAS[[g]], method = "weighted")
+    f <- fit_counts_offset(SPLIT.FIT.MATS[[g]], SPLIT.FIT.EXPOS[[g]], method = "weighted")
     out[[g]] <- data.frame(MU = f$MU, DISP = f$DISP, BOUNDARY = f$BOUNDARY, CONVERGED = f$CONVERGED,
                            MEAN_CT = SPLIT.FITS[[g]]$MEAN_CT, N_EXPR = SPLIT.FITS[[g]]$N_EXPR, row.names = rownames(f))
   }
@@ -800,8 +802,7 @@ write.csv(GENE.SET.SIZES,         file.path(TABLE.DIR, "gene_set_sizes.csv"),   
 
 # Create the bootstrap input file. The jobs run on the inference set (GENES.INFER), the genes for which at least one contrast is defined, so each
 # *.INFER object below holds those genes; after the cluster round trip the objects of the same names without the suffix are rebuilt on GENES (the matched set).
-# The jobs read the offsets (CONTRAST.EXPOS, keyed by dataset as the fits used them) and the split variance of every cell of every dataset (SPLIT.FIT.ETAS,
-# 0 for the parents), which every bootstrap replicate reads for its resampled cells.
+# The jobs read the offsets (CONTRAST.EXPOS, keyed by dataset as the fits used them), which every bootstrap replicate reads for its resampled cells.
 CONTRAST.MATS.INFER <- lapply(SPLIT.FIT.MATS, function(m) m[GENES.INFER, , drop = FALSE])
 CONTRAST.EXPOS <- SPLIT.FIT.EXPOS
 CONTRAST.FITS.INFER <- lapply(SPLIT.FITS, function(fr) data.frame(MU = fr[GENES.INFER, "MU"], DISP = fr[GENES.INFER, "DISP"], row.names = GENES.INFER))
@@ -866,7 +867,7 @@ MDISP.TREND <- lapply(c(Pc = "MIX.SC", Pe = "MIX.SE", Hc = "HYB.SC", He = "HYB.S
 ## holds the inference-set objects under those names.
 ## boot_contrasts_one() refits the 18 contrast groups only (.CONTRAST.GROUPS), so the job receives their count matrices alone.
 JOB.INPUTS <- list2env(list(CONTRAST.MATS = CONTRAST.MATS.INFER[.CONTRAST.GROUPS], CONTRAST.EXPOS = CONTRAST.EXPOS, CONTRAST.FITS = CONTRAST.FITS.INFER, GENES = GENES.INFER,
-                            BOOT.PLANS = BOOT.PLANS, CONTRAST.ETAS = SPLIT.FIT.ETAS, GATES = GATES, CLASS.MARGIN = CLASS.MARGIN, MDISP.TREND = MDISP.TREND))
+                            BOOT.PLANS = BOOT.PLANS, GATES = GATES, CLASS.MARGIN = CLASS.MARGIN, MDISP.TREND = MDISP.TREND))
 save(list = ls(JOB.INPUTS), envir = JOB.INPUTS, file = file.path(INPUT.DIR, "gene_boot_inputs.rda"))
 BOOT.CONTRASTS.REPS.INFER <- load_replicates("gene_boot", "BOOT.CONTRASTS", N.BOOT.REP, expected = length(GENES.INFER))
 stopifnot(identical(sort(BOOT.CONTRASTS.REPS.INFER[[1]]$gene), sort(GENES.INFER)))
@@ -990,7 +991,7 @@ PR.INFER <- local({
 })
 
 ## Fit status of every contrast dataset: the observed fits and the bootstrap refits of the final stage of the dispersion family, each fitted (phi > 0), on the
-## boundary (phi = 0, from the zero rule or from truncation after the split correction) or failed (no finite phi; a failed refit counts as zero).
+## boundary (phi = 0, from the zero rule) or failed (no finite phi; a failed refit counts as zero).
 FIT.STATUS.COUNTS <- local({
   rows <- list()
   for (grp in .CONTRAST.GROUPS) {
@@ -1164,7 +1165,7 @@ DRAWS.STAGE1 <- make_draws(NCELLS, N.BOOT.STAGE[["stage1"]], SEED.BOOT, splits =
 COND.KEY <- list(genes = GENES.INFER, n_draws = length(DRAWS.STAGE1), members = STATE.MEMBERS, totals = vapply(STATE.COND$cells, function(x) sum(x$total), numeric(1)),
                  blocks = N.COND.ARRAY, shift = DOM.SHIFT)
 JOB.INPUTS <- list2env(list(CONTRAST.MATS = CONTRAST.MATS.INFER[c(.CONTRAST.GROUPS, "HYB.SC", "HYB.SE")], CONTRAST.EXPOS = CONTRAST.EXPOS, GENES = GENES.INFER,
-                            DRAWS = DRAWS.STAGE1, CONTRAST.ETAS = SPLIT.FIT.ETAS,
+                            DRAWS = DRAWS.STAGE1,
                             GATES = GATES, STATE.COND = STATE.COND, COND.KEY = COND.KEY, N.COND.ARRAY = N.COND.ARRAY, DOM.SHIFT = DOM.SHIFT))
 save(list = ls(JOB.INPUTS), envir = JOB.INPUTS, file = file.path(INPUT.DIR, "gene_cond_inputs.rda"))
 COND.CONTRASTS <- local({
@@ -1244,8 +1245,7 @@ dev.off()
 WEIGHT.CHECK <- local({
   sw <- sum(EXPO.HYB.SC) / sum(EXPO.HYB)
   data.frame(max_abs_diff_log2 = max(abs(log2(CONTRAST.FITS$HYB.COMB[GENES, "MU"]) - log2(sw * CONTRAST.FITS$HYB.SC[GENES, "MU"] + (1 - sw) * CONTRAST.FITS$HYB.SE[GENES, "MU"])), na.rm = TRUE),
-             s_bar_weighted = sw, s_bar = S.BAR, s_bar_ci_low = unname(quantile(SHARE.BOOT, 0.025)), s_bar_ci_high = unname(quantile(SHARE.BOOT, 0.975)), s_sd = sd(S.HAT),
-             median_eta_Hc = median(SPLIT.ETA$Hc), median_eta_He = median(SPLIT.ETA$He))
+             s_bar_weighted = sw, s_bar = S.BAR, s_bar_ci_low = unname(quantile(SHARE.BOOT, 0.025)), s_bar_ci_high = unname(quantile(SHARE.BOOT, 0.975)), s_sd = sd(S.HAT))
 })
 cat("Summed hybrid mean against the library-weighted average of the allele means, with the transcriptome share\n")
 print(WEIGHT.CHECK, digits = 3, row.names = FALSE)
@@ -1272,10 +1272,9 @@ cat("log2(phi_Hc / phi_He) across genes (equal allele dispersions: median 0, sha
 print(ALLELE.DISP$summary, digits = 3, row.names = FALSE)
 write.csv(ALLELE.DISP$summary, file.path(TABLE.DIR, "allele_dispersion_check.csv"), row.names = FALSE)
 
-# The two-allele decomposition of the hybrid's noise (Methods Appendix D), from all hybrid cells: per gene the extrinsic and intrinsic variances (split
-# corrected) and the log2 and raw ploidy shifts Lambda and Lambda_raw (the fall in dispersion when the two alleles are summed), on the matched set in
+# The two-allele decomposition of the hybrid's noise (Methods Appendix D), from all hybrid cells: per gene the extrinsic and intrinsic variances and the log2 and raw ploidy shifts Lambda and Lambda_raw (the fall in dispersion when the two alleles are summed), on the matched set in
 # PLOIDY.SHIFT and PLOIDY.SHIFT.RAW. They are reported only: the inheritance calls compare the per-genome hybrid with the parents.
-PLOIDY.COMP <- ploidy_components(HYB.SC, HYB.SE, EXPO.HYB.SC, EXPO.HYB.SE, SPLIT.ETA)
+PLOIDY.COMP <- ploidy_components(HYB.SC, HYB.SE, EXPO.HYB.SC, EXPO.HYB.SE)
 PLOIDY.SHIFT     <- setNames(PLOIDY.COMP$Lambda, rownames(PLOIDY.COMP))[GENES]
 PLOIDY.SHIFT.RAW <- setNames(PLOIDY.COMP$Lambda_raw, rownames(PLOIDY.COMP))[GENES]
 cat(sprintf("Ploidy shift: median Lambda %.3f (log2), median Lambda_raw %.4f\n", median(PLOIDY.COMP$Lambda, na.rm = TRUE), median(PLOIDY.COMP$Lambda_raw, na.rm = TRUE)))
@@ -1339,10 +1338,10 @@ DROPOUT.AIC <- local({
 cat("NB against zero-inflated NB by AIC (dAIC > 0 favours a dropout term):\n"); print(DROPOUT.AIC$summary, digits = 3, row.names = FALSE)
 write.csv(DROPOUT.AIC$summary, file.path(TABLE.DIR, "dropout_aic.csv"), row.names = FALSE)
 
-# Checkpoint: the fits, gene sets, contrasts and tests that later sections and the checks of analysis/checks/ read (the hybrid matrices, offsets, shares
-# and split variances in depth order, the partitions and the margins), and the Section 2 report tables.
-save(GENES, GENE.TABLE, SPLIT.FITS, SPLIT.FITS.W, SPLIT.FIT.ETAS, CONTRAST.FITS, CONTRAST.MATS, CONTRAST.EXPOS, BOOT.CONTRASTS, BURST.CONTRASTS, PR,
-     N.BOOT, N.BOOT.REP, N.BOOT.STAGE, STAGE.EPS, HYB.SC, HYB.SE, EXPO.MIX.SC, EXPO.MIX.SE, EXPO.HYB.SC, EXPO.HYB.SE, EXPO.HYB, S.HAT, SPLIT.ETA,
+# Checkpoint: the fits, gene sets, contrasts and tests that later sections and the checks of analysis/checks/ read (the hybrid matrices, offsets and shares
+# in depth order, the partitions and the margins), and the Section 2 report tables.
+save(GENES, GENE.TABLE, SPLIT.FITS, SPLIT.FITS.W, CONTRAST.FITS, CONTRAST.MATS, CONTRAST.EXPOS, BOOT.CONTRASTS, BURST.CONTRASTS, PR,
+     N.BOOT, N.BOOT.REP, N.BOOT.STAGE, STAGE.EPS, HYB.SC, HYB.SE, EXPO.MIX.SC, EXPO.MIX.SE, EXPO.HYB.SC, EXPO.HYB.SE, EXPO.HYB, S.HAT,
      SPLIT.IDX.MEAN, SPLIT.IDX.DISP, SPLIT.IDX.KBAL, SPLIT.IDX.BSIZE, SPLIT.FRAC, CLASS.DELTA.PHI, CLASS.MARGIN, CLASS.SIG,
      STATE.MEMBERS, COND.CONTRASTS, PLOIDY.COMP,
      ANALYSIS.STATUS, ANALYSIS.COUNTS, FIT.COUNTS, EXCLUDED.COUNTS, GENE.SET.SIZES, SPLIT.OFFSET, PARTITION.REPORT, PILOT.LOGPHI.SE, PILOT.PRECISION,
@@ -2151,7 +2150,7 @@ RHO.HYB.SE <- gene_reliability(CONTRAST.FITS["HYB.SE"], GENES)
 
 # Bootstrap SE of omega against the attenuation, on a reliability-stratified sample of genes (up to n_per_bin genes from each quantile bin of the attenuation,
 # so the sparse low-reliability end is represented), to see where the SE flattens. Each replicate resamples the hybrid cells once, each cell keeping its two
-# allele counts, offsets and split variances, and recomputes omega of every sampled gene (ploidy_components()). INTR.REL.CHECK holds the sampled genes, their
+# allele counts and offsets, and recomputes omega of every sampled gene (ploidy_components()). INTR.REL.CHECK holds the sampled genes, their
 # omega and its SE, the attenuation and the floor summary; the right panel shows whether omega itself drifts with reliability.
 fig_pdf("extra/S_intrinsic_reliability_check.pdf", 9, 4.5)
 INTR.REL.CHECK <- local({
@@ -2167,7 +2166,7 @@ INTR.REL.CHECK <- local({
   om_boot <- matrix(NA_real_, length(samp), B)
   with_local_seed(seed, for (b in seq_len(B)) {
     ix <- sample.int(n, n, replace = TRUE)
-    om_boot[, b] <- ploidy_components(sc[, ix, drop = FALSE], se[, ix, drop = FALSE], EXPO.HYB.SC[ix], EXPO.HYB.SE[ix], lapply(SPLIT.ETA, `[`, ix))$omega
+    om_boot[, b] <- ploidy_components(sc[, ix, drop = FALSE], se[, ix, drop = FALSE], EXPO.HYB.SC[ix], EXPO.HYB.SE[ix])$omega
   })
   se_om <- apply(om_boot, 1, sd, na.rm = TRUE)
   a     <- attn[samp]
@@ -2193,7 +2192,7 @@ cat("Bootstrap SE of omega by reliability floor:\n"); print(INTR.REL.CHECK$floor
 # Both alleles of a gene share the cell and therefore its sequencing depth, so depth-correlated structure the offsets leave in the counts would enter the allele
 # covariance sigma2_v as shared, extrinsic noise and lower omega. Each allele's offset-scaled counts y / O are correlated with cell depth on their own (centred
 # near 0, about half positive, when the offset removes depth). omega is then recomputed within depth quintiles of the hybrid cells (OMEGA.DEPTH), each
-# quintile with its own allele means and split variances and the variances pooled over quintiles by cell count: the allele covariance that runs across depth
+# quintile with its own allele means and the variances pooled over quintiles by cell count: the allele covariance that runs across depth
 # drops out, so omega within quintiles tracks the all-cell omega when shared biological noise drives the covariance and rises toward 1 when depth does.
 DEPTH.CELL <- EXPO.HYB
 INTR.SAMP  <- INTR.REL.CHECK$genes
@@ -2208,7 +2207,7 @@ OMEGA.DEPTH <- local({
   q <- cut(DEPTH.CELL, quantile(DEPTH.CELL, seq(0, 1, length.out = 6)), include.lowest = TRUE, labels = FALSE)
   sv <- sq <- 0
   for (i in split(seq_along(DEPTH.CELL), q)) {
-    pc <- ploidy_components(HYB.SC[INTR.SAMP, i, drop = FALSE], HYB.SE[INTR.SAMP, i, drop = FALSE], EXPO.HYB.SC[i], EXPO.HYB.SE[i], lapply(SPLIT.ETA, `[`, i))
+    pc <- ploidy_components(HYB.SC[INTR.SAMP, i, drop = FALSE], HYB.SE[INTR.SAMP, i, drop = FALSE], EXPO.HYB.SC[i], EXPO.HYB.SE[i])
     sv <- sv + length(i) * pc$sigma2_v; sq <- sq + length(i) * pc$sigma2_q
   }
   data.frame(gene = INTR.SAMP, omega = INTR.REL.CHECK$omega, omega_depth = ifelse(sv + sq > 0, sq / (sv + sq), NA_real_), row.names = NULL)
@@ -2253,7 +2252,7 @@ cat("Intrinsic fraction ANOVA by class (F, p, eta-squared):\n")
 print(t(sapply(ANOVA.BY.CLASS, function(a) c(F = a$f, df1 = a$df1, df2 = a$df2, p = a$p, eta_sq = a$eta_sq))))
 cat("Tukey pairwise comparisons:\n"); print(lapply(ANOVA.BY.CLASS, `[[`, "tukey"))
 
-## Figure 8: the intrinsic fraction omega per gene (Methods Appendix D, PLOIDY.COMP; split corrected) for the genes above the reliability floor (GENES.NOISE),
+## Figure 8: the intrinsic fraction omega per gene (Methods Appendix D, PLOIDY.COMP) for the genes above the reliability floor (GENES.NOISE),
 ## from INTR.FRAC. The histogram carries the regulatory-class medians of the mean (triangles above) and the inheritance-class medians (inverted triangles below).
 fig_pdf("main/08_intrinsic_fraction.pdf", 7, 5)
 par(mar = c(5, 4.5, 2, 1))
@@ -2738,8 +2737,7 @@ for (kind in c("REG", "DOM"))
 
 ## Cell-state clusters in the NB mean. Each gene of the matched set is fitted in each group twice on the same cells with the pipeline's estimator: with one
 ## mean (phi, the fit every contrast uses) and with one mean per cluster of the group's final clustering and one shared dispersion phi_clust
-## (cluster_phi_table(), fit_dispersion(cluster = ): ratio means within each cluster, the Cox-Reid adjustment for all the cluster means, the split correction
-## for a hybrid allele). If the expression factor is a cluster level c times a within-cluster factor, phi = (1 + Var c)(1 + phi_clust) - 1, and
+## (cluster_phi_table(), fit_dispersion(cluster = ): ratio means within each cluster and the Cox-Reid adjustment for all the cluster means). If the expression factor is a cluster level c times a within-cluster factor, phi = (1 + Var c)(1 + phi_clust) - 1, and
 ## share = 1 - phi_clust / phi is the part of phi that the clusters' mean differences carry. It bounds the part of phi due to the discrete states the clusters
 ## resolve: clusters found on the same counts also absorb some of their noise, which raises the share, and state variation within a cluster stays in phi_clust.
 ## The groups are the four single datasets of Section 7, each holding each cell once, so every cluster counts whole cells (cluster_cell_counts()). A hybrid
@@ -2757,7 +2755,7 @@ CLUSTER.PHI <- local({
     stopifnot("every cell of the group carries a label of the final clustering" = !anyNA(lab))
     n_cl <- cluster_cell_counts(lab, cells)
     cat(sprintf("%s, clusters of %s: %d clusters, %d to %d cells\n", DS.LABELS[[k]], DS.LABELS[[d]], length(n_cl), min(n_cl), max(n_cl)))
-    tab <- cluster_phi_table(CONTRAST.MATS[[k]], CONTRAST.EXPOS[[k]], lab, SPLIT.FIT.ETAS[[k]])
+    tab <- cluster_phi_table(CONTRAST.MATS[[k]], CONTRAST.EXPOS[[k]], lab)
     stopifnot("the one-mean fit repeats the Section 2 fit" = isTRUE(all.equal(tab$phi, CONTRAST.FITS[[k]][tab$gene, "DISP"], check.attributes = FALSE)))
     rows[[length(rows) + 1]] <- data.frame(group = nm, dataset = k, clusters_from = src, clustering = d, clusters = length(n_cl), min_cluster_cells = min(n_cl),
                                            tab, row.names = NULL)

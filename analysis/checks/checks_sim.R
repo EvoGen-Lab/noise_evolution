@@ -1,6 +1,6 @@
 ###############################################################
 ### checks_sim.R
-### Simulation checks of the methods document (docs/methods.md), one block per check ID: A1, A2, A4 (with A4_theory), A7, A9, A10, B3, B4 (with the
+### Simulation checks of the methods document (docs/methods.md), one block per check ID: A1, A2, A4 (with A4_theory), A7, A9, A10, B4 (with the
 ### addendum), C4, C7, E3 (simulation arms where a check has a data arm too), F1(a), F2, F3 and F4. The bootstrap sign test of the pipeline is checked by P1
 ### (analysis/checks/sign_boot_test.R). Every check simulates from the shared generator (sim_design(), sim_hybrid_dataset(), R/functions_checks.R) on the
 ### observed design when the Section 2 checkpoint exists, and on stand-in offsets with the observed coefficients of variation otherwise (recorded in each
@@ -17,7 +17,7 @@ CHECK.SCRIPT <- "analysis/checks/checks_sim.R"
 CORES        <- if (.Platform$OS.type == "windows") 1 else max(1, detectCores() - 1)   # mclapply forks, so Windows runs on one core
 if (!exists("CHECK.SIZE")) CHECK.SIZE <- 1   # a value set before sourcing (analysis/doc_checks.R) is kept
 SEED.CHECKS  <- 2026
-if (!exists("RUN.CHECKS")) RUN.CHECKS <- c("A2", "A1", "A7", "A9", "A10", "B3", "B4", "F1", "F2", "F3", "F4", "C4", "A4", "E3")
+if (!exists("RUN.CHECKS")) RUN.CHECKS <- c("A2", "A1", "A7", "A9", "A10", "B4", "F1", "F2", "F3", "F4", "C4", "A4", "E3")
 set.seed(SEED.SECTION + 20)
 
 ## The observed design: offsets, hybrid depth factors and libraries, s-bar and sigma2_s from the Section 2 checkpoint when it exists.
@@ -29,7 +29,7 @@ cat(sprintf("Design pools: %s (Pc %d, Pe %d, hybrid %d cells; s-bar %.4f, sigma2
 rm(DESIGN.ENV)
 
 ##############################################################################
-## A2. Unit tests of the adjusted slope at zero and of the optimizer (Methods: Estimating phi)
+## A2. Unit tests of the adjusted slope at zero and of the optimizer (Methods: Estimating mu and phi)
 # (a) The adjusted slope at phi = 0 has the closed form 0.5 [sum (y - m)^2 - sum m + sum m^2 / sum m]; a forward finite difference of the adjusted
 # log-likelihood at phi = 1e-8 must agree with it in sign. The difference is taken on the stable form of the likelihood; the lgamma form that the fit
 # uses is differenced too, to report its rounding error at that phi. (b) The fitted phi must be the maximum of the adjusted likelihood: a 2000-point grid
@@ -50,7 +50,7 @@ if ("A2" %in% RUN.CHECKS) {
 }
 
 ##############################################################################
-## A1. Cox-Reid against the unadjusted profile ML and the Appendix C moment estimator (Methods: Estimating phi; Appendix C)
+## A1. Cox-Reid against the unadjusted profile ML and the Appendix C moment estimator (Methods: Estimating mu and phi; Appendix C)
 # The unadjusted profile ML at the ratio mean carries a bias of order 1 / (N Mbar phi) relative to phi; the Cox-Reid term removes its first-order part.
 # Relative bias times N Mbar phi is flat in N for the unadjusted fit and near zero after the adjustment.
 if ("A1" %in% RUN.CHECKS) {
@@ -116,24 +116,6 @@ if ("A10" %in% RUN.CHECKS) {
 }
 
 ##############################################################################
-## B3. Closed loop of the library split correction (Methods: Library split correction)
-# lib_scale 1 uses the observed hybrid libraries, where the split bias is small; 0.01 shrinks them 100-fold (expected counts unchanged) so the split error and
-# its correction are large enough to resolve.
-if ("B3" %in% RUN.CHECKS) {
-  G <- expand.grid(phi0 = c(0, 0.005, 0.05, 0.5, 5), Mbar = c(0.1, 1, 10), var_s = c(POOLS$var_s, 1e-4), lib_scale = c(1, 0.01)); S <- check_streams(nrow(G), SEED.CHECKS + 5)
-  B3 <- do.call(rbind, mclapply(seq_len(nrow(G)), b3_row, grid = G, nrep = ceiling(200 * CHECK.SIZE), pools = POOLS, streams = S, mc.cores = CORES))
-  B3$bias_over_sd <- B3$bias / B3$sd
-  x <- B3[B3$phi0 > 0, ]
-  check_save("B3", B3, "run",
-             headline = c(sprintf("phi0 > 0: median |bias|/SD %.3f, max %.3f (phi0=%g Mbar=%g var_s=%g lib_scale=%g)", median(abs(x$bias_over_sd), na.rm = TRUE), max(abs(x$bias_over_sd), na.rm = TRUE),
-                                  x$phi0[which.max(abs(x$bias_over_sd))], x$Mbar[which.max(abs(x$bias_over_sd))], x$var_s[which.max(abs(x$bias_over_sd))], x$lib_scale[which.max(abs(x$bias_over_sd))]),
-                          sprintf("lib_scale %g: median split bias %.3g, share truncated by the correction up to %.3f", c(1, 0.01),
-                                  tapply(B3$mean_split_bias, B3$lib_scale, median)[c("1", "0.01")], tapply(B3$truncated_by_correction, B3$lib_scale, max)[c("1", "0.01")]),
-                          sprintf("relative bias of the allele means: max |Hc| %.4f, max |He| %.4f", max(abs(B3$mean_rel_bias_Hc)), max(abs(B3$mean_rel_bias_He)))),
-             mc_error = sprintf("bias_se per row; median mean_rel_bias_Hc_se %.4f", median(B3$mean_rel_bias_Hc_se)), script = CHECK.SCRIPT)
-}
-
-##############################################################################
 ## B4. Cox-Reid against the Appendix C moment estimator when the factor t a is not gamma (Notes for revision: ML fit of non-gamma expression factors)
 # pi is the mean of the share multiplier's share (t = s / pi); sigma2_s 1.9e-5 is near the observed value and 1e-3 an inflated one at which t is not negligible.
 # The offsets are the allele offsets of the hybrid cells at the mean share, S_H s-bar.
@@ -179,12 +161,11 @@ if ("F1" %in% RUN.CHECKS) {
 }
 
 ##############################################################################
-## F2. Appendix D asymptotics with the library split correction (Appendix D: estimating the ploidy shift)
-# Poisson counts, shifted exponential deviations, binomial library splits with the split variances of split_eta() at the observed shares, and the estimators
-# of ploidy_components() (fitted rates). Each setting runs F2.REPS independent replicates of 8e6 cells, so the error of every limit is read against its Monte
-# Carlo SE (SD over replicates / sqrt(R)) instead of a fixed tolerance. Two settings use small hybrid libraries (1000 and 300 UMIs) so the split terms are
-# large enough to resolve; the third uses the observed median library, where they are far below any resolvable error. The star targets are second order in the
-# split error, so terms of order eta^2 can remain at the smallest library. The sampling SD of each estimator at the observed number of hybrid cells (N_H) says
+## F2. Appendix D asymptotics on the allele libraries (Appendix D: estimating the ploidy shift)
+# Poisson counts on the observed allele libraries (binomial library splits around the true shares), shifted exponential deviations, and the estimators of
+# ploidy_components() (fitted rates). Each setting runs F2.REPS independent replicates of 8e6 cells, so the error of every limit is read against its Monte
+# Carlo SE (SD over replicates / sqrt(R)) instead of a fixed tolerance. Two settings use small hybrid libraries (1000 and 300 UMIs), where the allele offsets
+# vary most across cells; the third uses the observed median library. The sampling SD of each estimator at the observed number of hybrid cells (N_H) says
 # how large an unresolved error could be relative to the data's own noise.
 if ("F2" %in% RUN.CHECKS) {
   SET <- data.frame(sbar = c(0.5024, 0.45, 0.5024), var_s = c(1e-3, 5e-3, POOLS$var_s), lib = c(1000, 300, median(POOLS$L)), s2v = c(0.1, 0.05, 0.15),
@@ -194,8 +175,8 @@ if ("F2" %in% RUN.CHECKS) {
   F2.REP <- do.call(rbind, mclapply(seq_len(nrow(TASKS)), f2_rep, tasks = TASKS, settings = SET, n = F2.N, streams = S, mc.cores = CORES))
   F2 <- do.call(rbind, lapply(seq_len(nrow(SET)), f2_summary, settings = SET, reps = F2.REP, n = F2.N, n_obs = N.H))
   check_save("F2", list(summary = F2, replicates = F2.REP), "run",
-             headline = c(sprintf("setting %d (library %g) %s: split term %.2g, error %.2g (MC SE %.1g, z %.1f), sampling SD at N_H = %d: %.2g",
-                                  F2$setting, F2$lib, F2$quantity, F2$split_term, F2$error, F2$mc_se, F2$z, N.H, F2$sd_at_n_obs),
+             headline = c(sprintf("setting %d (library %g) %s: error %.2g (MC SE %.1g, z %.1f), sampling SD at N_H = %d: %.2g",
+                                  F2$setting, F2$lib, F2$quantity, F2$error, F2$mc_se, F2$z, N.H, F2$sd_at_n_obs),
                           sprintf("|z| > 2 in %d of %d", sum(abs(F2$z) > 2), nrow(F2))),
              mc_error = sprintf("%d replicates of %.0e cells per setting; MC SE per row", F2.REPS, F2.N), script = CHECK.SCRIPT)
 }

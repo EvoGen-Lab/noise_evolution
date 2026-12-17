@@ -31,15 +31,15 @@
 ###     qc_mito_flag() - Soft dying-cell flag of one dataset: high logit mitochondrial fraction with a below-median library.
 ###     doublet_score_knn() - Simulated-doublet nearest-neighbour posterior of every cell of one dataset (Scrublet-style, base R).
 ###     qc_gene_keep() - Cross-dataset gene QC: a relative abundance floor anchored to the shallowest dataset and a detection floor.
-###   3. LIBRARY SPLIT OF THE HYBRID CELLS (Sections 1.2 and 2.0)
-###     split_eta() - The split variances eta_Hc, eta_He and eta_x of a set of hybrid cells.
+###   3. FINITE LIBRARIES AND THE CELL INFORMATION ABOUT PHI (Section 1.2; Section 10)
+###     finite_library_floor() - The closed-form finite-library bias of one dispersion fit, (1 + phi) / L_eff.
+###     finite_library_gene() - One gene's dispersion fit and finite-library floor in every group (Section 1.2 sizing, check FL1).
 ###     .nb_info_exact() - The information about phi of one cell, I = -E[l''], by direct summation.
-###     nb_cell_info() - The per-cell information about phi, interpolated on a grid (exact above it), that the split bias divides by.
-###     split_bias() - The split bias delta that the library split adds to a Cox-Reid dispersion fit.
+###     nb_cell_info() - The per-cell information about phi, interpolated on a grid (exact above it), which sets the SE of a dispersion fit.
 ###   4. NEGATIVE-BINOMIAL DISPERSION FIT (Section 2)
 ###     .cr_loglik() - The Cox-Reid adjusted profile log-likelihood of phi for one gene in one group.
 ###     .pois_loglinear() - The state-conditioned mean: Poisson score equations for a log mean linear in cell-state covariates.
-###     fit_dispersion() - The pipeline's dispersion estimator (Cox-Reid NB or weighted moments) with the split correction; optional state covariate or cluster means.
+###     fit_dispersion() - The pipeline's dispersion estimator (Cox-Reid NB or weighted moments); optional state covariate or cluster means.
 ###     .fit_one() - fit_dispersion(method = "NB") reduced to c(mu, disp, alpha), the form of every bootstrap refit.
 ###     fit_counts_offset() - fit_dispersion() on every gene of a matrix (one core or a PSOCK cluster): DISP, MU and derived columns.
 ###     gene_fit_status() - The fit status of every gene of one dataset (positive, zero_boundary, failed, no_information, missing).
@@ -84,7 +84,6 @@
 ###     .trend_adjust() - The dispersions of one replicate divided by 2^trend(log2 mu) of their group.
 ###     mdisp_trend_fit() - The trend of log2 phi in log2 mu of one group (robust loess), on a grid.
 ###   10. PER-GENE BOOTSTRAP OF CONTRASTS (Section 2.3, gene_boot.R)
-###     .eta_at() - The split variances of the cells of a fit (a scalar for a parent).
 ###     .scale_hyb() - The shared shift applied to per-group dispersions: every hybrid-allele value divided by Xi.
 ###     .ratio_mean() - The ratio estimate of a group's mean rate, the refit of the mean family.
 ###     fit_group_values() - Gene g's fitted mu and phi in every group of a list of fits.
@@ -489,23 +488,46 @@ qc_gene_keep <- function(mats, lambda0 = 0.20, cell_frac = 0.10, rule = c("any",
 }
 
 ## ============================================================
-## 3. LIBRARY SPLIT OF THE HYBRID CELLS (Sections 1.2 and 2.0)
+## 3. FINITE LIBRARIES AND THE CELL INFORMATION ABOUT PHI (Section 1.2; Section 10)
 ## ============================================================
-## Each hybrid allele is offset by its own genome's library, and the binomial split of a cell's library between the genomes gives that offset a relative error
-## whose variance (the split variance eta) every allele fit corrects for (Methods: Library split correction).
+## Every offset is a cell's observed library over D: L / D for a parent, and the library of its own genome, L_Hc / D or L_He / D, for a hybrid allele
+## (Methods: Hybrid allele offsets). The UMIs of a cell are a multinomial sample of its molecules, so given its observed library a gene's count is binomial
+## within that library, with mean L q = O mu. The observed library is therefore the conditioning offset of a parent and of a hybrid allele alike: the binomial
+## split of a hybrid cell's library between the genomes sits inside L_Hc and L_He and needs no correction. What remains in every group is the finite library.
 
-## split_eta(s_hat, lib): the split variances of a set of hybrid cells (Methods: Library split correction). s_hat is each cell's observed transcriptome share
-## L_Hc / L_H and lib its hybrid library size L_H. The binomial split of the library gives the allele offsets a relative error with variance
-## eta_Hc = (1 - s) / (s L_H) for the Sc allele and eta_He = s / ((1 - s) L_H) for the Se allele, and the two errors a cross moment that gives the split factor
-## of the allele product, eta_x = eta_Hc + eta_He - 1 / L_H (Appendix D). Returns list(Hc, He, x), one value per cell.
-split_eta <- function(s_hat, lib) {
-  stopifnot(length(s_hat) == length(lib), all(is.finite(s_hat)), all(s_hat > 0 & s_hat < 1), all(lib > 0))
-  hc <- (1 - s_hat) / (s_hat * lib); he <- s_hat / ((1 - s_hat) * lib)
-  list(Hc = hc, He = he, x = hc + he - 1 / lib)
+## finite_library_floor(M, phi, lib): the closed-form finite-library bias of one dispersion fit (Methods: Hybrid allele offsets). A count drawn within a finite
+## library is slightly sub-Poisson: with a mean-one expression factor of variance phi, Var(y | L) = M + phi M^2 - (1 + phi) M^2 / L. The moment target of a fit
+## with weights w is then phi - (1 + phi) sum(w M^2 / L) / sum(w M^2), and the floor uses the NB likelihood weights w = 1 / (1 + phi M)^2, so it is
+## (1 + phi) / L_eff with L_eff the harmonic mean of the libraries weighted by M^2 / (1 + phi M)^2. It is exact for the moment estimator with fixed weights and
+## approximate for the Cox-Reid fit, best near the Poisson limit. It leaves out the gene's own share of its library, which adds a compositional term that grows
+## with the mean count (check FL1 sizes the whole bias by simulation). M are the cells' expected counts, phi the fitted dispersion (0 or more) and lib each
+## cell's offset library (L for a parent, L_Hc or L_He for an allele). Returns the floor, the amount by which the fit falls below phi; NA for a failed fit.
+finite_library_floor <- function(M, phi, lib) {
+  stopifnot(is.numeric(M), is.numeric(lib), length(M) == length(lib), length(phi) == 1)
+  if (!is.finite(phi) || phi < 0) return(NA_real_)
+  ok <- is.finite(M) & M > 0 & is.finite(lib) & lib > 0
+  if (!any(ok)) return(NA_real_)
+  w <- M[ok]^2 / (1 + phi * M[ok])^2
+  (1 + phi) * sum(w / lib[ok]) / sum(w)
+}
+
+## finite_library_gene(g, mats, libs, depth): gene g's Cox-Reid fit in every group of mats on the offsets libs / depth, with the finite-library floor of each
+## fit (finite_library_floor() at the fitted means and phi, against the group's libraries). mats and libs are lists named by group, libs each cell's offset
+## library (L for a parent, L_Hc or L_He for an allele) and depth the reference depth D. Returns a named vector <group>.mbar (mean count per cell),
+## <group>.phi and <group>.floor.
+finite_library_gene <- function(g, mats, libs, depth) {
+  stopifnot(is.character(g), length(g) == 1, setequal(names(mats), names(libs)), is.numeric(depth), length(depth) == 1, depth > 0)
+  out <- c()
+  for (k in names(mats)) {
+    o <- libs[[k]] / depth; f <- fit_dispersion(as.numeric(mats[[k]][g, ]), o, "NB")
+    out[paste(k, c("mbar", "phi", "floor"), sep = ".")] <- c(f[["mu"]] * mean(o), f[["disp"]], finite_library_floor(f[["mu"]] * o, f[["disp"]], libs[[k]]))
+  }
+  out
 }
 
 ## nb_cell_info(M, phi): the information about phi of one cell with expected count M at dispersion phi, I = -E[l''] = -E[Psi''] + (2 log F - F + 1 / F) / phi^3
-## with F = 1 + phi M and -E[Psi''] = sum_j j^2 Pr(Y > j) / (1 + j phi)^2 (Appendix A), which the split bias needs in its denominator. It depends on a cell only
+## with F = 1 + phi M and -E[Psi''] = sum_j j^2 Pr(Y > j) / (1 + j phi)^2 (Appendix A), whose sum over cells sets the SE of a dispersion fit (the power
+## analysis, Section 10). It depends on a cell only
 ## through M and phi, so it is computed once on a grid of log M (1e-3 to 1e3) and log phi (1e-6 to 50) and interpolated bilinearly on log(I / M^2), the
 ## scale on which it is smooth (I tends to M^2 / 2 as phi falls to zero). M below the grid takes its edge (I / M^2 is constant there), M above it is computed
 ## exactly, and phi beyond the grid takes its edge. The grid is built on first use and kept in
@@ -533,16 +555,11 @@ nb_cell_info <- function(M, phi) {
   out
 }
 
-## split_bias: the split bias of a Cox-Reid dispersion fit, delta = sum(eta M^2 / (1 + phi M)^2) / (2 sum I(M, phi)), the amount the binomial library split
-## adds to the fitted phi* (Methods: Library split correction), with the per-cell information I from nb_cell_info(). M are the cells' expected counts, phi
-## the fitted dispersion and eta the cells' split variances.
-split_bias <- function(M, phi, eta) sum(eta * M^2 / (1 + phi * M)^2) / (2 * sum(nb_cell_info(M, phi)))
-
 ## ============================================================
 ## 4. NEGATIVE-BINOMIAL DISPERSION FIT (Section 2)
 ## ============================================================
 ## One estimator for every fit of the pipeline: the ratio mean and the Cox-Reid adjusted profile likelihood of phi (or the weighted method of moments of
-## Appendix C), with the split correction and truncation at zero after it.
+## Appendix C), truncated at zero.
 
 # Bounds of the dispersion search. The Cox-Reid fit maximizes over log(phi)
 # in LOG.PHI.RANGE, phi from about 3e-7 to 55; a maximum within 1e-3 of either end is recorded (hit_range).
@@ -609,7 +626,7 @@ WEIGHTED.TOL      <- 1e-8
 # frequency. Both methods take the ratio estimate mu = sum(y) / sum(O), free of phi.
 #   "NB": phi maximizes the Cox-Reid adjusted profile likelihood (.cr_loglik()) over log(phi) on the search range, and phi = 0 (alpha = Inf) when that
 #     maximum does not exceed the adjusted likelihood at zero by CR.INTERIOR.TOL, so the estimate is the maximum over phi >= 0; a search that returns no
-#     finite maximum is restarted, and recorded as failed when every restart fails (Methods: Estimating phi).
+#     finite maximum is restarted, and recorded as failed when every restart fails (Methods: Estimating mu and phi).
 #   "weighted": the weighted method of moments of Methods Appendix C, which uses only the first two moments of the counts. With p_i = O_i / sum(O),
 #     r_i = y_i - M_i, A_i = M_i (1 - p_i), B_i = M_i^2 (1 - 2 p_i) + p_i^2 sum(M^2) and h = sum(p^2), E[r_i^2] = A_i + phi B_i when mu is estimated from
 #     the same counts. The intermediate estimate phi-check = sum(w_i (r_i^2 - A_i)) / sum(w_i B_i) uses the plug-in B_i, whose expectation is
@@ -618,22 +635,18 @@ WEIGHTED.TOL      <- 1e-8
 #     phi = 0, the weights are evaluated at the current estimate, phi-hat is updated and restricted to [0, exp(LOG.PHI.RANGE[2])], and the step is
 #     repeated until the change is below WEIGHTED.TOL (1 + phi) or WEIGHTED.MAXIT steps. converged records which, iter the steps used, and disp_raw
 #     keeps the last unrestricted value (signed; the upper end of the range when 1 - h phi-check is not positive).
-# eta is the split variance of each cell of a hybrid allele (Methods: Library split correction): one value per cell (split_eta()), or 0 for a parent and the
-# summed counts. A hybrid allele is offset by its own library, L_Hc / D or L_He / D, and the binomial split of the cell's library between the genomes passes to
-# that offset a relative error with variance eta_i = (1 - s_i) / (s_i L_H) for Hc and s_i / ((1 - s_i) L_H) for He. The error raises the fitted dispersion.
-# The correction is applied after either fit: for "NB" the split bias delta = sum(eta_i M_i^2 / F_i^2) / (2 sum(I_i)), F_i = 1 + phi* M_i and I_i = -E[l'']
-# the information of cell i at the fitted phi* (nb_cell_info(), Appendix A); for "weighted" the split variance averaged with the estimator's own weights,
-# sum(w_i eta_i M_i^2) / sum(w_i B_i), the term the split error adds to its estimating equation. The corrected dispersion is phi* - delta, truncated at zero.
+# Every offset is the cell's observed library over D, a hybrid allele's the library of its own genome (Methods: Hybrid allele offsets). Given that library a
+# count is binomial within it, so the allele offsets need no correction for the split of a cell's library between the genomes; the small finite-library bias
+# that every group shares is reported (finite_library_floor()), not corrected.
 # Base R only and RNG-free, so fork-safe.
 # Returns a named numeric vector:
-#   mu, disp (the corrected phi, 0 at the boundary), alpha = 1 / disp (Inf at 0),
-#   disp_app (the fitted phi* before the split correction, 0 when the fit sits on the boundary), split_bias (the subtracted term, 0 without eta),
-#   disp_raw (the corrected phi before the truncation at zero, signed),
+#   mu, disp (phi, 0 at the boundary), alpha = 1 / disp (Inf at 0),
+#   disp_raw (the estimate before the truncation at zero: signed for "weighted", equal to disp for "NB", whose search runs over phi >= 0),
 #   boundary (1 when disp = 0, a valid Poisson-limit estimate), converged (NB: 1 unless the fit failed; weighted: 1 when the iteration met WEIGHTED.TOL), iter (weighted only),
 #   hit_range (1 when the NB maximum lies within 1e-3 of either end of the search range, NB only), interior (NB: 1 when the interior maximum exceeds the
 #   adjusted likelihood at zero, 0 when phi = 0 is the global maximum) and restarted (NB: 1 when the search was restarted).
-# The fit status of a group is failed (NA disp with counts present, or no counts), boundary (disp = 0, a zero from the rule or from truncation after the split
-# correction) or fitted (disp > 0).
+# The fit status of a group is failed (NA disp with counts present, or no counts), boundary (disp = 0, a zero from the rule or, for "weighted", from the
+# truncation at zero) or fitted (disp > 0).
 # NA mu and disp mean too few cells; mu = 0 and NA disp mean no counts; mu with NA disp is a failed fit.
 #
 # z (NB only) conditions the fit on cell state: one value per cell, or a cells x covariates matrix (Methods Appendix E: State-conditioned estimates). The mean is
@@ -644,13 +657,11 @@ WEIGHTED.TOL      <- 1e-8
 # cluster (NB only) gives the mean one level per cell cluster (Section 7.5: Cell-state clusters): one label per cell, and one dispersion phi_clust shared by
 # the clusters. The mean of cluster k is its ratio estimate sum_k(y) / sum_k(O), the solution of the Poisson score equations of an indicator design, so it is free
 # of phi as the ratio mean is; phi maximizes the Cox-Reid likelihood adjusted for all K cluster means (.cr_loglik() with the indicator design X, whose
-# information X' W X is diagonal with entries sum_k m_i / (1 + phi m_i)); the comparison with phi = 0, the restarts and the split correction (with each
-# cell's own cluster mean in M_i) are those above. The cells of a cluster with no counts are left out: the cluster's mean is zero, its likelihood is one at
+# information X' W X is diagonal with entries sum_k m_i / (1 + phi m_i)); the comparison with phi = 0 and the restarts are those above. The cells of a cluster with no counts are left out: the cluster's mean is zero, its likelihood is one at
 # every phi, and it carries no information on phi. One cluster is the intercept-only design, so the fit is the plain fit. mu is still the ratio mean of all
 # cells, and the output adds n_clusters, the clusters with counts that entered the fit.
-fit_dispersion <- function(counts, expo, eta = 0, method = c("NB", "weighted"), z = NULL, cluster = NULL) {
+fit_dispersion <- function(counts, expo, method = c("NB", "weighted"), z = NULL, cluster = NULL) {
   method <- match.arg(method)
-  stopifnot(is.numeric(eta), length(eta) %in% c(1, length(counts)), all(is.finite(eta)), all(eta >= 0))
   if (!is.null(z)) {
     if (method != "NB") stop("a state covariate is supported by the NB estimator only")
     z <- as.matrix(z)
@@ -660,12 +671,12 @@ fit_dispersion <- function(counts, expo, eta = 0, method = c("NB", "weighted"), 
     if (method != "NB" || !is.null(z)) stop("cluster means are supported by the NB estimator alone, without a state covariate")
     stopifnot(length(cluster) == length(counts), !anyNA(cluster))
   }
-  out <- c(mu = NA_real_, disp = NA_real_, alpha = NA_real_, disp_app = NA_real_, split_bias = NA_real_, disp_raw = NA_real_,
+  out <- c(mu = NA_real_, disp = NA_real_, alpha = NA_real_, disp_raw = NA_real_,
            boundary = NA_real_, converged = NA_real_, iter = NA_real_, hit_range = NA_real_, interior = NA_real_, restarted = NA_real_)
   if (!is.null(z)) out <- c(out, setNames(rep(NA_real_, ncol(z)), paste0("beta", seq_len(ncol(z)))), mean_converged = NA_real_)
   if (!is.null(cluster)) out <- c(out, n_clusters = NA_real_)
   keep <- is.finite(counts) & is.finite(expo) & expo > 0
-  y <- counts[keep]; e <- expo[keep]; et <- if (length(eta) == 1) rep(eta, length(y)) else eta[keep]
+  y <- counts[keep]; e <- expo[keep]
   if (length(y) < 2) return(out)
 
   mu_hat <- sum(y) / sum(e)
@@ -677,7 +688,7 @@ fit_dispersion <- function(counts, expo, eta = 0, method = c("NB", "weighted"), 
   if (!is.null(cluster)) {
     cl <- as.character(cluster[keep]); tot <- tapply(y, cl, sum)
     on <- cl %in% names(tot)[tot > 0]                                  # cells of the clusters with counts
-    y <- y[on]; e <- e[on]; et <- et[on]; cl <- factor(cl[on])
+    y <- y[on]; e <- e[on]; cl <- factor(cl[on])
     out[["n_clusters"]] <- nlevels(cl)
     if (length(y) < 2) return(out)
     mu_i <- as.vector(tapply(y, cl, sum) / tapply(e, cl, sum))[as.integer(cl)] * e
@@ -688,7 +699,6 @@ fit_dispersion <- function(counts, expo, eta = 0, method = c("NB", "weighted"), 
     mu_i <- pl$m; X <- pl$X; out[["mu"]] <- pl$mu0
     out[paste0("beta", seq_len(ncol(z)))] <- pl$beta; out[["mean_converged"]] <- pl$converged
   }
-  phi_app <- NA_real_
   if (method == "NB") {
     ## The adjusted likelihood is maximized over log(phi) on the search range. When the search returns no finite maximum, it is restarted by bounded
     ## quasi-Newton steps from CR.RESTART.LOGPHI and from the moment estimate of Appendix C, and the best finite maximum is kept; a fit is failed only when
@@ -702,7 +712,7 @@ fit_dispersion <- function(counts, expo, eta = 0, method = c("NB", "weighted"), 
     if (!is.null(opt) && is.finite(opt$objective)) opt <- list(par = opt$maximum, value = opt$objective)
     else {
       out[["restarted"]] <- 1
-      mom <- tryCatch(fit_dispersion(y, e, 0, "weighted")[["disp_app"]], error = function(e) NA_real_)
+      mom <- tryCatch(fit_dispersion(y, e, "weighted")[["disp"]], error = function(e) NA_real_)
       starts <- unique(c(CR.RESTART.LOGPHI, if (is.finite(mom) && mom > 0) min(max(log(mom), lrange[1]), lrange[2])))
       fits <- lapply(starts, function(s) tryCatch(optim(s, f_lp, method = "L-BFGS-B", lower = lrange[1], upper = lrange[2], control = list(fnscale = -1)),
                                                   error = function(e) NULL))
@@ -715,12 +725,11 @@ fit_dispersion <- function(counts, expo, eta = 0, method = c("NB", "weighted"), 
     out[["interior"]] <- as.numeric(interior)
     out[["converged"]] <- 1
     if (interior) {
-      phi_app <- exp(opt$par)
+      est <- exp(opt$par)
       out[["hit_range"]] <- as.numeric(any(abs(opt$par - lrange) < 1e-3))
     } else {
-      phi_app <- 0; out[["hit_range"]] <- 0                                   # the global maximum sits on the boundary
+      est <- 0; out[["hit_range"]] <- 0                                       # the global maximum sits on the boundary
     }
-    est <- phi_app
   } else {
     p  <- e / sum(e)
     A  <- mu_i * (1 - p)
@@ -739,46 +748,37 @@ fit_dispersion <- function(counts, expo, eta = 0, method = c("NB", "weighted"), 
     }
     if (!is.finite(raw)) { out[["converged"]] <- 0; return(out) }
     out[c("converged", "iter")] <- c(conv, it)
-    phi_app <- phi; est <- min(raw, upper)
+    est <- min(raw, upper)
   }
-  out[["disp_app"]] <- phi_app
-  delta <- 0
-  if (any(et > 0) && est > 0) {
-    if (method == "NB") delta <- split_bias(mu_i, est, et)
-    else { w <- 1 / (1 + phi_app * mu_i)^2; delta <- sum(w * et * mu_i^2) / sum(w * B) }
-  }
-  out[["split_bias"]] <- delta
-  corrected <- est - delta
-  out[["disp_raw"]] <- corrected
-  if (corrected <= 0) out[c("disp", "alpha", "boundary")] <- c(0, Inf, 1)
-  else out[c("disp", "alpha", "boundary")] <- c(corrected, 1 / corrected, 0)
+  out[["disp_raw"]] <- est
+  if (est <= 0) out[c("disp", "alpha", "boundary")] <- c(0, Inf, 1)
+  else out[c("disp", "alpha", "boundary")] <- c(est, 1 / est, 0)
   out
 }
 
 # .fit_one: fit_dispersion(method = "NB") reduced to c(mu, disp, alpha), the form every bootstrap and power-grid refit uses (gene_boot.R, gene_cond.R,
 # gene_pilot.R, power_grid.R); a top-level name that PSOCK workers export.
-.fit_one <- function(counts, expo, eta = 0) fit_dispersion(counts, expo, eta, "NB")[c("mu", "disp", "alpha")]
+.fit_one <- function(counts, expo) fit_dispersion(counts, expo, "NB")[c("mu", "disp", "alpha")]
 
 ## fit_counts_offset: fit_dispersion() on every gene (row) of a genes x cells matrix against one shared exposure vector, as a per-gene table: DISP (phi),
-## MU, MEAN_CT, N_EXPR, FANO and CV of a cell with offset 1 (the median library), BSIZE = MU * DISP (mean count per burst), and the fit's DISP_APP (phi*
-## before the split correction), HIT_RANGE, BOUNDARY and CONVERGED. alpha = 1 / DISP behaves as burst frequency, so a log2 DISP contrast is the negative of
-## the log2 alpha contrast. eta is the split variance of each cell (one value per column of mat, 0 for a parent), the same for every gene of the dataset,
-## and method the estimator ("NB" or "weighted").
+## MU, MEAN_CT, N_EXPR, FANO and CV of a cell with offset 1 (the median library), BSIZE = MU * DISP (mean count per burst), and the fit's HIT_RANGE,
+## BOUNDARY and CONVERGED. alpha = 1 / DISP behaves as burst frequency, so a log2 DISP contrast is the negative of the log2 alpha contrast. method is the
+## estimator ("NB" or "weighted").
 ## cl is optional: NULL fits on one core; a PSOCK cluster from parallel::makeCluster() splits the genes into one chunk per worker, each chunk carrying all
 ## cells for its genes. A PSOCK worker starts with an empty workspace, so the functions the fit needs are sent to it here: fit_counts_offset() and
 ## everything it reaches are found from the code itself (codetools::findGlobals), so a new dependency of the fit reaches the workers without editing a
 ## list. Genes are fit independently, so chunks need no communication.
-fit_counts_offset <- function(mat, exposure, cl = NULL, eta = 0, method = c("NB", "weighted")) {
+fit_counts_offset <- function(mat, exposure, cl = NULL, method = c("NB", "weighted")) {
   method <- match.arg(method)
-  stopifnot(ncol(mat) == length(exposure), length(eta) %in% c(1, ncol(mat)))
+  stopifnot(ncol(mat) == length(exposure))
   if (is.null(cl)) {
     f <- vapply(seq_len(nrow(mat)), function(i) {
       y <- mat[i, ]
-      c(fit_dispersion(y, exposure, eta, method)[c("mu", "disp", "disp_app", "hit_range", "boundary", "converged")], mean_ct = sum(y) / length(y), n_expr = sum(y > 0))
-    }, numeric(8))
+      c(fit_dispersion(y, exposure, method)[c("mu", "disp", "hit_range", "boundary", "converged")], mean_ct = sum(y) / length(y), n_expr = sum(y > 0))
+    }, numeric(7))
     mu <- f["mu", ]; disp <- f["disp", ]
     return(data.frame(DISP = disp, MU = mu, MEAN_CT = f["mean_ct", ], N_EXPR = f["n_expr", ], FANO = 1 + mu * disp, CV = sqrt(disp + 1 / mu),
-                      BSIZE = mu * disp, DISP_APP = f["disp_app", ], HIT_RANGE = f["hit_range", ], BOUNDARY = f["boundary", ], CONVERGED = f["converged", ],
+                      BSIZE = mu * disp, HIT_RANGE = f["hit_range", ], BOUNDARY = f["boundary", ], CONVERGED = f["converged", ],
                       row.names = rownames(mat)))
   }
   needed <- character(); todo <- "fit_counts_offset"
@@ -792,7 +792,7 @@ fit_counts_offset <- function(mat, exposure, cl = NULL, eta = 0, method = c("NB"
   chunk_id   <- cut(seq_len(nrow(mat)), length(cl), labels = FALSE)
   mat_chunks <- split.data.frame(mat, chunk_id)
   parallel::clusterExport(cl, needed, envir = globalenv())
-  fit_chunks <- parallel::clusterMap(cl, fit_counts_offset, mat = mat_chunks, MoreArgs = list(exposure = exposure, eta = eta, method = method), SIMPLIFY = FALSE, USE.NAMES = FALSE)
+  fit_chunks <- parallel::clusterMap(cl, fit_counts_offset, mat = mat_chunks, MoreArgs = list(exposure = exposure, method = method), SIMPLIFY = FALSE, USE.NAMES = FALSE)
   ## unname() before rbind() keeps the gene row names unprefixed by the chunk labels.
   do.call(rbind, unname(fit_chunks))
 }
@@ -811,7 +811,7 @@ gene_fit_status <- function(g, fits) {
   out
 }
 
-## var_ratio_gene: the cost of the ratio mean for gene g in one group (Methods: Estimating mu). The ratio estimate mu-hat = sum(y) / sum(O) has variance
+## var_ratio_gene: the cost of the ratio mean for gene g in one group (Methods: Estimating mu and phi). The ratio estimate mu-hat = sum(y) / sum(O) has variance
 ## sum M (1 + phi M) / (sum O)^2, and the NB maximum likelihood mean mu-tilde about mu^2 / sum(M / (1 + phi M)), so at the fitted M_i = O_i mu and phi
 ##   Var(mu-hat) / Var(mu-tilde) = sum M (1 + phi M) sum M / (1 + phi M) / (sum M)^2,
 ## at least one (Cauchy-Schwarz) and at most the cap N sum O^2 / (sum O)^2 = 1 + CV^2(O), the population CV of the group's offsets (the two sums run in the
@@ -906,17 +906,14 @@ zero_fail_frac <- function(x) if (length(x)) mean(!is.finite(x) | x == 0) else N
 ## hybrid cells, from which analysis.R (Section 2.1) forms the hybrid term A and the parental term B of each partition fraction; the bootstrap covariance
 ## between the two hybrid alleles; and the fraction of replicates at a zero dispersion or failed in each dataset (zero_<dataset>, zero_fail_frac()), from
 ## which analysis.R decides which genes are resolved in every group for the pooled gamma of the dispersion, kinetic balance and burst size. HYB.SC and HYB.SE
-## are refit on the SAME resampled cell indices in each replicate because the two alleles are measured in the same cells. etas gives the split variance of
-## every cell of each dataset (0 for a parent, eta_Hc or eta_He of split_eta() in the hybrid cells' column order for an allele), and each refit subtracts the
-## split bias of its resampled cells (fit_dispersion(eta)), so the pilot allele dispersions carry the same library split correction as every other allele fit
-## and the bootstrap replicates of boot_contrasts_one(). The RNG is seeded from a hash of
+## are refit on the SAME resampled cell indices in each replicate because the two alleles are measured in the same cells, each on its own genome's library
+## offsets, as every allele fit and the bootstrap replicates of boot_contrasts_one() are. The RNG is seeded from a hash of
 ## the gene's own name, so each gene's draws depend only on its name and results are identical for any gene chunking or core count. The hash is a rolling
 ## polynomial over the character codes (h <- (131 * h + code) mod 2^31 - 1, a prime), so the order of the characters matters and the values spread over the
 ## 31-bit seed space; it runs in double precision, where every intermediate stays below 2^53 and is exact.
-pilot_split_se_one <- function(g, B, expos, mats, etas, seed) {
-  stopifnot(is.character(g), length(g) == 1, nzchar(g), is.numeric(seed), length(seed) == 1, is.finite(seed), is.list(etas),
-            all(c("MIX.SC", "MIX.SE", "HYB.SC", "HYB.SE") %in% names(etas)),
-            all(vapply(c("MIX.SC", "MIX.SE", "HYB.SC", "HYB.SE"), function(k) length(etas[[k]]) %in% c(1, length(expos[[k]])), logical(1))))
+pilot_split_se_one <- function(g, B, expos, mats, seed) {
+  stopifnot(is.character(g), length(g) == 1, nzchar(g), is.numeric(seed), length(seed) == 1, is.finite(seed),
+            all(c("MIX.SC", "MIX.SE", "HYB.SC", "HYB.SE") %in% names(expos)), all(c("MIX.SC", "MIX.SE", "HYB.SC", "HYB.SE") %in% names(mats)))
   h <- 0
   for (code in utf8ToInt(g)) h <- (131 * h + code) %% 2147483647
   seed_g <- (seed + h) %% 2147483647
@@ -927,7 +924,7 @@ pilot_split_se_one <- function(g, B, expos, mats, etas, seed) {
   with_local_seed(seed_g, for (b in seq_len(B)) {
     ix <- list(MIX.SC = sample.int(n.p.sc, n.p.sc, replace = TRUE), MIX.SE = sample.int(n.p.se, n.p.se, replace = TRUE))
     ix$HYB.SC <- ix$HYB.SE <- sample.int(n.h, n.h, replace = TRUE)                # the two alleles share their resampled cells
-    f  <- lapply(setNames(grp, grp), function(k) .fit_one(mats[[k]][g, ix[[k]]], expos[[k]][ix[[k]]], .eta_at(etas[[k]], ix[[k]])))   # each cell keeps its split variance
+    f  <- lapply(setNames(grp, grp), function(k) .fit_one(mats[[k]][g, ix[[k]]], expos[[k]][ix[[k]]]))   # each cell keeps its own offset
     mu <- vapply(f, `[[`, numeric(1), "mu"); ph <- vapply(f, `[[`, numeric(1), "disp")
     logmu[b, ]  <- ifelse(is.finite(mu) & mu > 0, log(mu), NA_real_)
     logphi[b, ] <- ifelse(is.finite(ph) & ph > 0, log(ph), NA_real_)
@@ -986,8 +983,8 @@ split_indices_by_depth <- function(n, chi) {
 ##
 ## THE HYBRID ALLELES
 ## Every offset is a direct library-size factor (analysis.R Section 2): a parent's offset is its library over D, the median library of all cells, and each hybrid
-## allele's offset is the library of its own genome over D, L_Hc / D and L_He / D (Methods: Library split correction). A fitted allele mean is then a per-genome
-## rate on the parents' scale with no rescaling, and the allele dispersions carry the split correction (fit_dispersion(eta)). No fit of the summed counts enters
+## allele's offset is the library of its own genome over D, L_Hc / D and L_He / D (Methods: Hybrid allele offsets). A fitted allele mean is then a per-genome
+## rate on the parents' scale with no rescaling; given its allele library a count is binomial within it, so no split correction enters. No fit of the summed counts enters
 ## a contrast; HYB.COMB and the allele fits of all hybrid cells (HYB.SC, HYB.SE) are fitted for reporting and for the expression covariate log2 mu_H only.
 ##
 ## The suffixed modes are internal: they are the reported modes computed from the partitions chosen to balance the power of each quantity (Methods: Separate
@@ -1409,9 +1406,6 @@ mdisp_trend_fit <- function(fit, span = 0.5, n_grid = 200) {
 ## same cells. The parental contrast (total) uses the parents alone in every partition, and its correlation is cor_total.
 .MDCOR.MODES <- c("cis", "trans", "cis_n", "trans_n", "cis_k", "trans_k", "cis_z", "trans_z")
 
-## .eta_at: the split variances of the cells ix of a fit: eta itself when it is one value for every cell (0 for a parent), eta[ix] otherwise.
-.eta_at <- function(eta, ix) if (length(eta) > 1) eta[ix] else eta
-
 ## .scale_hyb: the shared shift applied to a named list of per-group dispersions: every hybrid-allele value divided by 2^log2_xi, the parents unchanged.
 .scale_hyb <- function(gv, log2_xi) {
   h <- startsWith(names(gv), "HY")
@@ -1430,10 +1424,8 @@ fit_group_values <- function(fits, g) list(mu = lapply(fits, function(f) f[g, "M
 ## boot_contrasts_one: one gene's bootstrap contrasts and sign-test p-values across all modes (the unit of work a cluster worker does). draws is a draw plan
 ## (make_draw_plan(): draw b is drawn from its own seed when it is used) or a list of pre-drawn index sets (make_draws()); either way the indices of a replicate
 ## are fixed before any fit, so replicates are independent: each replicate resamples each parent's cells and the undivided hybrid cells once, every hybrid cell
-## keeping its cis, trans and partition memberships. etas gives the split variance of every cell of every contrast dataset (a vector in the dataset's column
-## order for a hybrid allele, eta_Hc or eta_He of split_eta(), and 0 for a parent), so a resampled cell carries its own split variance and each replicate's
-## split correction is computed on its resampled cells (fit_dispersion(eta)). Every replicate refits every group with the observed estimators and corrections
-## and rebuilds every contrast from them (.all_contrasts()). A failed refit counts as a zero dispersion, because fits fail mainly where counts are low and the
+## keeping its cis, trans and partition memberships and its own offset in each dataset. Every replicate refits every group with the observed estimators and
+## rebuilds every contrast from them (.all_contrasts()). A failed refit counts as a zero dispersion, because fits fail mainly where counts are low and the
 ## noise is near the Poisson limit. A zero mean or dispersion is -Inf on the log2 scale in its group, so a log2 replicate is +-Inf with the side set by the
 ## group's weight lambda_r, and NaN (undefined) when both signs meet; raw alpha = 1 / phi and kappa = 1 / (mu phi^2) are infinite at phi = 0. Every replicate
 ## stays in the draws: the intervals are percentile intervals of the log2 or raw replicate values, one-sided or unbounded where infinite replicates reach a tail
@@ -1446,7 +1438,7 @@ fit_group_values <- function(fits, g) list(mu = lapply(fits, function(f) f[g, "M
 ## contrasts logical matrix of the contrasts the observed fits define (apply_gate()): a failed observed fit leaves no estimate, interval or p-value on any
 ## scale, and a zero observed estimate none on log2 and none for raw alpha or kappa.
 ## fs_<dataset>_fit, _bnd and _fail count the replicates whose dispersion refit of that dataset was fitted (phi > 0), on the boundary (phi = 0, from the zero
-## rule or from truncation after the split correction) or failed (no finite phi; counted as zero in the contrasts).
+## rule) or failed (no finite phi; counted as zero in the contrasts).
 ## shift is a vector of the shared shift log2 Xi at each gene's log2 mu_H, named by gene, from the curve fitted once on the observed data and held at that value in
 ## every replicate (Methods: Hybrid noise shift). The adjustment acts on contrasts: each hybrid-allele dispersion is multiplied by Xi^-1 when the shifted
 ## contrasts are formed (.scale_hyb()), and the stored group estimates are unchanged. This moves the log2 contrasts of the hybrid with the parents by -log2 Xi for
@@ -1468,10 +1460,10 @@ fit_group_values <- function(fits, g) list(mu = lapply(fits, function(f) f[g, "M
 ## errors fitted on the same cells (Methods Appendix F: zero for disjoint cells or a gamma expression factor, not otherwise): mdcor_<dataset> of log2 mu
 ## and log2 phi of each contrast group, and mdcor_<mode> of the log2 mean and log2 dispersion contrasts of the cis and trans modes of each partition
 ## (.MDCOR.MODES: the mean partition, then _n, _k and _z). The parental contrast is cor_total. Replicates with a zero or failed phi are left out.
-boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, methods = "NB", shift = NULL, family = c("all", "mean", "disp"), margin = NULL,
+boot_contrasts_one <- function(g, expos, fits, mats, draws, gates = NULL, methods = "NB", shift = NULL, family = c("all", "mean", "disp"), margin = NULL,
                                trend = NULL) {
   family <- match.arg(family)
-  stopifnot(all(methods %in% c("NB", "weighted")), "NB" %in% methods, is.list(etas), all(.CONTRAST.GROUPS %in% names(etas)),
+  stopifnot(all(methods %in% c("NB", "weighted")), "NB" %in% methods, all(.CONTRAST.GROUPS %in% names(expos)),
             is.null(shift) || (is.numeric(shift) && !is.null(names(shift))),
             is.null(margin) || (is.numeric(margin) && all(.CLASS.QUANTITIES %in% names(margin)) && all(is.finite(margin) & margin > 0)),
             inherits(draws, "draw_plan") || is.list(draws), !("weighted" %in% methods && family != "all"),
@@ -1496,10 +1488,9 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
   nas <- setNames(as.list(rep(NA_real_, length(grp_all))), grp_all)
   for (b in seq_len(B)) {
     d <- if (inherits(draws, "draw_plan")) plan_draw(draws, b) else draws[[b]]
-    ## Every dataset refit on the resample of its draw key (.DRAW.KEY) with its own offsets and split variances, so the two alleles of a resampled cell stay
-    ## paired and each replicate's split correction comes from its resampled cells.
+    ## Every dataset refit on the resample of its draw key (.DRAW.KEY) with its own offsets, so the two alleles of a resampled cell stay paired.
     if (fit_disp) {
-      f <- lapply(setNames(grp_all, grp_all), function(grp) { ix <- d[[.DRAW.KEY[[grp]]]]; .fit_one(mats[[grp]][g, ix], expos[[grp]][ix], .eta_at(etas[[grp]], ix)) })
+      f <- lapply(setNames(grp_all, grp_all), function(grp) { ix <- d[[.DRAW.KEY[[grp]]]]; .fit_one(mats[[grp]][g, ix], expos[[grp]][ix]) })
       gv.mu <- lapply(f, function(x) unname(x[["mu"]]))
       ph <- vapply(f, function(x) unname(x[["disp"]]), numeric(1))
       fs[, "fit"] <- fs[, "fit"] + (ph > 0 & is.finite(ph)); fs[, "bnd"] <- fs[, "bnd"] + (ph == 0 & is.finite(ph)); fs[, "fail"] <- fs[, "fail"] + !is.finite(ph)
@@ -1524,7 +1515,7 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
     if (!is.null(DA)) { sb <- .scale_hyb(gv.bf, log2_xi); DA[b, ] <- .all_contrasts(gv.mu, sb); SA[b, ] <- .all_signs(gv.mu, sb, DA[b, ]) }
     if (do_w) {
       gv.w <- lapply(setNames(grp_all, grp_all), function(grp) { ix <- d[[.DRAW.KEY[[grp]]]]
-        v <- unname(fit_dispersion(mats[[grp]][g, ix], expos[[grp]][ix], .eta_at(etas[[grp]], ix), "weighted")[["disp"]]); if (is.finite(v)) v else 0 })
+        v <- unname(fit_dispersion(mats[[grp]][g, ix], expos[[grp]][ix], "weighted")[["disp"]]); if (is.finite(v)) v else 0 })
       DW[b, ] <- .all_contrasts(gv.mu, gv.w)
     }
   }
@@ -1535,7 +1526,7 @@ boot_contrasts_one <- function(g, expos, fits, mats, draws, etas, gates = NULL, 
   om <- if (do_m) setNames(.all_contrasts(fv$mu, .trend_adjust(fv$mu, fv$disp, trend))[mcols], mnames) else NULL
   if (!is.null(log2_xi)) oa <- .all_contrasts(fv$mu, .scale_hyb(fv$disp, log2_xi))
   if (do_w) {
-    fw <- lapply(setNames(grp_all, grp_all), function(grp) unname(fit_dispersion(mats[[grp]][g, ], expos[[grp]], etas[[grp]], "weighted")[["disp"]]))
+    fw <- lapply(setNames(grp_all, grp_all), function(grp) unname(fit_dispersion(mats[[grp]][g, ], expos[[grp]], "weighted")[["disp"]]))
     ow <- .all_contrasts(fv$mu, fw)
   }
   out <- list(gene = g, n_boot = B)
@@ -1943,7 +1934,7 @@ state_scores <- function(g, mats, state) {
 }
 
 ## cond_contrasts_one: one gene's state-conditioned contrasts with their bootstrap, the unit of work of gene_cond.R. Every replicate of draws (the same
-## resamples as the reported bootstrap, make_draws()) refits every group twice with the NB estimator and the split variances of its resampled cells (etas, as in
+## resamples as the reported bootstrap, make_draws()) refits every group twice with the NB estimator on the offsets of its resampled cells (as in
 ## boot_contrasts_one()), without and with the gene's program score in the mean (state_scores(), fit_dispersion(z = )), and builds every contrast from each set of
 ## fits (.all_contrasts()). Resampled cells keep their scores. For every quantity of .COND.QUANTITIES and every reporting mode the output holds the conditioned
 ## estimate with its SE and 95% percentile interval (c<quantity>_<mode>_est, _se, _lo, _hi) and the paired change, unconditioned minus conditioned, with its
@@ -1952,10 +1943,10 @@ state_scores <- function(g, mats, state) {
 ## Xi, so the flags of the shifted calls read the conditioned shifted contrasts. A failed refit counts as a zero dispersion, and zeros enter the log2 draws as
 ## +-Inf, as in the reported bootstrap. Per group: cslope_<dataset>, the observed log2 change of the gene's mean per log2 unit of program score (tau, Methods
 ## Appendix E). gates sets the contrasts the fits do not define to NA (apply_gate() with .COND.GATE). The conditioned contrasts are estimated, not tested.
-cond_contrasts_one <- function(g, expos, mats, draws, etas, state, gates = NULL, shift = NULL) {
+cond_contrasts_one <- function(g, expos, mats, draws, state, gates = NULL, shift = NULL) {
   is_plan <- inherits(draws, "draw_plan")
   B <- if (is_plan) draws$B else length(draws)
-  stopifnot(is.list(etas), all(.CONTRAST.GROUPS %in% names(etas)), is_plan || is.list(draws), B >= 3, is.null(shift) || (is.numeric(shift) && !is.null(names(shift))))
+  stopifnot(all(.CONTRAST.GROUPS %in% names(expos)), is_plan || is.list(draws), B >= 3, is.null(shift) || (is.numeric(shift) && !is.null(names(shift))))
   grp_all <- .CONTRAST.GROUPS; cn <- .ALL.CONTRAST.NAMES
   log2_xi <- if (is.null(shift)) NULL else if (g %in% names(shift)) unname(shift[[g]]) else NA_real_
   zs <- state_scores(g, mats, state)
@@ -1966,17 +1957,17 @@ cond_contrasts_one <- function(g, expos, mats, draws, etas, state, gates = NULL,
     d <- if (is_plan) plan_draw(draws, b) else draws[[b]]
     fu <- fc <- vector("list", length(grp_all)); names(fu) <- names(fc) <- grp_all
     for (grp in grp_all) {
-      ix <- d[[.DRAW.KEY[[grp]]]]; y <- mats[[grp]][g, ix]; e <- expos[[grp]][ix]; et <- .eta_at(etas[[grp]], ix)
-      fu[[grp]] <- .fit_one(y, e, et)
-      fc[[grp]] <- fit_dispersion(y, e, et, "NB", z = zs[[grp]][ix])
+      ix <- d[[.DRAW.KEY[[grp]]]]; y <- mats[[grp]][g, ix]; e <- expos[[grp]][ix]
+      fu[[grp]] <- .fit_one(y, e)
+      fc[[grp]] <- fit_dispersion(y, e, "NB", z = zs[[grp]][ix])
     }
     mu_u <- lapply(fu, function(x) unname(x[["mu"]])); mu_c <- lapply(fc, function(x) unname(x[["mu"]]))
     D$u[b, ] <- .all_contrasts(mu_u, zero_fail(fu)); D$c[b, ] <- .all_contrasts(mu_c, zero_fail(fc))
     if (!is.null(log2_xi)) { D$ua[b, ] <- .all_contrasts(mu_u, .scale_hyb(zero_fail(fu), log2_xi)); D$ca[b, ] <- .all_contrasts(mu_c, .scale_hyb(zero_fail(fc), log2_xi)) }
   }
   ## The observed fits of the full data, without and with the covariate
-  ou <- lapply(setNames(grp_all, grp_all), function(grp) .fit_one(mats[[grp]][g, ], expos[[grp]], etas[[grp]]))
-  oc <- lapply(setNames(grp_all, grp_all), function(grp) fit_dispersion(mats[[grp]][g, ], expos[[grp]], etas[[grp]], "NB", z = zs[[grp]]))
+  ou <- lapply(setNames(grp_all, grp_all), function(grp) .fit_one(mats[[grp]][g, ], expos[[grp]]))
+  oc <- lapply(setNames(grp_all, grp_all), function(grp) fit_dispersion(mats[[grp]][g, ], expos[[grp]], "NB", z = zs[[grp]]))
   obs_of <- function(f, a) { ph <- lapply(f, function(x) unname(x[["disp"]])); .all_contrasts(lapply(f, function(x) unname(x[["mu"]])), if (a) .scale_hyb(ph, log2_xi) else ph) }
   obs <- list(u = obs_of(ou, FALSE), c = obs_of(oc, FALSE))
   if (!is.null(log2_xi)) { obs$ua <- obs_of(ou, TRUE); obs$ca <- obs_of(oc, TRUE) }
@@ -2004,12 +1995,13 @@ cond_contrasts_one <- function(g, expos, mats, draws, etas, state, gates = NULL,
 ## 16. PLOIDY SHIFT AND DROPOUT CHECKS (Sections 2.6 and 2.7; Methods Appendix D)
 ## ============================================================
 
-## ploidy_components(yc, ye, oc, oe, eta): the two-allele decomposition of the hybrid's noise and the ploidy shift (Methods Appendix D). yc and ye are genes x
-## cells counts of the Hc and He alleles in the same cells, oc and oe their allele offsets L_Hc / D and L_He / D, and eta the split variances of those cells
-## (split_eta()). Each allele's mean rate is the ratio of sums mu-hat = sum(y) / sum(O), and its scaled count y / (O mu-hat) has mean one. The cell averages
-##   zeta*_Hc = mean(y_c (y_c - 1) / (O_c mu_c)^2),   zeta*_He likewise,   zeta*_x = mean(y_c y_e / (O_c O_e mu_c mu_e))
-## estimate the second moments of the expression factors, E[z_Hc^2] = E[z_He^2] = 1 + phi_H and E[z_Hc z_He] = 1 + sigma2_v, times the split factors
-## 1 + 3 eta-bar_Hc, 1 + 3 eta-bar_He and 1 + eta-bar_x; dividing by them gives the corrected moments, and
+## ploidy_components(yc, ye, oc, oe): the two-allele decomposition of the hybrid's noise and the ploidy shift (Methods Appendix D). yc and ye are genes x
+## cells counts of the Hc and He alleles in the same cells, and oc and oe their allele offsets L_Hc / D and L_He / D. Each allele's mean rate is the ratio of
+## sums mu-hat = sum(y) / sum(O), and its scaled count y / (O mu-hat) has mean one. The cell averages
+##   zeta_Hc = mean(y_c (y_c - 1) / (O_c mu_c)^2),   zeta_He likewise,   zeta_x = mean(y_c y_e / (O_c O_e mu_c mu_e))
+## estimate the second moments of the expression factors, E[z_Hc^2] = E[z_He^2] = 1 + phi_H and E[z_Hc z_He] = 1 + sigma2_v. Given the two allele libraries the
+## two counts are binomial within separate libraries, so the cross moment needs no split correction; the squared moments carry the finite-library factor
+## 1 - 1 / L of each allele library, which is reported, not corrected (finite_library_floor()). Then
 ##   sigma2_v = zeta_x - 1 (extrinsic: the allele covariance),   sigma2_q = (zeta_Hc + zeta_He) / 2 - zeta_x (intrinsic),
 ## each truncated at zero. With c_share = sum(y_c) / sum(y_c + y_e), the Hc share of the summed counts (the document's c), and
 ## omega = sigma2_q / (sigma2_v + sigma2_q):
@@ -2017,22 +2009,20 @@ cond_contrasts_one <- function(g, expos, mats, draws, etas, state, gates = NULL,
 ##   Lambda_raw = 2 c_share (1 - c_share) sigma2_q           the same fall on the raw scale.
 ## Returns a data frame, one row per gene, of c_share, sigma2_v and sigma2_q (the extrinsic and intrinsic variances), omega, Lambda, Lambda_raw and good (both allele means positive); genes that are not good
 ## have NA components. Genes are processed in blocks so the scaled-count matrices stay small.
-ploidy_components <- function(yc, ye, oc, oe, eta, block = 500) {
-  stopifnot(identical(dim(yc), dim(ye)), ncol(yc) == length(oc), length(oc) == length(oe), all(oc > 0), all(oe > 0),
-            all(c("Hc", "He", "x") %in% names(eta)), length(eta$Hc) == length(oc))
+ploidy_components <- function(yc, ye, oc, oe, block = 500) {
+  stopifnot(identical(dim(yc), dim(ye)), ncol(yc) == length(oc), length(oc) == length(oe), all(oc > 0), all(oe > 0), is.numeric(block), block >= 1)
   n_g <- nrow(yc)
   nm <- c("c_share", "sigma2_v", "sigma2_q", "omega", "Lambda", "Lambda_raw")
   out <- matrix(NA_real_, n_g, length(nm), dimnames = list(rownames(yc), nm))
-  f_c <- 1 + 3 * mean(eta$Hc); f_e <- 1 + 3 * mean(eta$He); f_x <- 1 + mean(eta$x)
   for (rows in split(seq_len(n_g), ceiling(seq_len(n_g) / block))) {
     a <- yc[rows, , drop = FALSE]; b <- ye[rows, , drop = FALSE]
     mc <- rowSums(a) / sum(oc); me <- rowSums(b) / sum(oe)
     ok <- mc > 0 & me > 0
     mc[!ok] <- 1; me[!ok] <- 1                                    # placeholders; these rows are set to NA below
     sa <- sweep(a, 2, oc, "/") / mc; sb <- sweep(b, 2, oe, "/") / me          # scaled counts y / (O mu), mean one
-    zeta_c <- rowMeans(sweep(a * (a - 1), 2, oc^2, "/")) / mc^2 / f_c
-    zeta_e <- rowMeans(sweep(b * (b - 1), 2, oe^2, "/")) / me^2 / f_e
-    zeta_x <- rowMeans(sa * sb) / f_x
+    zeta_c <- rowMeans(sweep(a * (a - 1), 2, oc^2, "/")) / mc^2
+    zeta_e <- rowMeans(sweep(b * (b - 1), 2, oe^2, "/")) / me^2
+    zeta_x <- rowMeans(sa * sb)
     sv <- pmax(zeta_x - 1, 0); sq <- pmax(0.5 * (zeta_c + zeta_e) - zeta_x, 0)
     c_share <- rowSums(a) / (rowSums(a) + rowSums(b)); wt <- 2 * c_share * (1 - c_share)
     om <- ifelse(sv + sq > 0, sq / (sv + sq), NA_real_)
@@ -2052,7 +2042,7 @@ nb_dropout_aic <- function(y, expo) {
   stopifnot(is.numeric(y), is.numeric(expo), length(y) == length(expo), all(expo > 0))
   out <- c(ll_nb = NA_real_, ll_zinb = NA_real_, pi = NA_real_, dAIC = NA_real_)
   if (sum(y) == 0 || length(y) < 3) return(out)
-  f0 <- fit_dispersion(y, expo, 0, "NB")
+  f0 <- fit_dispersion(y, expo, "NB")
   lphi0 <- log(max(f0[["disp"]], exp(LOG.PHI.RANGE[[1]])))
   lo <- c(-Inf, LOG.PHI.RANGE[[1]]); hi <- c(Inf, LOG.PHI.RANGE[[2]])
   z0 <- y == 0
@@ -2863,7 +2853,7 @@ gene_reliability <- function(fits, genes) {
 ## Pearson residuals (y - mu*e) / sqrt(mu*e + phi*(mu*e)^2) from the offset NB fit, genes x cells.
 ## The exposure offset removes depth and the NB SD puts genes on a common variance scale, so
 ## correlations between residuals reflect co-fluctuation. Non-finite entries (zero fitted mean) are set to 0. The variance
-## uses the fitted DISP, which for a hybrid allele carries the split correction; a missing DISP (failed fit) is treated as 0, the Poisson variance.
+## uses the fitted DISP; a missing DISP (failed fit) is treated as 0, the Poisson variance.
 nb_residuals <- function(mat, exposure, fit) {
   fitted <- outer(fit$MU, exposure)
   v <- fitted + fitted^2 * ifelse(is.finite(fit$DISP), fit$DISP, 0)
@@ -4444,17 +4434,16 @@ within_between_decomp <- function(mat, expo, clusters, min_cells = 2) {
 ## cluster_phi_table: every gene's dispersion in one group fitted twice on the same cells with the pipeline's estimator, with one mean for all cells (phi) and
 ## with one mean per cell cluster and a shared dispersion (phi_clust, fit_dispersion(cluster = )), so the two differ only by the clusters' mean differences.
 ## With an expression factor that is a cluster level c_k times a within-cluster factor of variance phi_clust, phi = (1 + Var c)(1 + phi_clust) - 1, and
-## share = 1 - phi_clust / phi is the part of phi the cluster means carry. mat is genes x cells, expo the cells' offsets, cluster one label per cell and eta
-## the cells' split variances (0 for a parent), so a hybrid allele carries the split correction in both fits. share is NA when phi is not positive or
+## share = 1 - phi_clust / phi is the part of phi the cluster means carry. mat is genes x cells, expo the cells' offsets (a hybrid allele's own genome library
+## over D) and cluster one label per cell. share is NA when phi is not positive or
 ## phi_clust failed, 1 when phi_clust is 0, and below 0 when the cluster means explain less than the K - 1 extra mean parameters cost the adjusted likelihood.
 ## Returns one row per gene: gene, phi, phi_clust, n_clusters (clusters with counts) and share.
-cluster_phi_table <- function(mat, expo, cluster, eta = 0) {
-  stopifnot(ncol(mat) == length(expo), is.numeric(expo), all(is.finite(expo) & expo > 0), length(cluster) == ncol(mat), !anyNA(cluster),
-            is.numeric(eta), length(eta) %in% c(1, ncol(mat)), all(is.finite(eta) & eta >= 0))
+cluster_phi_table <- function(mat, expo, cluster) {
+  stopifnot(ncol(mat) == length(expo), is.numeric(expo), all(is.finite(expo) & expo > 0), length(cluster) == ncol(mat), !anyNA(cluster))
   f <- vapply(seq_len(nrow(mat)), function(i) {
     y <- as.numeric(mat[i, ])
-    b <- fit_dispersion(y, expo, eta, "NB", cluster = cluster)
-    c(phi = fit_dispersion(y, expo, eta, "NB")[["disp"]], phi_clust = b[["disp"]], n_clusters = b[["n_clusters"]])
+    b <- fit_dispersion(y, expo, "NB", cluster = cluster)
+    c(phi = fit_dispersion(y, expo, "NB")[["disp"]], phi_clust = b[["disp"]], n_clusters = b[["n_clusters"]])
   }, numeric(3))
   ok <- is.finite(f["phi", ]) & f["phi", ] > 0 & is.finite(f["phi_clust", ])
   data.frame(gene = rownames(mat), phi = f["phi", ], phi_clust = f["phi_clust", ], n_clusters = f["n_clusters", ],

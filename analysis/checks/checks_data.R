@@ -1,8 +1,7 @@
 ###############################################################
 ### checks_data.R
-### Data checks of the methods document (docs/methods.md), one block per check ID: A3, A5, A7 (data arm), A8, A11, B1, B2 (data arm), B6, C1, C2, C3, C6,
-### D9, E4, F1(b, c), F5 and G1, and a local bootstrap of a gene subsample for A4, A6, C7, D8 and F5_routes (D8 compares the split correction recomputed on
-### each replicate's resampled cells with the correction left out).
+### Data checks of the methods document (docs/methods.md), one block per check ID: A3, A5, A7 (data arm), A8, A11, B1, B2 (data arm), C1, C2, C3, C6,
+### D9, E4, F1(b, c), F5 and G1, and a local bootstrap of a gene subsample for A4, A6, C7 and F5_routes.
 ### Reads the Section 1 and Section 2 checkpoints (results/checkpoints/section1_checkpoint.rda, section2_checkpoint.rda); a check whose inputs are
 ### missing is recorded as "not run" with the reason. The checks that read the bootstrap outputs (C3, D9) use the
 ### cluster results already merged into the Section 2 checkpoint (BOOT.CONTRASTS, PR); the local bootstrap needs no cluster output.
@@ -22,7 +21,7 @@ have1 <- file.exists(ckpt_path(1)); have2 <- file.exists(ckpt_path(2))
 if (have1) { CK1.ENV <- new.env(); load(ckpt_path(1), envir = CK1.ENV) }
 if (have2) load(ckpt_path(2))
 if (!have2) {
-  for (id in c("A3", "A5", "A7_data", "A8", "A11", "B1", "B2_data", "B6", "C1", "C2", "C3", "C6", "D9", "E4", "F1_data", "F5", "G1", "A4_data", "A6", "C7_data", "D8", "F5_routes"))
+  for (id in c("A3", "A5", "A7_data", "A8", "A11", "B1", "B2_data", "C1", "C2", "C3", "C6", "D9", "E4", "F1_data", "F5", "G1", "A4_data", "A6", "C7_data", "F5_routes"))
     check_save(id, NULL, "not run", headline = "the Section 2 checkpoint is missing; run analysis.R Sections 1 and 2 first", script = CHECK.SCRIPT)
   stop("checks_data.R needs the Section 2 checkpoint")
 }
@@ -30,21 +29,21 @@ FIT.GROUPS <- names(SPLIT.FITS)
 SUB.GENES  <- with_local_seed(SEED.CHECKS, sample(GENES, min(N.CHECK.GENES, length(GENES))))
 
 ##############################################################################
-## A3. Fits whose maximum reaches either end of the search range (Methods: Estimating phi)
-# LOG.PHI.RANGE c(-15, 4) spans phi from exp(-15) = 3.06e-7 to exp(4) = 54.6. A fit at the lower end has phi-hat near 3e-7 (the boundary rule sends
-# phi = 0 fits to the boundary instead, with HIT_RANGE 0), one at the upper end phi-hat near 55.
+## A3. Fits whose maximum reaches either end of the search range (Methods: Estimating mu and phi)
+# LOG.PHI.RANGE c(-15, 4) spans phi from exp(-15) = 3.06e-7 to exp(4) = 54.6. A fit at the lower end has phi-hat near 3e-7 (the comparison with the
+# likelihood at zero sends phi = 0 fits to the boundary instead, with HIT_RANGE 0), one at the upper end phi-hat near 55.
 A3 <- list()
 for (k in FIT.GROUPS) {
   f <- SPLIT.FITS[[k]]; hit <- f$HIT_RANGE %in% 1
-  A3[[k]] <- data.frame(dataset = k, genes = nrow(f), hit_range = sum(hit), lower_end = sum(hit & f$DISP_APP < 1e-5, na.rm = TRUE), upper_end = sum(hit & f$DISP_APP > 1, na.rm = TRUE),
-                        phi_zero = sum(f$DISP_APP %in% 0), row.names = NULL)
+  A3[[k]] <- data.frame(dataset = k, genes = nrow(f), hit_range = sum(hit), lower_end = sum(hit & f$DISP < 1e-5, na.rm = TRUE), upper_end = sum(hit & f$DISP > 1, na.rm = TRUE),
+                        phi_zero = sum(f$DISP %in% 0), row.names = NULL)
 }
 A3 <- do.call(rbind, A3)
-check_save("A3", A3, "run", headline = sprintf("%s: %d at the lower end, %d at the upper end (of %d; %d at phi = 0 by the slope rule)", A3$dataset, A3$lower_end, A3$upper_end, A3$genes, A3$phi_zero),
+check_save("A3", A3, "run", headline = sprintf("%s: %d at the lower end, %d at the upper end (of %d; %d at phi = 0, the boundary)", A3$dataset, A3$lower_end, A3$upper_end, A3$genes, A3$phi_zero),
            mc_error = "exact counts", script = CHECK.SCRIPT)
 
 ##############################################################################
-## A5. Variance ratio of the ratio mean to the NB maximum likelihood mean, against the cap 1 + CV^2(O) (Methods: Estimating mu)
+## A5. Variance ratio of the ratio mean to the NB maximum likelihood mean, against the cap 1 + CV^2(O) (Methods: Estimating mu and phi)
 A5.GROUPS <- c("MIX.SC", "MIX.SE", "HYB.SC", "HYB.SE", "HYB.COMB")
 A5 <- list()
 for (k in A5.GROUPS) {
@@ -138,9 +137,9 @@ if (is.null(A11$summary)) check_save("A11", NULL, "not run", headline = "count m
              mc_error = sprintf("%d null draws per gene; binomial SE of a 5%% share %.3f", A11.SIM, A11$summary$share_p05_se[1]), script = CHECK.SCRIPT)
 
 ##############################################################################
-## B1. Binomial sampling and independence of the observed share (Methods: Library split correction)
+## B1. Binomial sampling and independence of the observed share (Methods: Hybrid allele offsets)
 # Within a library bin Var(s-hat) = sigma2_s + E[s (1 - s) / L], so regressing the bin variance on 1 / L-bar gives slope s-bar (1 - s-bar) and intercept sigma2_s.
-# The split correction rests on this binomial split. HYB.SC, HYB.SE and S.HAT are in the depth order of Section 2.
+# The conditioning of each allele fit on its own genome's library rests on this binomial split. HYB.SC, HYB.SE and S.HAT are in the depth order of Section 2.
 HYB.LIB.CK <- colSums(HYB.SC) + colSums(HYB.SE)
 stopifnot(isTRUE(all.equal(S.HAT, colSums(HYB.SC) / HYB.LIB.CK)))
 VAR.S.CK <- max(var(S.HAT) - mean(S.HAT * (1 - S.HAT) / (HYB.LIB.CK - 1)), 0)      # law of total variance, binomial term with L - 1
@@ -162,8 +161,8 @@ check_save("B1", B1, "run",
 ##############################################################################
 ## B2 (data arm). The binomial split against a split-half estimate of sigma2_s
 # Splitting each cell's UMIs at random into two halves gives two shares that, given s_i, are independent binomial estimates of it, so their covariance
-# across cells estimates sigma2_s without the binomial correction. Agreement with the law of total variance estimate (B1) supports the binomial split, whose
-# per-cell variances eta (split_eta()) the split correction uses. The bootstrap interval of the law of total variance estimate is given beside it.
+# across cells estimates sigma2_s without the binomial correction. Agreement with the law of total variance estimate (B1) supports the binomial split. The
+# bootstrap interval of the law of total variance estimate is given beside it.
 B2D <- with_local_seed(SEED.CHECKS + 2, local({
   L <- HYB.LIB.CK; Lc <- round(S.HAT * L); n <- length(L)
   bs <- vapply(seq_len(2000), function(b) { ix <- sample.int(n, n, TRUE); var(S.HAT[ix]) - mean(S.HAT[ix] * (1 - S.HAT[ix]) / (L[ix] - 1)) }, numeric(1))
@@ -172,25 +171,13 @@ B2D <- with_local_seed(SEED.CHECKS + 2, local({
     c1 <- rbinom(n, Lc, 0.5); e1 <- rbinom(n, L - Lc, 0.5); ok <- c1 + e1 > 0 & (L - c1 - e1) > 0
     half[b] <- cov((c1 / (c1 + e1))[ok], ((Lc - c1) / (L - c1 - e1))[ok])
   }
-  list(var_s_ltv = VAR.S.CK, var_s_ltv_ci = quantile(bs, c(0.025, 0.975)), median_eta_Hc = median(SPLIT.ETA$Hc), median_eta_He = median(SPLIT.ETA$He),
+  list(var_s_ltv = VAR.S.CK, var_s_ltv_ci = quantile(bs, c(0.025, 0.975)),
        var_s_split_half = mean(half), var_s_split_half_mc_se = sd(half) / sqrt(length(half)), var_s_split_half_sd_one_split = sd(half))
 }))
 check_save("B2_data", B2D, "run",
            headline = c(sprintf("sigma2_s: law of total variance %.3g (95%% bootstrap interval %.3g to %.3g), split-half covariance %.3g (SD of one split %.2g)", B2D$var_s_ltv,
-                                B2D$var_s_ltv_ci[1], B2D$var_s_ltv_ci[2], B2D$var_s_split_half, B2D$var_s_split_half_sd_one_split),
-                        sprintf("median split variance eta_Hc %.3g, eta_He %.3g", B2D$median_eta_Hc, B2D$median_eta_He)),
+                                B2D$var_s_ltv_ci[1], B2D$var_s_ltv_ci[2], B2D$var_s_split_half, B2D$var_s_split_half_sd_one_split)),
            mc_error = sprintf("2000 bootstrap replicates; split-half mean of 200 splits, MC SE %.2g", B2D$var_s_split_half_mc_se), script = CHECK.SCRIPT)
-
-##############################################################################
-## B6. Genes whose fit the split correction truncates at zero
-B6 <- list()
-for (k in FIT.GROUPS) {
-  f <- SPLIT.FITS[[k]]
-  B6[[k]] <- data.frame(dataset = k, truncated_by_correction = sum(f$DISP %in% 0 & f$DISP_APP > 0, na.rm = TRUE), row.names = NULL)
-}
-B6 <- do.call(rbind, B6)
-check_save("B6", B6, "run", headline = sprintf("%s: truncated to zero by the correction %d", B6$dataset, B6$truncated_by_correction),
-           mc_error = "exact counts", script = CHECK.SCRIPT)
 
 ##############################################################################
 ## C1. Partition fractions and sizes (Methods: Estimating partition fractions)
@@ -204,7 +191,7 @@ C2 <- with_local_seed(SEED.CHECKS + 12, local({
   n <- ncol(HYB.SC); fr <- c(0.25, 0.5, 0.75, 1)
   subs <- lapply(fr, function(f) sort(sample.int(n, round(f * n)))); boot <- lapply(subs, function(s) lapply(seq_len(100), function(b) sample.int(length(s), length(s), TRUE)))
   V <- mclapply(SUB.GENES[seq_len(min(100, length(SUB.GENES)))], subsample_cis_var_gene, yc = HYB.SC, ye = HYB.SE, expos = list(HYB.SC = EXPO.HYB.SC, HYB.SE = EXPO.HYB.SE),
-                eta = list(HYB.SC = SPLIT.ETA$Hc, HYB.SE = SPLIT.ETA$He), subs = subs, boot = boot, mc.cores = CORES)
+                subs = subs, boot = boot, mc.cores = CORES)
   slopes <- matrix(NA_real_, length(V), 2, dimnames = list(NULL, c("mean", "disp")))
   for (j in seq_along(V)) for (q in c("mean", "disp")) {
     v <- V[[j]][, paste0("var_", q)]
@@ -290,8 +277,7 @@ check_save("F1_data", F1D, "run", headline = sprintf("%s: converged %.4f, bounda
 
 ##############################################################################
 ## F5. Predicted ploidy shift Lambda-hat against the observed log2(phi_H / phi_sum) (Appendix D)
-# phi_H is the geometric mean of the two split-corrected allele dispersions and phi_sum the dispersion of the summed counts (fitted for reporting only, without a
-# split correction, since the summed counts need no split).
+# phi_H is the geometric mean of the two allele dispersions and phi_sum the dispersion of the summed counts (fitted for reporting only).
 F5 <- local({
   phiH <- sqrt(SPLIT.FITS$HYB.SC[GENES, "DISP"] * SPLIT.FITS$HYB.SE[GENES, "DISP"]); obs <- log2(phiH / SPLIT.FITS$HYB.COMB[GENES, "DISP"]); pred <- PLOIDY.COMP[GENES, "Lambda"]
   ok <- is.finite(obs) & is.finite(pred); fit <- lm(obs[ok] ~ pred[ok])
@@ -302,37 +288,32 @@ check_save("F5", F5, "run", headline = sprintf("observed on predicted: slope %.3
 
 ##############################################################################
 ## G1. Every number the text quotes, regenerated from the pipeline
-# text is the value the Methods quote, NA where they quote none (the split quantities are reported here for the text to cite).
+# text is the value the Methods quote, NA where they quote none.
 G1 <- local({
   med_c <- median(GENE.TABLE$HYB.SC.disp[(GENE.TABLE$HYB.SC.info_ok & GENE.TABLE$HYB.SC.disp > 0) %in% TRUE])
   med_e <- median(GENE.TABLE$HYB.SE.disp[(GENE.TABLE$HYB.SE.info_ok & GENE.TABLE$HYB.SE.disp > 0) %in% TRUE])
   med_c_all <- median(SPLIT.FITS$HYB.SC$DISP, na.rm = TRUE); med_e_all <- median(SPLIT.FITS$HYB.SE$DISP, na.rm = TRUE)
-  bias_c <- median(SPLIT.FITS$HYB.SC$DISP_APP - SPLIT.FITS$HYB.SC$DISP, na.rm = TRUE); bias_e <- median(SPLIT.FITS$HYB.SE$DISP_APP - SPLIT.FITS$HYB.SE$DISP, na.rm = TRUE)
   nmin <- min(c(vapply(CONTRAST.EXPOS[c("MIX.SC", "MIX.SE", "HYB.SC")], length, integer(1)), PARTITION.REPORT$n_cis, PARTITION.REPORT$n_trans))
-  data.frame(quantity = c("s-bar-hat", "median eta_Hc", "median eta_He", "median phi Hc (phi > 0)", "median phi He (phi > 0)", "median phi Hc (all fits)", "median phi He (all fits)",
-                          "median phi* - phi Hc (split correction and truncation)", "median phi* - phi He (split correction and truncation)", "smallest group or partition (cells)"),
-             text = c(NA, NA, NA, NA, NA, NA, NA, NA, NA, 800),
-             pipeline = c(mean(S.HAT), median(SPLIT.ETA$Hc), median(SPLIT.ETA$He), med_c, med_e, med_c_all, med_e_all, bias_c, bias_e, nmin), row.names = NULL)
+  data.frame(quantity = c("s-bar-hat", "median phi Hc (phi > 0)", "median phi He (phi > 0)", "median phi Hc (all fits)", "median phi He (all fits)",
+                          "smallest group or partition (cells)"),
+             text = c(NA, NA, NA, NA, NA, 800),
+             pipeline = c(mean(S.HAT), med_c, med_e, med_c_all, med_e_all, nmin), row.names = NULL)
 })
 check_save("G1", G1, "run", headline = sprintf("%s: pipeline %.4g%s", G1$quantity, G1$pipeline, ifelse(is.na(G1$text), "", sprintf(" (text %g)", G1$text))),
            mc_error = "exact", script = CHECK.SCRIPT)
 
 ##############################################################################
-## Local bootstrap of a gene subsample: A4 (data), A6, C7 (data), D8 and F5_routes
+## Local bootstrap of a gene subsample: A4 (data), A6, C7 (data) and F5_routes
 # The indices are drawn first for every replicate (make_draws(), as in gene_boot: the undivided hybrid cells resampled once, each copy keeping its partition
 # memberships), so the hybrid partitions share their resampled cells. Beside the contrast datasets, the allele fits of all hybrid cells (HYB.SC, HYB.SE)
-# and the summed counts (HYB.COMB, refitted without a split correction, as the pipeline fits them) are refitted for A6 and F5_routes.
-# D8 refits each replicate twice from the same draws: with the split correction recomputed on the resampled cells (the pipeline) and without it (eta 0).
+# and the summed counts (HYB.COMB) are refitted for A6 and F5_routes.
 NCELLS.CK <- vapply(CONTRAST.EXPOS[names(.DRAW.KEY)], length, integer(1))
 DRAWS.CK <- make_draws(NCELLS.CK, N.CHECK.BOOT, SEED.CHECKS + 30, splits = list(HYC = SPLIT.IDX.MEAN$c, HYC.N = SPLIT.IDX.DISP$c, HYC.K = SPLIT.IDX.KBAL$c, HYC.Z = SPLIT.IDX.BSIZE$c))
 CK.GROUPS <- c(.CONTRAST.GROUPS, "HYB.SC", "HYB.SE", "HYB.COMB")
 MATS.CK <- lapply(setNames(CK.GROUPS, CK.GROUPS), function(k) as.matrix(CONTRAST.MATS[[k]][SUB.GENES, , drop = FALSE]))
-ETAS.CK <- SPLIT.FIT.ETAS[CK.GROUPS]
-BOOT.CK <- mclapply(SUB.GENES, data_boot_gene, mats = MATS.CK, expos = CONTRAST.EXPOS, etas = ETAS.CK, draws = DRAWS.CK, groups = CK.GROUPS, mc.cores = CORES)
-BOOT.CK.FIXED <- mclapply(SUB.GENES, data_boot_gene, mats = MATS.CK, expos = CONTRAST.EXPOS, etas = lapply(ETAS.CK, function(e) 0), draws = DRAWS.CK, groups = CK.GROUPS, mc.cores = CORES)
+BOOT.CK <- mclapply(SUB.GENES, data_boot_gene, mats = MATS.CK, expos = CONTRAST.EXPOS, draws = DRAWS.CK, groups = CK.GROUPS, mc.cores = CORES)
 CK.DATASETS <- c(.CONTRAST.GROUPS, "HYB.SC", "HYB.SE")      # the datasets whose own fits A4 and A6 summarize
 STATS.CK <- do.call(rbind, mclapply(BOOT.CK, boot_gene_stats, datasets = CK.DATASETS, mc.cores = CORES)); rownames(STATS.CK) <- SUB.GENES
-STATS.CK.FIXED <- do.call(rbind, mclapply(BOOT.CK.FIXED, boot_gene_stats, datasets = CK.DATASETS, mc.cores = CORES)); rownames(STATS.CK.FIXED) <- SUB.GENES
 A4D <- list(within = col_quartiles(STATS.CK, grep("^cor_mu_phi_(raw|log2)\\.", colnames(STATS.CK))), contrasts = col_quartiles(STATS.CK, grep("^cor_dmu_dphi_", colnames(STATS.CK))))
 check_save("A4_data", A4D, "run",
            headline = c(sprintf("within-group cor(mu, phi) raw: median over datasets of gene medians %.3f (range %.3f to %.3f)", median(A4D$within[grepl("raw", rownames(A4D$within)), 2]),
@@ -345,19 +326,10 @@ check_save("A6", A6, "run", headline = sprintf("%s: median %.3f (IQR %.3f to %.3
 C7D <- col_quartiles(STATS.CK, c("cor_mu_Hc_phi_He_kbal", "cor_mu_He_phi_Hc_kbal", "cor_mu_Hc_phi_He_bsize", "cor_mu_He_phi_Hc_bsize"))
 check_save("C7_data", C7D, "run", headline = sprintf("%s: median %.3f (IQR %.3f to %.3f)", rownames(C7D), C7D[, 2], C7D[, 1], C7D[, 3]),
            mc_error = sprintf("SE of one gene's correlation about %.3f", 1 / sqrt(N.CHECK.BOOT - 3)), script = CHECK.SCRIPT)
-D8 <- local({
-  se1 <- STATS.CK[, grep("^se_disp\\.", colnames(STATS.CK))]; se0 <- STATS.CK.FIXED[, grep("^se_disp\\.", colnames(STATS.CK.FIXED))]
-  mbar <- SPLIT.FITS$HYB.SC[SUB.GENES, "MBAR"]; strat <- cut(mbar, quantile(mbar, c(0, 1/3, 2/3, 1), na.rm = TRUE), include.lowest = TRUE, labels = c("low", "mid", "high"))
-  r <- se1 / se0
-  data.frame(stratum = rep(levels(strat), each = ncol(r)), mode = sub("^se_disp\\.", "", colnames(r)),
-             median_se_ratio = as.vector(vapply(levels(strat), function(s) apply(r[strat %in% s, , drop = FALSE], 2, median, na.rm = TRUE), numeric(ncol(r)))))
-})
-check_save("D8", D8, "run", headline = sprintf("%s mean count %s: SE ratio (split correction / none) %.4f", D8$mode, D8$stratum, D8$median_se_ratio),
-           mc_error = sprintf("same draws in both arms; %d genes, %d replicates", length(SUB.GENES), N.CHECK.BOOT), script = CHECK.SCRIPT)
 
 ##############################################################################
 ## F5_routes: the two routes to the per-genome hybrid dispersion on the local bootstrap (Cox-Reid fits)
-# Route A, used by every dominance contrast: log2 of the geometric mean of the two corrected allele dispersions. The summed route: log2 of the
+# Route A, used by every dominance contrast: log2 of the geometric mean of the two allele dispersions. The summed route: log2 of the
 # summed-count dispersion plus the reported shift Lambda, which is fixed per gene, so its bootstrap SD is that of log2 phi_sum. Both come from the same
 # resampled hybrid cells. Reported: the median over genes of SD(summed route) / SD(route A), and the Spearman correlation of the two point estimates
 # (ROUTE.CHECK, all genes of the matched set).

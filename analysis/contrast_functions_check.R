@@ -50,15 +50,16 @@ x <- c(-1, 0, NaN, NA, 2, 3, Inf, -Inf, 0.5, 1)
 stopifnot(sign_boot_p(x, 1) == min(1, 2 * (1 + 5) / 11), sign_boot_p(x, -1) == min(1, 2 * (1 + 8) / 11), sign_boot_p(x, 0) == 1,
           sign_boot_p(rep(1, 999), 1) == 2 / 1000, sign_boot_p(rep(-1, 9), 1) == 1)
 
-## ---- the split variances and the split bias ----
-sh <- c(0.3, 0.5, 0.7); L <- c(1000, 2000, 4000); et <- split_eta(sh, L)
-stopifnot(all(abs(et$Hc - (1 - sh) / (sh * L)) < 1e-15), all(abs(et$He - sh / ((1 - sh) * L)) < 1e-15), all(abs(et$x - (et$Hc + et$He - 1 / L)) < 1e-15))
+## ---- the cell information about phi and the finite-library floor ----
 ## the interpolated information of one cell matches the exact sum within 1%
 for (M_ in c(0.05, 1, 30)) for (p_ in c(1e-3, 0.1, 2)) stopifnot(abs(nb_cell_info(M_, p_) / .nb_info_exact(M_, p_) - 1) < 0.01)
-## the split bias is subtracted from the fitted phi*, and is zero without a split
-y0 <- rnbinom(500, mu = 4, size = 1 / 0.2); e0 <- rep(1, 500)
-f0 <- fit_dispersion(y0, e0, 0, "NB"); f1 <- fit_dispersion(y0, e0, rep(0.01, 500), "NB")
-stopifnot(f0[["split_bias"]] == 0, f1[["split_bias"]] > 0, abs(f1[["disp"]] - (f1[["disp_app"]] - f1[["split_bias"]])) < 1e-12, f1[["disp_app"]] == f0[["disp_app"]])
+## the floor is (1 + phi) / L for equal libraries, the weighted harmonic mean of the libraries otherwise, and NA for a failed fit
+M3 <- c(1, 2, 4); L3 <- c(1000, 2000, 4000); w3 <- M3^2 / (1 + 0.3 * M3)^2
+stopifnot(abs(finite_library_floor(rep(2, 5), 0.3, rep(500, 5)) - 1.3 / 500) < 1e-15, abs(finite_library_floor(M3, 0.3, L3) - 1.3 * sum(w3 / L3) / sum(w3)) < 1e-15,
+          is.na(finite_library_floor(M3, NA_real_, L3)), finite_library_floor(M3, 0, L3) == sum(M3^2 / L3) / sum(M3^2))
+## the NB fit needs no truncation: its estimate before truncation is the estimate
+y0 <- rnbinom(500, mu = 4, size = 1 / 0.2); f0 <- fit_dispersion(y0, rep(1, 500), "NB")
+stopifnot(f0[["disp_raw"]] == f0[["disp"]], f0[["boundary"]] == 0, abs(f0[["disp"]] / 0.2 - 1) < 0.5)
 
 ## ---- boot_contrasts_one() on 21 synthetic datasets ----
 G <- 4; nH <- 400; nP <- 260; sbar0 <- 0.5024
@@ -67,18 +68,17 @@ lib <- rlnorm(nH, log(2e4), 0.35); si <- rbeta(nH, sbar0 * 2e3, (1 - sbar0) * 2e
 nb <- function(m, ph) matrix(rnbinom(length(m), mu = m, size = 1 / rep(ph, ncol(m))), nrow(m), dimnames = list(gn, NULL))
 Hsc <- nb(outer(mu, lib * si / 2e4), phi); Hse <- nb(outer(mu, lib * (1 - si) / 2e4), phi)
 eP <- rlnorm(nP, 0, 0.3); Msc <- nb(outer(mu, eP), phi); Mse <- nb(outer(mu, eP), phi)
-Lc <- rbinom(nH, libh, si); shat <- Lc / libh; eta <- split_eta(shat, libh)
+Lc <- rbinom(nH, libh, si); shat <- Lc / libh
 oc <- Lc / 2e4; oe <- (libh - Lc) / 2e4                                 # allele offsets L_Hc / D and L_He / D
 ix <- list(MEAN = split_indices_by_depth(nH, 0.4), DISP = split_indices_by_depth(nH, 0.35), KBAL = split_indices_by_depth(nH, 0.3), BSIZE = split_indices_by_depth(nH, 0.33))
 M <- list(MIX.SC = Msc, MIX.SE = Mse, HYB.SC = Hsc, HYB.SE = Hse, HYB.COMB = Hsc + Hse)
 E <- list(MIX.SC = eP, MIX.SE = eP, HYB.SC = oc, HYB.SE = oe, HYB.COMB = libh / 2e4)
-ET <- list(MIX.SC = 0, MIX.SE = 0, HYB.SC = eta$Hc, HYB.SE = eta$He, HYB.COMB = 0)
 for (sp in names(ix)) for (side in c("c", "t")) for (al in c("SC", "SE")) {
   nm <- paste0("HY", toupper(side), ".", al, switch(sp, MEAN = "", DISP = ".N", KBAL = ".K", BSIZE = ".Z"))
   cells <- ix[[sp]][[side]]
-  M[[nm]] <- (if (al == "SC") Hsc else Hse)[, cells]; E[[nm]] <- (if (al == "SC") oc else oe)[cells]; ET[[nm]] <- (if (al == "SC") eta$Hc else eta$He)[cells]
+  M[[nm]] <- (if (al == "SC") Hsc else Hse)[, cells]; E[[nm]] <- (if (al == "SC") oc else oe)[cells]
 }
-FITS <- lapply(names(M), function(k) { f <- fit_counts_offset(M[[k]], E[[k]], eta = ET[[k]]); data.frame(MU = f$MU, DISP = f$DISP, row.names = rownames(f)) })
+FITS <- lapply(names(M), function(k) { f <- fit_counts_offset(M[[k]], E[[k]]); data.frame(MU = f$MU, DISP = f$DISP, row.names = rownames(f)) })
 names(FITS) <- names(M)
 stopifnot(setequal(names(M), names(.DRAW.KEY)))
 ## the allele means estimate the per-genome rates with no rescaling
@@ -92,7 +92,7 @@ for (d in draws) for (k in names(splits)) {
   stopifnot(length(d[[k]]) + length(d[[kt]]) == nH, length(d[[k]]) == sum(d$HYB %in% splits[[k]]),
             all(sort(ix[[c(HYC = "MEAN", HYC.N = "DISP", HYC.K = "KBAL", HYC.Z = "BSIZE")[[k]]]]$c[d[[k]]]) == sort(d$HYB[d$HYB %in% splits[[k]]])))
 }
-bo <- do.call(rbind, lapply(gn, boot_contrasts_one, expos = E, fits = FITS, mats = M, draws = draws, etas = ET, gates = GATES, methods = c("NB", "weighted")))
+bo <- do.call(rbind, lapply(gn, boot_contrasts_one, expos = E, fits = FITS, mats = M, draws = draws, gates = GATES, methods = c("NB", "weighted")))
 pcols <- as.vector(outer(names(.NB.QUANTITIES), .OUT_MODES, function(q, m) paste0(q, "_", m, "_p")))
 stopifnot(nrow(bo) == G, all(c("mean_mid_est", "disp_par_sc_se", "kbal_cis_est", "bsize_trans_est", "wkbal_mid_est", "rkbal_total_est", "rbsize_cis_est", "ralpha_mid_lo",
                                "wralpha_cis_est", "disp_inh_c_est", "mean_inh_e_p", "wdisp_mid_lo", "cor_cis", pcols) %in% names(bo)),
@@ -123,7 +123,7 @@ local({
 ## zero, which drops out on the log2 scale); the parental contrast is cor_total, and a later-stage family carries none of them
 local({
   rf <- lapply(draws, function(d) {
-    f <- lapply(setNames(.CONTRAST.GROUPS, .CONTRAST.GROUPS), function(k) { i <- d[[.DRAW.KEY[[k]]]]; .fit_one(M[[k]]["g2", i], E[[k]][i], .eta_at(ET[[k]], i)) })
+    f <- lapply(setNames(.CONTRAST.GROUPS, .CONTRAST.GROUPS), function(k) { i <- d[[.DRAW.KEY[[k]]]]; .fit_one(M[[k]]["g2", i], E[[k]][i]) })
     list(mu = lapply(f, function(x) unname(x[["mu"]])), phi = lapply(f, function(x) { v <- unname(x[["disp"]]); if (is.finite(v)) v else 0 }))
   })
   cf <- function(a, b) { ok <- is.finite(a) & is.finite(b); if (sum(ok) > 2) cor(a[ok], b[ok]) else NA_real_ }
@@ -132,7 +132,7 @@ local({
   for (md in c("cis", "trans_n", "cis_k", "trans_z"))
     stopifnot(isTRUE(all.equal(bo[[paste0("mdcor_", md)]][2], cf(sapply(mc, function(m) m[md, "mean"]), sapply(mc, function(m) m[md, "disp"])))))
   stopifnot(all(paste0("mdcor_", c(.CONTRAST.GROUPS, .MDCOR.MODES)) %in% names(bo)), any(is.finite(unlist(bo[grep("^mdcor_", names(bo))]))),
-            !any(grepl("^mdcor_", names(boot_contrasts_one("g2", E, FITS, M, draws[1:4], ET, gates = GATES, family = "disp")))))
+            !any(grepl("^mdcor_", names(boot_contrasts_one("g2", E, FITS, M, draws[1:4], gates = GATES, family = "disp")))))
 })
 for (md in c("total", "cis")) stopifnot(isTRUE(all.equal(bo[[paste0("disp_", md, "_p")]], bo[[paste0("rdisp_", md, "_p")]])),
                                         isTRUE(all.equal(bo[[paste0("disp_", md, "_p")]], bo[[paste0("ralpha_", md, "_p")]])))
@@ -157,7 +157,7 @@ stopifnot(equiv_boot_p(c(-0.1, 0, 0.1, 0.05), 0.2) == 1 / 5, equiv_boot_p(c(-0.1
 ## total, cis, trans and cmt and the hybrid contrasts with the parents, before the shift too
 SHM <- setNames(rep(0.8, G), gn)
 MG <- c(mean = 0.15, disp = log2(1.15), bsize = log2(1.15), kbal = 2 * log2(1.15), mdisp = log2(1.15))
-bm <- do.call(rbind, lapply(gn, boot_contrasts_one, expos = E, fits = FITS, mats = M, draws = draws, etas = ET, gates = GATES, margin = MG))
+bm <- do.call(rbind, lapply(gn, boot_contrasts_one, expos = E, fits = FITS, mats = M, draws = draws, gates = GATES, margin = MG))
 for (q in setdiff(.CLASS.QUANTITIES, .SUPP.QUANTITIES)) {
   stopifnot(isTRUE(all.equal(bm[[paste0(q, "_cmt_est")]], bm[[paste0(q, "_cis_est")]] - bm[[paste0(q, "_trans_est")]])),
             all(paste0(q, "_", c("total", "cis", "trans", "cmt"), "_pe") %in% names(bm)),
@@ -169,13 +169,13 @@ stopifnot(all(paste0(rep(setdiff(.CLASS.QUANTITIES, .SUPP.QUANTITIES), each = 5)
 ## the mean-adjusted dispersion: with a flat zero trend in every group it equals the dispersion contrasts exactly (estimate, SE, p-value); with a constant
 ## trend c per group it moves each contrast by minus the same contrast of the constants (total -(cPc - cPe), cis -(cHc - cHe), inh_c -(cHc - cPc), and so on)
 flat <- lapply(c(Pc = 0, Pe = 0, Hc = 0, He = 0), function(v) list(x = c(-20, 20), y = c(v, v)))
-bt0 <- boot_contrasts_one("g1", E, FITS, M, draws, ET, gates = GATES, margin = MG, trend = flat)
+bt0 <- boot_contrasts_one("g1", E, FITS, M, draws, gates = GATES, margin = MG, trend = flat)
 stopifnot(all(paste0("mdisp_", .OUT_MODES, "_est") %in% names(bt0)), all(paste0("mdisp_", c("total", "cis", "trans", "cmt", .DOM.MODES), "_pe") %in% names(bt0)),
           isTRUE(all.equal(unlist(bt0[paste0("mdisp_", .OUT_MODES, "_est")]), unlist(bt0[paste0("disp_", .OUT_MODES, "_est")]), check.attributes = FALSE)),
           isTRUE(all.equal(unlist(bt0[paste0("mdisp_", .OUT_MODES, "_p")]), unlist(bt0[paste0("disp_", .OUT_MODES, "_p")]), check.attributes = FALSE)),
           isTRUE(all.equal(unlist(bt0[paste0("mdisp_", .OUT_MODES, "_se")]), unlist(bt0[paste0("disp_", .OUT_MODES, "_se")]), check.attributes = FALSE)))
 cst <- lapply(c(Pc = 0.5, Pe = 0, Hc = 0.3, He = 0.1), function(v) list(x = c(-20, 20), y = c(v, v)))
-btc <- boot_contrasts_one("g1", E, FITS, M, draws, ET, gates = GATES, margin = MG, trend = cst)
+btc <- boot_contrasts_one("g1", E, FITS, M, draws, gates = GATES, margin = MG, trend = cst)
 dv <- function(md) btc[[paste0("mdisp_", md, "_est")]] - btc[[paste0("disp_", md, "_est")]]
 stopifnot(abs(dv("total") + 0.5) < 1e-10, abs(dv("cis") + 0.2) < 1e-10, abs(dv("trans") + 0.3) < 1e-10, abs(dv("mid") - 0.05) < 1e-10,
           abs(dv("inh_c") - 0.2) < 1e-10, abs(dv("inh_e") + 0.1) < 1e-10, abs(btc$mdisp_cmt_est - (btc$mdisp_cis_est - btc$mdisp_trans_est)) < 1e-10)
@@ -199,7 +199,7 @@ stopifnot(abs(bm$disp_total_pe[1] - equiv_boot_p(bt, MG[["disp"]])) < 1e-12,
 ## classes), and the margins each test uses: Delta_dom (mid) against half the margin, once per quantity and side of the shift, every other contrast the margin
 equiv_rec <- numeric(0); equiv_orig <- equiv_boot_p
 equiv_boot_p <- function(x, delta) { equiv_rec <<- c(equiv_rec, delta); equiv_orig(x, delta) }
-bma <- boot_contrasts_one("g1", E, FITS, M, draws, ET, gates = GATES, shift = SHM, margin = MG)
+bma <- boot_contrasts_one("g1", E, FITS, M, draws, gates = GATES, shift = SHM, margin = MG)
 equiv_boot_p <- equiv_orig
 stopifnot(all(paste0("a", rep(c("disp", "bsize", "kbal"), each = 5), "_", .DOM.MODES, "_pe") %in% names(bma)),
           all(paste0(rep(c("disp", "bsize", "kbal"), each = 5), "_", .DOM.MODES, "_pe") %in% names(bma)),
@@ -251,7 +251,7 @@ nb <- function(p3) classify_two_test(rep(0.5, 3), rep(0.5, 3), rep(0, 3), rep(0,
                                      rep(1, 3), rep(1, 3), rep(0, 3), .TWO.TEST.LABELS$regulation)$class
 stopifnot(identical(nb(0.04), rep("No difference: conserved", 3)), identical(nb(0.06), c(rep("No difference: conserved", 2), "No difference")))
 ## two_test_class() reads the columns of a scheme: inheritance on the shifted hybrid contrasts, with k = 2 Delta_dom / total
-bc2 <- boot_contrasts_one("g1", E, FITS, M, draws, ET, gates = GATES, shift = SHM, margin = MG); bc2 <- rbind(bc2, transform(bc2, gene = "g2"))
+bc2 <- boot_contrasts_one("g1", E, FITS, M, draws, gates = GATES, shift = SHM, margin = MG); bc2 <- rbind(bc2, transform(bc2, gene = "g2"))
 pr2 <- data.frame(gene = bc2$gene, bc2[grep("_p$", names(bc2))], check.names = FALSE); names(pr2) <- sub("_p$", "_q", names(pr2))
 tc <- two_test_class(bc2, pr2, "disp", "inheritance")
 stopifnot(nrow(tc) == 2, all(tc$group %in% c(DOM.GROUP, NA)), isTRUE(all.equal(tc$k_dom, 2 * bc2$adisp_mid_est / bc2$disp_total_est)),
@@ -329,8 +329,8 @@ stopifnot(abs(cfc[["intercept"]] - 2) < 0.1, abs(cfc[["slope"]] + 0.25) < 0.03, 
 ## the second stage: every hybrid-allele dispersion divided by Xi, with log2 Xi fixed at its observed value. The log2 contrasts of the hybrid with the parents move
 ## by -log2 Xi (disp, bsize) and +2 log2 Xi (kbal), in the estimate and in every replicate; cis and trans log2 do not move; the raw hybrid values are divided by Xi
 LOG2.XI <- 0.8; SH <- setNames(rep(LOG2.XI, G), gn)
-ba <- boot_contrasts_one("g1", E, FITS, M, draws, ET, gates = GATES, shift = SH)
-b0 <- boot_contrasts_one("g1", E, FITS, M, draws, ET, gates = GATES)
+ba <- boot_contrasts_one("g1", E, FITS, M, draws, gates = GATES, shift = SH)
+b0 <- boot_contrasts_one("g1", E, FITS, M, draws, gates = GATES)
 for (md in .DOM.MODES) stopifnot(abs(ba[[paste0("adisp_", md, "_est")]] - (b0[[paste0("disp_", md, "_est")]] - LOG2.XI)) < 1e-12,
                                  abs(ba[[paste0("absize_", md, "_est")]] - (b0[[paste0("bsize_", md, "_est")]] - LOG2.XI)) < 1e-12,
                                  abs(ba[[paste0("akbal_", md, "_est")]] - (b0[[paste0("kbal_", md, "_est")]] + 2 * LOG2.XI)) < 1e-12,
@@ -412,7 +412,7 @@ stopifnot(max(abs(dz0$total - dz0$cis - dz0$trans)) < 1e-12, max(abs(nz$trans - 
 
 ## ---- the gate NAs a contrast's estimates, intervals and p-values ----
 G2 <- GATES; G2["g1", "log_cis"] <- FALSE; G2["g1", "kbal_trans"] <- FALSE; G2["g1", "bsize_cis"] <- FALSE
-b2 <- boot_contrasts_one("g1", E, FITS, M, draws, ET, gates = G2)
+b2 <- boot_contrasts_one("g1", E, FITS, M, draws, gates = G2)
 stopifnot(is.na(b2$disp_cis_est), is.na(b2$bsize_cis_se), is.na(b2$kbal_trans_est), !is.na(b2$mean_cis_est), !is.na(b2$disp_trans_est),
           is.na(b2$disp_cis_p), is.na(b2$ralpha_cis_p), is.na(b2$kbal_trans_p), is.na(b2$rkbal_trans_p), !is.na(b2$rdisp_cis_p), !is.na(b2$disp_trans_p), !is.na(b2$bsize_trans_p))
 stopifnot(zero_fail_frac(c(0, 0.1, NA, 0.2)) == 0.5, zero_fail_frac(c(0.1, NaN)) == 0.5, zero_fail_frac(c(0.1, 0.2)) == 0, is.na(zero_fail_frac(numeric(0))))

@@ -10,7 +10,7 @@
 ### Offsets are recomputed from the thinned libraries, as the pipeline would; the hybrid fits are the unthinned ones throughout.
 ### Per draw and overall: per group the share of genes at phi = 0 and the median log2 phi of the positive fits; the log2 d (geometric midpoints) and the
 ### raw d (arithmetic) with full and with thinned parents, on the genes where each is defined and on the genes where both are, overall and by decile of
-### the full mean count. Fits are the pipeline's Cox-Reid NB with the library split correction of the allele dispersions (SPLIT.ETA). Genes need a mean count of
+### the full mean count. Fits are the pipeline's Cox-Reid NB. Genes need a mean count of
 ### at least MID3.MIN.COUNT per cell in every unthinned group, as MID1. Section 1 checkpoint only.
 ### Writes results/checks/MID3_thin.csv, MID3_thin_groups.csv, MID3.rds and a row in summary.csv.
 ###############################################################
@@ -25,7 +25,7 @@ if (!exists("MID3.MIN.COUNT")) MID3.MIN.COUNT <- 0.1   # minimum mean count per 
 set.seed(SEED.SECTION + 43)
 
 stopifnot("mid_thin_ckpt1.R needs the Section 1 checkpoint" = file.exists(ckpt_path(1)))
-load(ckpt_path(1))      # MIX.SC, MIX.SE, HYB.SC, HYB.SE, SPLIT.ETA
+load(ckpt_path(1))      # MIX.SC, MIX.SE, HYB.SC, HYB.SE
 stopifnot(identical(rownames(MIX.SC), rownames(HYB.SC)), identical(rownames(MIX.SE), rownames(MIX.SC)), identical(rownames(HYB.SE), rownames(HYB.SC)))
 
 ## Genes and thinning fractions
@@ -34,15 +34,15 @@ M3.P <- c(Pc = median(colSums(HYB.SC)) / median(colSums(MIX.SC)), Pe = median(co
 stopifnot("an allele library is not shallower than its parent's; thinning needs p < 1" = all(M3.P > 0 & M3.P < 1))
 cat(sprintf("%d genes; thinning fractions: Pc %.3f, Pe %.3f\n", length(M3.GENE.IDS), M3.P[["Pc"]], M3.P[["Pe"]]))
 
-## Fits of one group: Cox-Reid phi (split corrected) of every gene, against offsets from the group's own libraries over the reference depth.
+## Fits of one group: Cox-Reid phi of every gene, against offsets from the group's own libraries over the reference depth.
 ## Offsets as in Section 2 (library_offsets()): parents library / D, hybrid alleles the library of their own genome / D, with D the median library over all
 ## unthinned cells. D stays fixed, so a thinned parent's offsets scale with its thinning and its fitted mean falls by p while phi is unchanged.
 M3.OFF <- library_offsets(colSums(MIX.SC), colSums(MIX.SE), colSums(HYB.SC), colSums(HYB.SE))
-M3.FIT.HYB <- sapply(c(Hc = "Hc", He = "He"), function(k) { m <- if (k == "Hc") HYB.SC else HYB.SE; eta <- if (k == "Hc") SPLIT.ETA$Hc else SPLIT.ETA$He
-  unlist(mclapply(M3.GENE.IDS, function(g) fit_dispersion(as.numeric(m[g, ]), M3.OFF$expos[[k]], eta, "NB")[["disp"]], mc.cores = CORES)) })
+M3.FIT.HYB <- sapply(c(Hc = "Hc", He = "He"), function(k) { m <- if (k == "Hc") HYB.SC else HYB.SE
+  unlist(mclapply(M3.GENE.IDS, function(g) fit_dispersion(as.numeric(m[g, ]), M3.OFF$expos[[k]], "NB")[["disp"]], mc.cores = CORES)) })
 rownames(M3.FIT.HYB) <- M3.GENE.IDS
 M3.FIT.PAR.FULL <- sapply(c(Pc = "Pc", Pe = "Pe"), function(k) { m <- if (k == "Pc") MIX.SC else MIX.SE
-  unlist(mclapply(M3.GENE.IDS, function(g) fit_dispersion(as.numeric(m[g, ]), M3.OFF$expos[[k]], 0, "NB")[["disp"]], mc.cores = CORES)) })
+  unlist(mclapply(M3.GENE.IDS, function(g) fit_dispersion(as.numeric(m[g, ]), M3.OFF$expos[[k]], "NB")[["disp"]], mc.cores = CORES)) })
 rownames(M3.FIT.PAR.FULL) <- M3.GENE.IDS
 
 ## Thinned parental fits, one matrix per draw. Each draw thins the whole matrix (every gene's UMIs, so the libraries and offsets thin with them) on its own stream.
@@ -50,7 +50,7 @@ M3.FIT.PAR.THIN <- lapply(seq_len(MID3.REPS), function(r) with_local_seed(SEED.M
   out <- sapply(c(Pc = "Pc", Pe = "Pe"), function(k) {
     m <- thin_counts(if (k == "Pc") MIX.SC else MIX.SE, M3.P[[k]])
     e <- colSums(m) / M3.OFF$D
-    unlist(mclapply(M3.GENE.IDS, function(g) fit_dispersion(as.numeric(m[g, ]), e, 0, "NB")[["disp"]], mc.cores = CORES))
+    unlist(mclapply(M3.GENE.IDS, function(g) fit_dispersion(as.numeric(m[g, ]), e, "NB")[["disp"]], mc.cores = CORES))
   })
   rownames(out) <- M3.GENE.IDS; out
 }))
