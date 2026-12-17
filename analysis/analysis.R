@@ -222,7 +222,7 @@ dev.off()
 # Dying cells. A cell that has lost its cytoplasm keeps its mitochondrial transcripts, so its mitochondrial fraction rises while its library falls.
 # A cell is flagged when its logit mitochondrial fraction lies above median + MITO.MAD.K MAD and its library is below the median (qc_mito_flag()).
 # Respiring yeast cells also have a high mitochondrial fraction but a normal or large library, so they are kept, and no fixed fraction is a cutoff.
-# The fractions are taken here, before the mitochondrial rows are removed; hybrid cells pool the two alleles' reads.
+# The fractions and libraries count every gene, the mitochondrial ones included; hybrid cells pool the two alleles' reads.
 MITO.MAD.K <- 5
 HYB.ALL.CELLS <- union(colnames(HYB.SC), colnames(HYB.SE))   # every hybrid barcode with reads from either genome (the rows removed below leave it unchanged)
 HYB.MITO.READS <- lib_by_cell(HYB.SC["MT_F", , drop = FALSE], HYB.ALL.CELLS) + lib_by_cell(HYB.SE["MT_F", , drop = FALSE], HYB.ALL.CELLS)
@@ -241,12 +241,6 @@ local(for (nm in names(MITO.QC)) {
   abline(h = x$cut, v = median(lib[lib > 0]), col = COLOR.ACCENT, lty = 2)
 })
 dev.off()
-
-# Remove mitochondrial reads from remainder of analyses.
-MIX.SC <- MIX.SC[rownames(MIX.SC) != "MT_F", , drop = FALSE]
-MIX.SE <- MIX.SE[rownames(MIX.SE) != "MT_F", , drop = FALSE]
-HYB.SC <- HYB.SC[rownames(HYB.SC) != "MT_F", , drop = FALSE]
-HYB.SE <- HYB.SE[rownames(HYB.SE) != "MT_F", , drop = FALSE]
 
 # Remove low-quality cells and low-information genes
 # Thresholds scale with each dataset's depth and cell number
@@ -323,7 +317,8 @@ MULTIPLET.POST  <- 0.5
 MULTIPLET.MATS <- list(MIX.SC = MIX.SC, MIX.SE = MIX.SE, HYB = HYB.SC[intersect(rownames(HYB.SC), rownames(HYB.SE)), ] + HYB.SE[intersect(rownames(HYB.SC), rownames(HYB.SE)), ])
 MULTIPLET.STATS <- lapply(MULTIPLET.MATS, function(m) list(lib = colSums(m), det = colSums(m > 0)))
 MULTIPLET.COUNT <- lapply(MULTIPLET.STATS, qc_upper_outliers, k = MULTIPLET.MAD.K)
-MULTIPLET.SCORE <- lapply(MULTIPLET.MATS, doublet_score_knn, rho = MIX.DOUBLET.RATE, seed = SEED.SECTION + 11)
+# The doublet score reads expression profiles, so it uses the nuclear genes; the count signals above use the whole library.
+MULTIPLET.SCORE <- lapply(lapply(MULTIPLET.MATS, function(m) m[rownames(m) != "MT_F", , drop = FALSE]), doublet_score_knn, rho = MIX.DOUBLET.RATE, seed = SEED.SECTION + 11)
 MULTIPLET.FLAG <- Map(function(cnt, sc) (cnt$lib_hi & cnt$det_hi) | (sc$score >= MULTIPLET.POST & (cnt$lib_hi | cnt$det_hi)), MULTIPLET.COUNT, MULTIPLET.SCORE)
 MULTIPLET.SUMMARY <- data.frame(
   n_cells = vapply(MULTIPLET.MATS, ncol, integer(1)),
@@ -369,6 +364,13 @@ local(for (nm in names(MULTIPLET.MATS)) {
 dev.off()
 MIX.SC <- MIX.SC[, !MULTIPLET.FLAG$MIX.SC, drop = FALSE]; MIX.SE <- MIX.SE[, !MULTIPLET.FLAG$MIX.SE, drop = FALSE]
 HYB.SC <- HYB.SC[, !MULTIPLET.FLAG$HYB, drop = FALSE];    HYB.SE <- HYB.SE[, !MULTIPLET.FLAG$HYB, drop = FALSE]
+
+# Remove mitochondrial reads from the remainder of the analyses, once the cell filters are done. Every cell filter (dying cells, allele share,
+# depth and multiplets) reads one library per cell, its UMIs over all genes with the mitochondrial ones included.
+MIX.SC <- MIX.SC[rownames(MIX.SC) != "MT_F", , drop = FALSE]
+MIX.SE <- MIX.SE[rownames(MIX.SE) != "MT_F", , drop = FALSE]
+HYB.SC <- HYB.SC[rownames(HYB.SC) != "MT_F", , drop = FALSE]
+HYB.SE <- HYB.SE[rownames(HYB.SE) != "MT_F", , drop = FALSE]
 
 # Genes are filtered second, using the retained cells and one relative abundance floor. The floors only remove genes with too little data to
 # estimate a mean and a noise level at all: a gene is informative in a dataset when it meets the abundance floor (GENE.LAMBDA0 at the shallowest
