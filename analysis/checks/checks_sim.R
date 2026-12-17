@@ -162,8 +162,8 @@ if ("F1" %in% RUN.CHECKS) {
 
 ##############################################################################
 ## F2. Appendix D asymptotics on the allele libraries (Appendix D: estimating the ploidy shift)
-# Poisson counts on the observed allele libraries (binomial library splits around the true shares), shifted exponential deviations, and the estimators of
-# ploidy_components() (fitted rates). Each setting runs F2.REPS independent replicates of 8e6 cells, so the error of every limit is read against its Monte
+# Counts binomial within the observed allele libraries (binomial library splits around the true shares), shifted exponential deviations, and the estimators
+# of ploidy_components() (fitted rates, factorial moments divided by 1 - 1 / L), so F2 tests that sigma2_v and sigma2_q are exact given the libraries. Each setting runs F2.REPS independent replicates of 8e6 cells, so the error of every limit is read against its Monte
 # Carlo SE (SD over replicates / sqrt(R)) instead of a fixed tolerance. Two settings use small hybrid libraries (1000 and 300 UMIs), where the allele offsets
 # vary most across cells; the third uses the observed median library. The sampling SD of each estimator at the observed number of hybrid cells (N_H) says
 # how large an unresolved error could be relative to the data's own noise.

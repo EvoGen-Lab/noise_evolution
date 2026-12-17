@@ -51,7 +51,7 @@ source(here("R", "functions_power.R"))
 # counts, exposures, fits and partition fractions give the real design of the cis and trans simulations (MODES.REAL, 10.9).
 SEC2 <- new.env()
 load(ckpt_path(2), envir = SEC2)
-SEC2.NEEDED <- c("PR", "N.BOOT", "CLASS.DELTA.PHI", "CLASS.MARGIN", "CLASS.SIG", "BOOT.STAGE.COUNTS", "HYB.SC", "HYB.SE", "GENES", "CONTRAST.FITS",
+SEC2.NEEDED <- c("PR", "BURST.CONTRASTS", "N.BOOT", "CLASS.DELTA.PHI", "CLASS.MARGIN", "CLASS.SIG", "BOOT.STAGE.COUNTS", "HYB.SC", "HYB.SE", "GENES", "CONTRAST.FITS",
                  "SPLIT.FRAC", "EXPO.HYB.SC", "EXPO.HYB.SE", "EXPO.MIX.SC", "EXPO.MIX.SE")
 if (!all(SEC2.NEEDED %in% ls(SEC2)))
   stop("The Section 2 checkpoint lacks ", paste(setdiff(SEC2.NEEDED, ls(SEC2)), collapse = ", "), "; rerun Section 2.")
@@ -82,7 +82,8 @@ MODES.REAL <- local({
   ## it estimates rho, the latent allele correlation of the generator
   r_sc <- nb_residuals(SEC2$HYB.SC[genes, ], SEC2$EXPO.HYB.SC, fits$HYB.SC[genes, ])
   r_se <- nb_residuals(SEC2$HYB.SE[genes, ], SEC2$EXPO.HYB.SE, fits$HYB.SE[genes, ])
-  attn <- sqrt(gene_reliability(fits["HYB.SC"], genes) * gene_reliability(fits["HYB.SE"], genes))
+  attn <- sqrt(gene_reliability(fits["HYB.SC"], genes, expos = list(HYB.SC = SEC2$EXPO.HYB.SC), kind = "residual") *
+               gene_reliability(fits["HYB.SE"], genes, expos = list(HYB.SE = SEC2$EXPO.HYB.SE), kind = "residual"))
   rho_true <- row_cor(r_sc, r_se) / attn
   rho_true <- rho_true[is.finite(rho_true) & attn > 0.2]
   n_psc <- length(SEC2$EXPO.MIX.SC); n_pse <- length(SEC2$EXPO.MIX.SE)
@@ -135,11 +136,20 @@ EXPOSURE.CV <- 0.8
 NJ <- 500
 
 NI <- N.BOOT.STAGE[["stage1"]] # bootstrap replicates every dataset gets, the pipeline's first stage; unsettled tests continue to the later stages
-# PI1, the share of truly different genes in the simulated mixture, approximated by the share of genes called
-# in the data for the parental dispersion contrast (a lower bound while power is below 1). The cis and trans
-# simulations (10.9) use the same PI1 for their own BH families.
-PI1 <- min(0.5, max(0.02, mean(PR$disp_total_q < ALPHA, na.rm = TRUE)))
-cat(sprintf("PI1 (fraction of genes called by BH at q < %.2f, parental burst frequency) = %.3f\n", ALPHA, PI1))
+# PI1, the share of truly different genes in the simulated mixture. The share of genes called is the product of this share and the power, so it falls
+# short of the share of true effects wherever power is below 1. PI1 is instead the share of nonzero true effects behind the parental log2 dispersion
+# contrast, 1 - pi0 of the empirical Bayes deconvolution of Section 3 (eb_effect_share(): a point mass at zero and zero-centred normals, fitted to the
+# estimates and their bootstrap SEs), held within 0.02 and 0.5. PI1.OBS, the share called by BH, is kept as a second scenario: the classes of 10.15 are
+# computed at both, since they are recomputed locally. The cis and trans simulations (10.9) use the same PI1 for their own BH families.
+PI1.OBS <- min(0.5, max(0.02, mean(PR$disp_total_q < ALPHA, na.rm = TRUE)))
+PI1.EB <- local({
+  bc <- SEC2$BURST.CONTRASTS
+  r <- eb_effect_share(bc$disp_total_est, bc$disp_total_se, delta = SEC2$CLASS.DELTA.PHI, B = 0)
+  if (is.null(r)) NA_real_ else 1 - r[["pi0"]]
+})
+PI1 <- if (is.finite(PI1.EB)) min(0.5, max(0.02, PI1.EB)) else PI1.OBS
+cat(sprintf("PI1 = %.3f (empirical Bayes share of nonzero parental log2 dispersion effects %.3f); share called by BH at q < %.2f: %.3f\n",
+            PI1, PI1.EB, ALPHA, PI1.OBS))
 N.MIX <- 50 # Random mixtures averaged per grid cell
 SEED.BASE <- 1
 
@@ -600,6 +610,13 @@ MODES.CLASS <- do.call(rbind, Map(modes_class_rates, tests = lapply(MODES.RES[MO
                                   MoreArgs = list(ratios = SIZE.RATIO.M, pi1 = PI1, n_mix = N.MIX, sig = CLASS.SIG)))
 MODES.CLASS$group <- sub(": .*$", "", MODES.CLASS$class)
 write.csv(MODES.CLASS, file.path(TABLE.DIR, "power_modes_classes.csv"), row.names = FALSE)
+# The same classes with the share called by BH as the share of alternatives (PI1.OBS), the second prevalence scenario: a smaller share of alternatives
+# raises the BH cutoffs' demand on each test, so comparing the two shows how far the class shares rest on the assumed prevalence.
+MODES.CLASS.PI1OBS <- do.call(rbind, Map(modes_class_rates, tests = lapply(MODES.RES[MODES.CLASS.ROWS], `[[`, "tests"), seed = SEED.SECTION + 1e5 + 1e3 * MODES.CLASS.ROWS,
+                                         keys = split(MODES.VALS[MODES.CLASS.ROWS, ], seq_along(MODES.CLASS.ROWS)),
+                                         MoreArgs = list(ratios = SIZE.RATIO.M, pi1 = PI1.OBS, n_mix = N.MIX, sig = CLASS.SIG)))
+MODES.CLASS.PI1OBS$group <- sub(": .*$", "", MODES.CLASS.PI1OBS$class)
+write.csv(MODES.CLASS.PI1OBS, file.path(TABLE.DIR, "power_modes_classes_pi1_observed.csv"), row.names = FALSE)
 # MODES.CLASS.SUMMARY: for each effect world, grid point and ratio, the share of its genes in the group its effect defines (Cis, Trans, Cis + trans),
 # the share whose class also carries the sub-label the effect defines (Cis: only, Trans: only, Cis + trans: equal), the share in No difference, and
 # the share in any other group; for the null world the share outside No difference (false classes).

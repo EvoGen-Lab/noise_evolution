@@ -93,6 +93,10 @@
 ###   12. STAGED BOOTSTRAP AND THE REACH OF EVERY CONTRAST (Section 2.3)
 ###     boot_family_cols() - The bootstrap columns of one family (mean or dispersion) of the staged bootstrap.
 ###     .mc_unsettled() - Which tests of one BH family could still change their decision with more replicates.
+###     .mc_bounds() - Clopper-Pearson bounds on the p-values that unlimited bootstrap replicates would give.
+###     bh_mc_range() - The range of BH discoveries of one family within the Monte Carlo bounds of its p-values.
+###     bh_mc_family() - bh_mc_range() for every genome-wide sign test of one bootstrap family.
+###     .two_test_split_tests() - The split tests that decide a call in one classification scheme.
 ###     stage_unsettled() - The genes whose family continues to the next bootstrap stage.
 ###     merge_boot_stage() - Replaces one family's bootstrap columns with those of a later stage.
 ###     load_stage_blocks() - The block outputs of one later bootstrap stage, bound over the blocks.
@@ -161,7 +165,11 @@
 ###     coexpr_bootstrap_one() - One co-expression bootstrap replicate: every pair contrast on the resampled cells (coexpr_boot.R).
 ###     coexpr_acc_new() - A new streaming accumulator of the co-expression bootstrap.
 ###     coexpr_acc_fold() - Folds a chunk of co-expression replicates into the accumulator.
-###     coexpr_part_table() - Estimate, SE, sign-test p and equivalence p of every pair for one contrast, from the accumulator.
+###     coexpr_part_rows() - Estimate, SE, sign-test p and equivalence p of a set of pairs for one contrast, from the accumulator.
+###     coexpr_part_table() - coexpr_part_rows() for every pair, with the estimates read from the point matrices.
+###     coexpr_plan_draw() - Draw b of a co-expression stage plan, drawn inside the job from its seed.
+###     coexpr_pairs_one() - One co-expression replicate for a set of pairs only (the later stages of the pair bootstrap).
+###     coexpr_stage_unsettled() - The pairs whose call-deciding tests may still change with more replicates.
 ###     coexpr_k_table() - The degree of dominance k or k_trans of every pair with its bootstrap distribution.
 ###     se_floor_row() - The number of items and their median bootstrap SE above an attenuation floor.
 ###     coexpr_two_test_class() - The two-test classes of every gene pair in one scheme, as for genes.
@@ -815,7 +823,7 @@ gene_fit_status <- function(g, fits) {
 ## sum M (1 + phi M) / (sum O)^2, and the NB maximum likelihood mean mu-tilde about mu^2 / sum(M / (1 + phi M)), so at the fitted M_i = O_i mu and phi
 ##   Var(mu-hat) / Var(mu-tilde) = sum M (1 + phi M) sum M / (1 + phi M) / (sum M)^2,
 ## at least one (Cauchy-Schwarz) and at most the cap N sum O^2 / (sum O)^2 = 1 + CV^2(O), the population CV of the group's offsets (the two sums run in the
-## same direction in M). expo holds the group's offsets and fit its per-gene table (MU, DISP; the split-corrected phi for a hybrid allele). NA when the gene
+## same direction in M). expo holds the group's offsets and fit its per-gene table (MU, DISP; for a hybrid allele its fit on the allele offsets). NA when the gene
 ## has no positive mean or no fitted phi; 1 at phi = 0.
 var_ratio_gene <- function(g, expo, fit) {
   stopifnot(is.numeric(expo), all(is.finite(expo) & expo > 0), all(c("MU", "DISP") %in% names(fit)), length(g) == 1)
@@ -1081,7 +1089,7 @@ dom_col <- function(q, md) if (md %in% .SHIFT.QUANTITIES[[q]]) paste0("a", q, "_
   c(log = if (is.nan(lg)) NA_real_ else lg, raw = .contrast_raw(mode, gv))
 }
 
-## .mode_contrasts: every contrast of the given modes from named lists of fitted mean rates (gv_mu) and split-corrected dispersions (gv_phi), as a matrix
+## .mode_contrasts: every contrast of the given modes from named lists of fitted mean rates (gv_mu) and dispersions (gv_phi), as a matrix
 ## with the columns mean (log2), disp (log2, a fitted phi = 0 mapped to -Inf) and raw (the raw difference of phi). An entry is NA when a group it needs is not
 ## finite. The one definition of the contrasts for the observed fits and every bootstrap replicate (through .all_contrasts()).
 .mode_contrasts <- function(gv_mu, gv_phi, modes = names(.MODES)) {
@@ -1103,7 +1111,7 @@ dom_col <- function(q, md) if (md %in% .SHIFT.QUANTITIES[[q]]) paste0("a", q, "_
 }
 
 ## .contrast_burst_raw: the raw (difference) contrast of burst frequency alpha, burst size or kinetic balance (kind "alpha", "bsize", "kbal") for reporting mode
-## md (one of .OUT_MODES) from named lists of fitted mean rates (gv_mu) and split-corrected dispersions (gv_phi). Each group's
+## md (one of .OUT_MODES) from named lists of fitted mean rates (gv_mu) and dispersions (gv_phi). Each group's
 ## quantity uses its per-genome rate and its dispersion from the same cells: those of the noise partition for alpha (.DISP_SOURCE), the burst size partition
 ## (.BSIZE_SOURCE) or the kinetic balance partition (.KBAL_SOURCE) for cis and trans. The contrast is sum_r lambda_r x_r with the weights of the source mode
 ## (.MODE.WEIGHTS), so the per-genome hybrid value is the average of the allele values, alpha_H = (alpha_Hc + alpha_He) / 2, beta_H = (mu_Hc phi_Hc +
@@ -1655,11 +1663,46 @@ boot_family_cols <- function(nm, family = names(.BOOT.FAMILIES)) {
   out <- rep(FALSE, length(p)); ok <- sel & !is.na(p) & !is.na(B)
   m <- sum(ok); if (!m) return(out)
   R <- sum(p.adjust(p[ok], "BH") < sig)
-  b <- B[ok]; n0 <- pmin(pmax(round(p[ok] * (1 + b) / scale - 1), 0), b)
-  lo <- scale * ifelse(n0 == 0, 0, qbeta(eps / 2, n0, b - n0 + 1))
-  hi <- scale * ifelse(n0 >= b, 1, qbeta(1 - eps / 2, n0 + 1, b - n0))
-  out[ok] <- lo <= sig * (R + 1) / m & hi >= sig * R / m
+  bd <- .mc_bounds(p[ok], B[ok], scale, eps)
+  out[ok] <- bd$lo <= sig * (R + 1) / m & bd$hi >= sig * R / m
   out
+}
+
+## .mc_bounds: the Clopper-Pearson bounds at level 1 - eps on the p-values that unlimited replicates would give, scale times the null-side share, with the
+## null-side count n0 read back from each bootstrap p-value p and its replicate count B (p = scale (1 + n0) / (1 + B)). Returns list(lo, hi).
+.mc_bounds <- function(p, B, scale, eps) {
+  n0 <- pmin(pmax(round(p * (1 + B) / scale - 1), 0), B)
+  list(lo = scale * ifelse(n0 == 0, 0, qbeta(eps / 2, n0, B - n0 + 1)), hi = pmin(1, scale * ifelse(n0 >= B, 1, qbeta(1 - eps / 2, n0 + 1, B - n0))))
+}
+
+## bh_mc_range: how far Monte Carlo error could move the discoveries of one BH family (Methods: Bootstrap tests of significance). The staging rule judges
+## each test against the band where the family's cutoff lies, a band that itself moves with the other tests' p-values. Setting every test at the lower end of
+## its Clopper-Pearson bound (.mc_bounds()) gives the most discoveries the bounds allow (BH rejects more as p-values fall) and the upper end the fewest, so
+## [R_min, R_max] brackets the discoveries that unlimited replicates would give, at the per-test level eps. Returns the tests (m), the discoveries R and
+## R_min, R_max.
+bh_mc_range <- function(p, B, scale, eps, sig = 0.05) {
+  ok <- !is.na(p) & !is.na(B); m <- sum(ok)
+  if (!m) return(c(m = 0, R = 0, R_min = 0, R_max = 0))
+  bd <- .mc_bounds(p[ok], B[ok], scale, eps); rj <- function(x) sum(p.adjust(x, "BH") < sig)
+  c(m = m, R = rj(p[ok]), R_min = rj(bd$hi), R_max = rj(bd$lo))
+}
+
+## bh_mc_family: bh_mc_range() for every genome-wide sign test of one bootstrap family (boot_family_cols(); cis minus trans is a split test, left out), with
+## the family's replicate counts n_boot_<family> of the merged table bc. One row per test.
+bh_mc_family <- function(family, bc, eps, sig = 0.05) {
+  nb <- bc[[paste0("n_boot_", family)]]
+  pc <- grep("_p$", boot_family_cols(names(bc), family), value = TRUE); pc <- pc[!grepl("_cmt_p$", pc)]
+  do.call(rbind, lapply(pc, function(k) data.frame(family = family, test = k, t(bh_mc_range(bc[[k]], nb, 2, eps, sig)), row.names = NULL)))
+}
+
+## .two_test_split_tests: the split tests that decide a call in one classification scheme, as (branch, contrast, test) triples: the equivalence tests of X
+## and Y in the neither branch, that of Y (X only) or X (Y only), and the sign and equivalence tests of X - Y (one sign) or X + Y (opposite signs). A branch
+## whose classes do not depend on its split (over- and underdominance) has no split test that decides a call, so its tests are dropped. lab: the scheme's
+## labels (.TWO.TEST.LABELS). Shared by the staging of genes (stage_unsettled()) and of pairs (coexpr_stage_unsettled()).
+.two_test_split_tests <- function(lab) {
+  split <- list(c("neither", "x", "pe"), c("neither", "y", "pe"), c("x", "y", "pe"), c("y", "x", "pe"),
+                c("same", "s", "p"), c("same", "s", "pe"), c("opposite", "o", "p"), c("opposite", "o", "pe"))
+  Filter(function(t) length(unique(lab[paste0(t[1], c("_eq", "_u", if (t[1] %in% c("same", "opposite")) c("_x", "_y")))])) > 1, split)
 }
 
 ## stage_unsettled: the genes of table bc (boot_contrasts_one() rows) whose family continues to the next stage of the bootstrap, because some test of the
@@ -1683,11 +1726,7 @@ stage_unsettled <- function(bc, family, eps, sig = 0.05, B_only = NULL) {
     stopifnot("the split tests need the equivalence columns and the shifted contrasts (gene_boot.R stage 2 with CLASS.MARGIN)" = all(need %in% names(bc)))
     br <- .two_test_branch(p.adjust(bc[[paste0(cl[["x"]], "_p")]], "BH"), p.adjust(bc[[paste0(cl[["y"]], "_p")]], "BH"), bc[[paste0(cl[["x"]], "_est")]],
                            bc[[paste0(cl[["y"]], "_est")]], sig)
-    split <- list(c("neither", "x", "pe"), c("neither", "y", "pe"), c("x", "y", "pe"), c("y", "x", "pe"),
-                  c("same", "s", "p"), c("same", "s", "pe"), c("opposite", "o", "p"), c("opposite", "o", "pe"))
-    ## a branch whose classes do not depend on its split (over- and underdominance) has no split test that decides a call
-    split <- Filter(function(t) length(unique(lab[paste0(t[1], c("_eq", "_u", if (t[1] %in% c("same", "opposite")) c("_x", "_y")))])) > 1, split)
-    for (t in split) hit <- hit | .mc_unsettled(bc[[paste0(cl[[t[2]]], "_", t[3])]], nb, if (t[3] == "p") 2 else 1, br %in% t[1], eps, sig)
+    for (t in .two_test_split_tests(lab)) hit <- hit | .mc_unsettled(bc[[paste0(cl[[t[2]]], "_", t[3])]], nb, if (t[3] == "p") 2 else 1, br %in% t[1], eps, sig)
   }
   if (!is.null(B_only)) hit <- hit & nb == B_only
   bc$gene[hit]
@@ -1995,24 +2034,29 @@ cond_contrasts_one <- function(g, expos, mats, draws, state, gates = NULL, shift
 ## 16. PLOIDY SHIFT AND DROPOUT CHECKS (Sections 2.6 and 2.7; Methods Appendix D)
 ## ============================================================
 
-## ploidy_components(yc, ye, oc, oe): the two-allele decomposition of the hybrid's noise and the ploidy shift (Methods Appendix D). yc and ye are genes x
-## cells counts of the Hc and He alleles in the same cells, and oc and oe their allele offsets L_Hc / D and L_He / D. Each allele's mean rate is the ratio of
-## sums mu-hat = sum(y) / sum(O), and its scaled count y / (O mu-hat) has mean one. The cell averages
-##   zeta_Hc = mean(y_c (y_c - 1) / (O_c mu_c)^2),   zeta_He likewise,   zeta_x = mean(y_c y_e / (O_c O_e mu_c mu_e))
-## estimate the second moments of the expression factors, E[z_Hc^2] = E[z_He^2] = 1 + phi_H and E[z_Hc z_He] = 1 + sigma2_v. Given the two allele libraries the
-## two counts are binomial within separate libraries, so the cross moment needs no split correction; the squared moments carry the finite-library factor
-## 1 - 1 / L of each allele library, which is reported, not corrected (finite_library_floor()). Then
+## ploidy_components(yc, ye, oc, oe, lc, le): the two-allele decomposition of the hybrid's noise and the ploidy shift (Methods Appendix D). yc and ye are
+## genes x cells counts of the Hc and He alleles in the same cells, oc and oe their allele offsets L_Hc / D and L_He / D, and lc and le the allele libraries
+## L_Hc and L_He themselves (Inf for counts that are Poisson given their offset, as in a simulation without libraries). Each allele's mean rate is the ratio
+## of sums mu-hat = sum(y) / sum(O), and its scaled count y / (O mu-hat) has mean one. Given its library L and expression factor z, an allele count is
+## binomial within L, so its factorial moment is E[y (y - 1) | L, z] = (O mu z)^2 (1 - 1 / L) exactly; dividing by (1 - 1 / L) makes the squared moment
+## unbiased for E[z^2] given the share, and the two counts, binomial within separate libraries, need no factor in their product. The cell averages
+##   zeta_Hc = mean(y_c (y_c - 1) / ((O_c mu_c)^2 (1 - 1 / L_c))),   zeta_He likewise,   zeta_x = mean(y_c y_e / (O_c O_e mu_c mu_e))
+## estimate the second moments of the expression factors, E[z_Hc^2] = E[z_He^2] = 1 + phi_H and E[z_Hc z_He] = 1 + sigma2_v. Then
 ##   sigma2_v = zeta_x - 1 (extrinsic: the allele covariance),   sigma2_q = (zeta_Hc + zeta_He) / 2 - zeta_x (intrinsic),
-## each truncated at zero. With c_share = sum(y_c) / sum(y_c + y_e), the Hc share of the summed counts (the document's c), and
+## each truncated at zero; the untruncated values are returned as sigma2_v_raw and sigma2_q_raw, so the share truncated can be reported. With c_share = sum(y_c) / sum(y_c + y_e), the Hc share of the summed counts (the document's c), and
 ## omega = sigma2_q / (sigma2_v + sigma2_q):
 ##   Lambda     = -log2(1 - 2 c_share (1 - c_share) omega)   the fall in log2 phi when the two alleles are summed (0 when both variances are 0),
 ##   Lambda_raw = 2 c_share (1 - c_share) sigma2_q           the same fall on the raw scale.
-## Returns a data frame, one row per gene, of c_share, sigma2_v and sigma2_q (the extrinsic and intrinsic variances), omega, Lambda, Lambda_raw and good (both allele means positive); genes that are not good
-## have NA components. Genes are processed in blocks so the scaled-count matrices stay small.
-ploidy_components <- function(yc, ye, oc, oe, block = 500) {
-  stopifnot(identical(dim(yc), dim(ye)), ncol(yc) == length(oc), length(oc) == length(oe), all(oc > 0), all(oe > 0), is.numeric(block), block >= 1)
+## Returns a data frame, one row per gene, of c_share, sigma2_v and sigma2_q (the extrinsic and intrinsic variances), omega, Lambda, Lambda_raw,
+## sigma2_v_raw and sigma2_q_raw (before truncation) and good (both allele means positive); genes that are not good have NA components. Genes are processed
+## in blocks so the scaled-count matrices stay small.
+ploidy_components <- function(yc, ye, oc, oe, lc, le, block = 500) {
+  stopifnot(identical(dim(yc), dim(ye)), ncol(yc) == length(oc), length(oc) == length(oe), all(oc > 0), all(oe > 0), is.numeric(block), block >= 1,
+            "lc and le are the allele libraries, one per cell, each above 1 (Inf for Poisson counts)" =
+              is.numeric(lc) && is.numeric(le) && length(lc) == length(oc) && length(le) == length(oe) && all(lc > 1) && all(le > 1))
   n_g <- nrow(yc)
-  nm <- c("c_share", "sigma2_v", "sigma2_q", "omega", "Lambda", "Lambda_raw")
+  fc <- oc^2 * (1 - 1 / lc); fe <- oe^2 * (1 - 1 / le)            # E[y (y - 1)] = (O mu z)^2 (1 - 1 / L) within a library of L
+  nm <- c("c_share", "sigma2_v", "sigma2_q", "omega", "Lambda", "Lambda_raw", "sigma2_v_raw", "sigma2_q_raw")
   out <- matrix(NA_real_, n_g, length(nm), dimnames = list(rownames(yc), nm))
   for (rows in split(seq_len(n_g), ceiling(seq_len(n_g) / block))) {
     a <- yc[rows, , drop = FALSE]; b <- ye[rows, , drop = FALSE]
@@ -2020,13 +2064,14 @@ ploidy_components <- function(yc, ye, oc, oe, block = 500) {
     ok <- mc > 0 & me > 0
     mc[!ok] <- 1; me[!ok] <- 1                                    # placeholders; these rows are set to NA below
     sa <- sweep(a, 2, oc, "/") / mc; sb <- sweep(b, 2, oe, "/") / me          # scaled counts y / (O mu), mean one
-    zeta_c <- rowMeans(sweep(a * (a - 1), 2, oc^2, "/")) / mc^2
-    zeta_e <- rowMeans(sweep(b * (b - 1), 2, oe^2, "/")) / me^2
+    zeta_c <- rowMeans(sweep(a * (a - 1), 2, fc, "/")) / mc^2
+    zeta_e <- rowMeans(sweep(b * (b - 1), 2, fe, "/")) / me^2
     zeta_x <- rowMeans(sa * sb)
-    sv <- pmax(zeta_x - 1, 0); sq <- pmax(0.5 * (zeta_c + zeta_e) - zeta_x, 0)
+    sv_raw <- zeta_x - 1; sq_raw <- 0.5 * (zeta_c + zeta_e) - zeta_x
+    sv <- pmax(sv_raw, 0); sq <- pmax(sq_raw, 0)
     c_share <- rowSums(a) / (rowSums(a) + rowSums(b)); wt <- 2 * c_share * (1 - c_share)
     om <- ifelse(sv + sq > 0, sq / (sv + sq), NA_real_)
-    res <- cbind(c_share, sv, sq, om, ifelse(is.finite(om), -log2(1 - wt * om), 0), wt * sq)
+    res <- cbind(c_share, sv, sq, om, ifelse(is.finite(om), -log2(1 - wt * om), 0), wt * sq, sv_raw, sq_raw)
     res[!ok, ] <- NA_real_
     out[rows, ] <- res
   }
@@ -2831,20 +2876,29 @@ summarize_class_overlap <- function(ov, label = NULL) {
 ## give cis, and trans is the remainder. The pair contrasts and their tests use plain Pearson correlations; the axes of divergence use correlations shrunk
 ## toward the identity (Schaefer-Strimmer) on the undivided hybrid cells. Uncertainty comes from the same cell resampling as for single genes.
 
-## gene_reliability: the fraction of a gene's total NB variance (mu + phi mu^2) that is biological
-## rather than Poisson sampling noise, the reliability R = phi mu / (1 + phi mu), from the MU/DISP already fitted for
-## every gene. A pairwise correlation is attenuated by about sqrt(R_i * R_j), so R predicts how
-## noisy a pair's residual correlation is and is a natural basis for an inclusion floor.
-## fits: named list of per-dataset fit data.frames (MU, DISP columns, rownames = gene). Reliability
-## is the minimum across datasets, since a gene used in every dataset is only as reliable as its
-## worst context. Returns a named vector over genes.
-gene_reliability <- function(fits, genes) {
+## gene_reliability: the fraction of a gene's total NB variance (M + phi M^2) that is biological rather than Poisson sampling noise, the reliability
+## R = phi M / (1 + phi M), from the MU/DISP already fitted for every gene. A pairwise correlation is attenuated by about sqrt(R_i * R_j), so R predicts how
+## noisy a correlation is and is a natural basis for an inclusion floor. Cells differ in depth, and R is nonlinear in the expected count M_i = O_i mu, so the
+## attenuation a statistic suffers depends on how it combines the cells. Without expos, R is read at the reference depth (M = mu). With expos (the offsets of
+## each dataset, a list named as fits), kind sets the statistic:
+##   "residual": the mean over cells of phi M_i / (1 + phi M_i), the biological share of the Pearson residuals that the co-expression correlations use, each
+##               cell standardized by its own variance;
+##   "scaled":   phi / (phi + mean(1 / M_i)) = phi mu / (phi mu + mean(1 / O_i)), the biological share of the variance of the scaled counts y / (O mu) averaged
+##               over cells with equal weight, which the Appendix D estimators of sigma2_v and sigma2_q average (Var = phi + 1 / M_i in cell i).
+## fits: named list of per-dataset fit data.frames (MU, DISP columns, rownames = gene). Reliability is the minimum across datasets, since a gene used in every
+## dataset is only as reliable as its worst context. Returns a named vector over genes.
+gene_reliability <- function(fits, genes, expos = NULL, kind = c("residual", "scaled")) {
+  kind <- match.arg(kind)
   stopifnot(is.list(fits), length(fits) >= 1, is.character(genes), length(genes) >= 1,
-            all(vapply(fits, function(fr) all(c("MU", "DISP") %in% names(fr)), logical(1))))
-  ## One column per dataset (a matrix also for a single gene). A gene absent from a fit gets NA there.
-  rho_mat <- do.call(cbind, lapply(fits, function(fr) {
-    mu <- fr[genes, "MU"]; phi <- fr[genes, "DISP"]
-    phi * mu / (1 + phi * mu)     # DISP = 0 (Poisson limit) gives R = 0
+            all(vapply(fits, function(fr) all(c("MU", "DISP") %in% names(fr)), logical(1))),
+            is.null(expos) || (is.list(expos) && identical(names(expos), names(fits)) && all(vapply(expos, function(o) all(o > 0), logical(1)))))
+  ## One column per dataset (a matrix also for a single gene). A gene absent from a fit gets NA there. DISP = 0 (Poisson limit) gives R = 0.
+  rho_mat <- do.call(cbind, lapply(names(fits), function(k) {
+    mu <- fits[[k]][genes, "MU"]; phi <- fits[[k]][genes, "DISP"]
+    if (is.null(expos)) return(phi * mu / (1 + phi * mu))
+    o <- expos[[k]]
+    if (kind == "scaled") phi * mu / (phi * mu + mean(1 / o))
+    else vapply(seq_along(mu), function(g) mean(phi[g] * mu[g] * o / (1 + phi[g] * mu[g] * o)), numeric(1))
   }))
   ## A gene with no value in any dataset is NA rather than Inf from min() of nothing
   setNames(apply(rho_mat, 1, function(r) if (all(is.na(r))) NA_real_ else min(r, na.rm = TRUE)), genes)
@@ -2998,9 +3052,12 @@ coexpr_acc_fold <- function(acc, draws, margin) {
 ## coexpr_part_table: one row per gene pair for contrast nm: the point estimate, the bootstrap SE (the SD of the defined replicates, from the running sums),
 ## the sign-test p-value from the null-side count (at or below zero for a positive estimate, at or above for a negative one, p = min(1, 2 (1 + n0) / (1 + B)))
 ## and the equivalence p-value (1 + max(eqhi, eqlo)) / (1 + B) against the pair margin, as for genes.
-coexpr_part_table <- function(nm, point, acc, base) {
-  up <- which(upper.tri(point[[nm]]))
-  est <- point[[nm]][up]; B <- acc$n
+## coexpr_part_rows takes the pairs' estimates est (one per accumulator position) and their identities base; coexpr_part_table reads the estimates of every
+## pair from the point matrices at the upper-triangle positions.
+coexpr_part_table <- function(nm, point, acc, base) coexpr_part_rows(nm, point[[nm]][which(upper.tri(point[[nm]]))], acc, base)
+coexpr_part_rows <- function(nm, est, acc, base) {
+  stopifnot(length(est) == nrow(base), length(acc[[paste0("sum_", nm)]]) == length(est))
+  B <- acc$n
   s <- acc[[paste0("sum_", nm)]]; ss <- acc[[paste0("sumsq_", nm)]]; nd <- acc[[paste0("ndef_", nm)]]
   se <- ifelse(nd > 1, sqrt(pmax(0, (ss - s^2 / nd) / (nd - 1))), NA_real_)
   n0 <- ifelse(is.na(est), NA_real_, ifelse(est > 0, acc[[paste0("le0_", nm)]], ifelse(est < 0, acc[[paste0("ge0_", nm)]], B)))
@@ -3018,6 +3075,68 @@ coexpr_k_table <- function(pre, point, acc, base) {
   data.frame(base, est = .ratio_k(point$dom[up], ref), n = n, n_undef = acc[[paste0(pre, "_undef")]],
              Fm1 = fr(acc[[paste0(pre, "_Fm1")]]), F0 = fr(acc[[paste0(pre, "_F0")]]), F1 = fr(acc[[paste0(pre, "_F1")]]),
              Gm1 = fr(acc[[paste0(pre, "_Gm1")]]), G0 = fr(acc[[paste0(pre, "_G0")]]), G1 = fr(acc[[paste0(pre, "_G1")]]))
+}
+
+## coexpr_plan_draw: draw b of a co-expression stage plan (plan: nSC, nSE and nH cells, the positions cis of the cis cells and tr of the trans cells among
+## the nH hybrid cells, seed and B). Later stages run tens of thousands of replicates, so each draw is made inside the job from the seed
+## plan$seed * DRAW.SEED.STRIDE + b, as plan_draw() makes the genes' draws, and no index file is shipped. The draw has the structure of make_coexpr_draws(): the
+## hybrid cells are resampled once and each copy keeps its cis or trans membership (HC indexes the cis-cell residuals, HT the trans-cell ones, the two alleles of
+## a cell sharing one index), and SC and SE resample the parents.
+coexpr_plan_draw <- function(b, plan) {
+  stopifnot(length(b) == 1, b >= 1, b <= plan$B, plan$B < DRAW.SEED.STRIDE, all(c("nSC", "nSE", "nH", "cis", "tr", "seed") %in% names(plan)))
+  with_local_seed(plan$seed * DRAW.SEED.STRIDE + b, {
+    h <- sample.int(plan$nH, plan$nH, replace = TRUE)
+    list(SC = sample.int(plan$nSC, plan$nSC, replace = TRUE), SE = sample.int(plan$nSE, plan$nSE, replace = TRUE),
+         HC = { m <- match(h, plan$cis); m[!is.na(m)] }, HT = { m <- match(h, plan$tr); m[!is.na(m)] })
+  })
+}
+
+## coexpr_pairs_one: replicate b of a later stage of the pair bootstrap, for the pairs that are still unsettled. A full replicate builds a correlation matrix
+## per group over every pair, so its cost grows with the square of the gene count; a later stage needs only a few pairs, and the Pearson correlation of rows
+## i and j over the resampled cells is the sum of the products of the standardized rows over n - 1, so each group standardizes only the genes these pairs use
+## and multiplies only the pairs asked for. The contrasts are those of coexpr_decompose() with shrink = FALSE (the pair tests): total = r_Pc - r_Pe, cis on the
+## cis cells, trans = total minus the allele contrast on the trans cells, dom = (r_Hc + r_He) / 2 - (r_Pc + r_Pe) / 2 on the trans cells and inh_c, inh_e,
+## with each pair's observed shared shift (pairs$shift, the decile median of its bin) subtracted from dom and from both inheritance contrasts, and cmt, par_sc
+## and par_se added (.coexpr_split_parts()). pairs holds the row indices i and j of the two genes in the residual matrices and shift; plan is the stage plan
+## (coexpr_plan_draw()). A gene with no variance among the resampled cells leaves the pair's correlation undefined (NA), as cor() does. Pairs are multiplied in
+## chunks of chunk rows, which bounds memory. Returns every contrast of .COEXPR.TEST.PARTS, one value per pair.
+coexpr_pairs_one <- function(b, plan, resid, pairs, chunk = 5000) {
+  stopifnot(all(c("i", "j", "shift") %in% names(pairs)), nrow(pairs) >= 1)
+  draw <- coexpr_plan_draw(b, plan)
+  g <- sort(unique(c(pairs$i, pairs$j))); ii <- match(pairs$i, g); jj <- match(pairs$j, g)
+  chunks <- split(seq_len(nrow(pairs)), ceiling(seq_len(nrow(pairs)) / chunk))
+  r_pairs <- function(M, cols) {                                      # correlation of each pair over the columns cols of residual matrix M
+    X <- M[g, cols, drop = FALSE]; n <- ncol(X); X <- X - rowMeans(X)
+    Z <- X / sqrt(rowSums(X^2) / (n - 1))
+    r <- unlist(lapply(chunks, function(k) rowSums(Z[ii[k], , drop = FALSE] * Z[jj[k], , drop = FALSE]))) / (n - 1)
+    ifelse(is.finite(r), r, NA_real_)
+  }
+  rpc <- r_pairs(resid$MIX.SC, draw$SC); rpe <- r_pairs(resid$MIX.SE, draw$SE)
+  rcc <- r_pairs(resid$HYC.SC, draw$HC); rce <- r_pairs(resid$HYC.SE, draw$HC)
+  rtc <- r_pairs(resid$HYT.SC, draw$HT); rte <- r_pairs(resid$HYT.SE, draw$HT)
+  total <- rpc - rpe
+  d <- .coexpr_split_parts(list(total = total, cis = rcc - rce, trans = total - (rtc - rte), dom = 0.5 * (rtc + rte) - 0.5 * (rpc + rpe) - pairs$shift,
+                                inh_c = rtc - rpc - pairs$shift, inh_e = rte - rpe - pairs$shift))
+  d[.COEXPR.TEST.PARTS]
+}
+
+## coexpr_stage_unsettled: the pairs of the co-expression bootstrap cb (coexpr_part_table() tables per contrast, with cb$n_boot the replicates of each pair)
+## whose calls could still change with more replicates, by the rule the genes follow (stage_unsettled(), .mc_unsettled()): every sign test of a contrast in
+## its BH family across pairs (cis minus trans enters only as a split test), and in each classification scheme (.COEXPR.TWO.TEST) the split tests of the
+## pair's current branch, each within its branch. eps is the Monte Carlo error level (STAGE.EPS). B_only restricts the result to the pairs that ran B_only
+## replicates, so a stage continues only the pairs of the stage before it. Returns the row positions of the unsettled pairs.
+coexpr_stage_unsettled <- function(cb, eps, sig = 0.05, B_only = NULL) {
+  nb <- cb$n_boot
+  stopifnot(length(nb) == nrow(cb$total), is.numeric(eps), length(eps) == 1, eps > 0, eps < 1)
+  all_p <- rep(TRUE, length(nb)); hit <- rep(FALSE, length(nb))
+  for (nm in setdiff(.COEXPR.TEST.PARTS, "cmt")) hit <- hit | .mc_unsettled(cb[[nm]]$p, nb, 2, all_p, eps, sig)
+  for (sc in names(.COEXPR.TWO.TEST)) {
+    cl <- .COEXPR.TWO.TEST[[sc]]
+    br <- .two_test_branch(p.adjust(cb[[cl[["x"]]]]$p, "BH"), p.adjust(cb[[cl[["y"]]]]$p, "BH"), cb[[cl[["x"]]]]$est, cb[[cl[["y"]]]]$est, sig)
+    for (t in .two_test_split_tests(.TWO.TEST.LABELS[[sc]])) hit <- hit | .mc_unsettled(cb[[cl[[t[2]]]]][[t[3]]], nb, if (t[3] == "p") 2 else 1, br %in% t[1], eps, sig)
+  }
+  if (!is.null(B_only)) hit <- hit & nb == B_only
+  which(hit)
 }
 
 ## se_floor_row: for attenuation floor f, the number of items (pairs or genes, named count_label) whose attenuation attn is at least f and the median
@@ -3861,12 +3980,13 @@ architecture_noise_check <- function(fit, score, feature) {
 ##
 ## The test runs on the full any-cis gene set (cis_classes), without the
 ## arch_frac magnitude cutoff used by promoter_noise_candidates(), because
-## selecting on magnitude first would cost power. It is a one-sided
-## binomial sign test against 50/50 (alternative = "greater"): if promoter
-## architecture is unrelated to which allele is noisier, concordant and
-## discordant genes are equally likely. Genes with delta or estimate equal
-## to 0 are dropped. A non-significant result means the candidate tables
-## in Section 6.5 should be read with caution.
+## selecting on magnitude first would cost power. If promoter architecture is unrelated to which allele is noisier, concordance is not one half
+## when either the promoter shifts or the cis estimates lean toward one species: with a the genes whose shift is positive and b those whose
+## oriented estimate (predicted sign times the estimate) is positive, out of n, the expected concordance is (a b + (n - a)(n - b)) / n^2. The
+## test therefore permutes the shifts across the eligible genes, which keeps both sign frequencies; the number concordant is then
+## 2 X + n - a - b with X hypergeometric (the genes positive on both), so the one-sided permutation p-value (p) is exact, with no draws. The
+## binomial test against one half (p_binom50) is kept beside it. Genes with delta or estimate equal to 0 are dropped. A non-significant
+## result means the candidate tables in Section 6.5 should be read with caution.
 promoter_direction_test <- function(contrasts, arch, reg_class, quantity = c("disp", "bsize"), cis_classes = .CIS_CLASSES) {
   quantity <- match.arg(quantity)
   stopifnot(nrow(contrasts) == length(reg_class), all(arch$gene == contrasts$gene, na.rm = TRUE))
@@ -3876,11 +3996,13 @@ promoter_direction_test <- function(contrasts, arch, reg_class, quantity = c("di
     ok <- .concordance_eligible(delta, est, reg_class, cis_classes)
     n          <- sum(ok)
     n_conc     <- sum(.concordant(delta[ok], est[ok], quantity))
-    bt <- if (n > 0) binom.test(n_conc, n, p = 0.5, alternative = "greater")
-          else list(p.value = NA_real_)
+    a <- sum(delta[ok] > 0); b <- sum(predicted_sign * est[ok] > 0)
+    x_min <- ceiling((n_conc - n + a + b) / 2)                       # concordant >= n_conc exactly when X >= x_min
     data.frame(quantity = quantity, predicted_sign = predicted_sign, n = n, n_concordant = n_conc,
                frac_concordant = if (n > 0) n_conc / n else NA_real_,
-               p = bt$p.value)
+               frac_expected = if (n > 0) (a * b + (n - a) * (n - b)) / n^2 else NA_real_,
+               p = if (n > 0) phyper(x_min - 1, b, n - b, a, lower.tail = FALSE) else NA_real_,
+               p_binom50 = if (n > 0) binom.test(n_conc, n, p = 0.5, alternative = "greater")$p.value else NA_real_)
   }
   features <- c("TATA" = "tata_noise_delta", "poly(dA:dT)" = "polyat_noise_delta", "nucleosome occupancy (NuPoP)" = "occ_noise_delta")
   do.call(rbind, lapply(names(features), function(f) cbind(feature = f, one_feature(arch[[features[[f]]]]))))
@@ -4812,6 +4934,8 @@ species_composition_report <- function(cc1, cc2, met1, met2, diag1, diag2, label
 ## trans environment is higher: the sign of the cis contrast for the groups where cis is significant (Cis, Cis + trans, Opposing; in Cis + trans cis and
 ## trans share it) and of the trans contrast for the Trans group, so a compensatory gene, whose parents do not differ, has a direction. No difference has none
 ## and gives one set (_all). Set names strip spaces and punctuation, with "+" written as "and": "Cis + trans: equal" -> "Cisandtransequal_Sc".
+## attr(, "universe") holds the genes the scheme classified for this quantity (a group other than NA), within universe: the background each set is tested
+## against, since a gene that could not be classified could not have entered a set, and eligibility leans toward expressed, well-measured genes.
 build_reg_go_sets <- function(contrasts, pr, universe, quantity = c("mean", "disp", "bsize", "kbal"), sig = 0.05) {
   quantity <- match.arg(quantity)
   ct   <- two_test_class(contrasts, pr, quantity, "regulation", sig)
@@ -4825,13 +4949,14 @@ build_reg_go_sets <- function(contrasts, pr, universe, quantity = c("mean", "dis
                   list(v = ifelse(grepl(": ", ct$class, fixed = TRUE), ct$class, NA), k = unique(ct$class[grepl(": ", ct$class, fixed = TRUE)]))))
     for (k in sort(lv$k)) for (d in unique(dirn[lv$v %in% k & !is.na(dirn)]))
       sets[[paste0(tag(k), "_", d)]] <- intersect(genes[lv$v %in% k & dirn %in% d], universe)
-  sets
+  structure(sets, universe = intersect(genes[!is.na(ct$group)], universe))
 }
 
 ## build_component_go_sets: "any-cis" or "any-trans" gene sets, pooled across regulatory class: every gene whose cis (or trans) contrast is significant
 ## (q < sig): the genes of .CIS_CLASSES (or .TRANS_CLASSES) plus any Ambiguous gene with that contrast significant, split by the sign of that component's
 ## own estimate (Sc or Se higher). It is read straight from the q-values and estimates.
-## Returns a two-element named list, "AnyCis_Sc"/"AnyCis_Se" or "AnyTrans_Sc"/"AnyTrans_Se" depending on `component`
+## Returns a two-element named list, "AnyCis_Sc"/"AnyCis_Se" or "AnyTrans_Sc"/"AnyTrans_Se" depending on `component`, with attr(, "universe") the genes whose
+## contrast was tested (a q-value), within universe, as the background of both sets.
 build_component_go_sets <- function(contrasts, pr, universe, component = c("cis", "trans"), quantity = c("mean", "disp", "bsize", "kbal"), sig = 0.05) {
   component <- match.arg(component)
   quantity  <- match.arg(quantity)
@@ -4843,7 +4968,7 @@ build_component_go_sets <- function(contrasts, pr, universe, component = c("cis"
   tag   <- if (component == "cis") "AnyCis" else "AnyTrans"
 
   by_dir <- list(Sc = intersect(genes[sigc & est > 0], universe), Se = intersect(genes[sigc & est < 0], universe))
-  setNames(by_dir, paste0(tag, "_", names(by_dir)))
+  structure(setNames(by_dir, paste0(tag, "_", names(by_dir))), universe = intersect(genes[!is.na(p_c)], universe))
 }
 
 ## Splits genes into low, average and high groups by a continuous score, using the outer quantiles
@@ -4858,8 +4983,13 @@ frac_group_sets <- function(genes, score, probs = c(0.25, 0.75)) {
        High    = genes[score >= cuts[2]])
 }
 
-## ora_jobs: one over-representation job per gene set in sets (named group::set), all against the same universe.
-ora_jobs <- function(sets, universe, group) setNames(lapply(sets, function(s) list(kind = "ora", genes = s, universe = universe)), paste0(group, "::", names(sets)))
+## ora_jobs: one over-representation job per gene set in sets (named group::set), against universe: one vector shared by every set, or a list named as sets
+## holding each set's own background (the genes eligible for the contrast or classification the set comes from).
+ora_jobs <- function(sets, universe, group) {
+  stopifnot(!is.list(universe) || identical(names(universe), names(sets)))
+  setNames(lapply(names(sets), function(k) list(kind = "ora", genes = sets[[k]], universe = if (is.list(universe)) universe[[k]] else universe)),
+           paste0(group, "::", names(sets)))
+}
 
 ## gse_job_set: the rank-based enrichment jobs (BP, MF, CC) for rank list q of ranks_lists, named GSE::GO.GSE.<q>.<ontology>.
 gse_job_set <- function(q, ranks_lists) {

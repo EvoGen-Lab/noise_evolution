@@ -26,7 +26,7 @@ stopifnot("dom_shift_bins_ckpt1.R needs the Section 1 checkpoint" = file.exists(
 load(ckpt_path(1))      # MIX.SC, MIX.SE, HYB.SC, HYB.SE
 stopifnot(identical(rownames(MIX.SC), rownames(HYB.SC)), identical(rownames(MIX.SE), rownames(MIX.SC)), identical(rownames(HYB.SE), rownames(HYB.SC)))
 
-## Fits of the four groups (as MID1): per-genome mean rate and split-corrected phi
+## Fits of the four groups (as MID1): per-genome mean rate and phi
 M5.MATS  <- list(Pc = MIX.SC, Pe = MIX.SE, Hc = HYB.SC, He = HYB.SE)
 M5.EXPOS <- library_offsets(colSums(MIX.SC), colSums(MIX.SE), colSums(HYB.SC), colSums(HYB.SE))$expos
 M5.GENE.IDS <- informative_genes(M5.MATS, MID5.MIN.COUNT)

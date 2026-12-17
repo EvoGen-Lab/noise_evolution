@@ -666,7 +666,7 @@ NCELLS <- vapply(SPLIT.FIT.MATS, ncol, integer(1))
 ## that of the NB maximum likelihood mean by a factor between 1 and the cap 1 + CV^2(O) = N sum O^2 / (sum O)^2 (CV the population CV of the group's offsets),
 ## the factor at which mu-hat is as precise as the NB mean would be with N_eff = (sum O)^2 / sum O^2 cells. OFFSET.CAP gives the CV and the cap of each group
 ## (the parents on their offsets L / D, each hybrid allele on its allele offsets L_Hc / D or L_He / D, all cells) and the quartiles of each gene's realized ratio
-## (var_ratio_gene() at its fitted mu and phi, the split-corrected phi for an allele) over the genes with a positive mean and a fitted phi; VAR.RATIO holds the
+## (var_ratio_gene() at its fitted mu and phi, the allele's own fit for an allele) over the genes with a positive mean and a fitted phi; VAR.RATIO holds the
 ## per-gene ratios. A ratio sits near 1 when phi M is small (low expression or phi near zero) and approaches the cap as phi M grows.
 VAR.RATIO <- local({
   grp <- c(Pc = "MIX.SC", Pe = "MIX.SE", Hc = "HYB.SC", He = "HYB.SE")
@@ -734,7 +734,7 @@ SPLIT.FITS.W <- local({
 ## with every contrast defined: an informative mean and a fitted phi > 0 in every contrast dataset, the single gene set of the main-text comparisons (GENES).
 ## CV2 and the Fano factor of every gene in each full dataset and in the per-genome hybrid are reported only: they enter no contrast and no test (Methods:
 ## Negative binomial model). Both are model values at the reference depth (offset 1), from the per-genome mean rate mu (each allele offset by its own library)
-## and the split-corrected dispersion phi: CV2 = 1 / mu + phi, the Poisson part plus the excess, and Fano = 1 + phi mu, which depends on the depth it is
+## and the dispersion phi: CV2 = 1 / mu + phi, the Poisson part plus the excess, and Fano = 1 + phi mu, which depends on the depth it is
 ## evaluated at. The per-genome hybrid takes mu_H = (mu_Hc + mu_He) / 2 and, CV2 being a raw-scale quantity, the arithmetic mean of the two allele
 ## dispersions (Methods: Per-genome hybrid estimates). A phi of zero gives the Poisson values 1 / mu and 1.
 VALID.SCALES <- c("mean", "raw", "log", "bsize", "rbsize", "kbal")   # the scales of the definition flags <scale>_<mode>_valid
@@ -854,7 +854,7 @@ cat("Margins of the equivalence tests (log2):\n"); print(round(CLASS.MARGIN, 4))
 
 ## Mean-adjusted dispersion (Methods: Mean-adjusted dispersion; supplement). log2 phi falls with log2 mu across genes, so a gene whose mean changes also moves
 ## its expected phi. Each group (Pc, Pe, Hc, He) gets its own trend of log2 phi in log2 mu, fitted once on the observed fits of all its cells (the hybrid
-## alleles on all hybrid cells, split-corrected and unscaled) and held fixed; every replicate takes the residual of log2 phi from its group's trend at its own
+## alleles on all hybrid cells, unscaled) and held fixed; every replicate takes the residual of log2 phi from its group's trend at its own
 ## mean (boot_contrasts_one(trend = )), giving the quantity mdisp. Group-specific trends remove any shift shared by the hybrid alleles, so mdisp needs no
 ## shared shift and its inheritance contrasts compare each genome with its own trend.
 MDISP.TREND <- lapply(c(Pc = "MIX.SC", Pe = "MIX.SE", Hc = "HYB.SC", He = "HYB.SE"), function(k) mdisp_trend_fit(CONTRAST.FITS.INFER[[k]]))
@@ -902,6 +902,17 @@ cat(sprintf("Shared shift: %d equivalent calibrator genes of %d; log2 Xi = %.3f 
             sum(DOM.ADJ.CAL), nrow(BOOT.STAGE1), DOM.SHIFT.COEF[["intercept"]], DOM.SHIFT.COEF[["slope"]], DOM.SHIFT.COEF[["x_min"]], DOM.SHIFT.COEF[["x_max"]]))
 cat(sprintf("For comparison, on the %d non-significant calibrators: log2 Xi = %.3f %+.3f log2 mu_H, held outside %.2f to %.2f\n", sum(DOM.ADJ.CAL.NONSIG),
             DOM.SHIFT.NONSIG.COEF[["intercept"]], DOM.SHIFT.NONSIG.COEF[["slope"]], DOM.SHIFT.NONSIG.COEF[["x_min"]], DOM.SHIFT.NONSIG.COEF[["x_max"]]))
+# The genes whose shift rests on extrapolation (DOM.SHIFT.EXTRAP): those with log2 mu_H outside the calibrators' range, how far the extended line departs
+# there from the same line held at its end values, and the share of them whose departure exceeds a quarter of the dispersion margin, which is the size of
+# change that can move an equivalence or sign decision. The shifted contrasts of these genes are the ones the choice to extend the line decides.
+DOM.SHIFT.EXTRAP <- local({
+  x <- LOG2.MU.H[names(DOM.SHIFT)]; lo <- DOM.SHIFT.COEF[["x_min"]]; hi <- DOM.SHIFT.COEF[["x_max"]]
+  held <- DOM.SHIFT.COEF[["intercept"]] + DOM.SHIFT.COEF[["slope"]] * pmin(pmax(x, lo), hi); dev <- DOM.SHIFT - held
+  out <- x < lo | x > hi
+  data.frame(genes = length(x), below_range = sum(x < lo), above_range = sum(x > hi), median_abs_departure = median(abs(dev[out])),
+             max_abs_departure = max(c(0, abs(dev[out]))), share_beyond_quarter_margin = mean(abs(dev[out]) > 0.25 * CLASS.DELTA.PHI), row.names = NULL)
+})
+cat("Genes outside the calibrators' range of log2 mu_H, where the line is extended:\n"); print(DOM.SHIFT.EXTRAP, digits = 3, row.names = FALSE)
 
 ## ---- Cluster round trip 2: Rscript gene_boot.R with GENE_BOOT_STAGE=2 (one task) ----
 ## The second stage reads gene_boot_inputs.rda and gene_shift_inputs.rda (DOM.SHIFT), reruns the first-stage draws with the fixed shift, and writes
@@ -944,6 +955,13 @@ BOOT.STAGE.COUNTS <- data.frame(family = names(.BOOT.FAMILIES),
 BOOT.STAGE.COUNTS$unsettled_after_last <- vapply(names(.BOOT.FAMILIES), function(fam) length(stage_unsettled(BOOT.CONTRASTS.INFER, fam, STAGE.EPS, B_only = N.BOOT.STAGE[["stage4"]])), integer(1))
 cat("Genes by the final stage of each family (columns: replicates), and genes still unsettled after the last stage:\n"); print(BOOT.STAGE.COUNTS, row.names = FALSE)
 write.csv(BOOT.STAGE.COUNTS, file.path(TABLE.DIR, "bootstrap_stage_counts.csv"), row.names = FALSE)
+# How far Monte Carlo error could still move each BH family (BH.MC.RANGE, bh_mc_family()): the discoveries R at the final p-values and the range [R_min,
+# R_max] with every test at the upper or the lower end of its Clopper-Pearson bound (level 1 - STAGE.EPS). The staging rule judges each test against the band
+# where the cutoff lies, a band that moves with the other tests, so this range is the family-level check of that rule.
+BH.MC.RANGE <- do.call(rbind, lapply(names(.BOOT.FAMILIES), bh_mc_family, bc = BOOT.CONTRASTS.INFER, eps = STAGE.EPS, sig = CLASS.SIG))
+cat(sprintf("BH families whose discoveries could move within the Monte Carlo bounds: %d of %d (largest range %d)\n",
+            sum(BH.MC.RANGE$R_max > BH.MC.RANGE$R_min), nrow(BH.MC.RANGE), max(BH.MC.RANGE$R_max - BH.MC.RANGE$R_min)))
+write.csv(BH.MC.RANGE, file.path(TABLE.DIR, "bh_monte_carlo_range.csv"), row.names = FALSE)
 
 ## The moment-estimator flag (Methods Appendix C). w<quantity>_<mode>_flag is TRUE when the weighted moment estimate of a dispersion-family contrast lies
 ## outside the 95% percentile interval of its Cox-Reid contrast, read from the gene's final bootstrap stage, so the flag compares the moment estimate with the
@@ -1004,6 +1022,27 @@ FIT.STATUS.COUNTS <- local({
 })
 cat("Fit status by dataset (observed genes; bootstrap refits summed over genes and replicates):\n"); print(FIT.STATUS.COUNTS, row.names = FALSE)
 write.csv(FIT.STATUS.COUNTS, file.path(TABLE.DIR, "fit_status_counts.csv"), row.names = FALSE)
+# A failed refit counts as a zero dispersion, which puts a log2 contrast at +-Inf on the side of the group that failed; failures are expected only where counts
+# are low and the noise is near the Poisson limit, but a failure in one group pushes a contrast one way. The rates that make this acceptable are set here,
+# before the results are read: FIT.FAIL.MAX for the share of a dataset's refits that fail, and FIT.FAIL.GENE for one gene's share in any of its datasets.
+# FIT.FAIL.FLAG marks the genes above FIT.FAIL.GENE, and FIT.FAIL.SUMMARY counts their significant dispersion-family calls, which rest partly on failures.
+FIT.FAIL.MAX <- 0.01; FIT.FAIL.GENE <- 0.05
+FIT.STATUS.COUNTS$boot_fail_share <- FIT.STATUS.COUNTS$boot_failed / (FIT.STATUS.COUNTS$boot_fitted + FIT.STATUS.COUNTS$boot_boundary + FIT.STATUS.COUNTS$boot_failed)
+if (any(FIT.STATUS.COUNTS$boot_fail_share > FIT.FAIL.MAX, na.rm = TRUE))
+  warning(sprintf("bootstrap refits fail in more than %.0f%% of the replicates of %s; inspect those fits before reading their contrasts", 100 * FIT.FAIL.MAX,
+                  paste(FIT.STATUS.COUNTS$dataset[FIT.STATUS.COUNTS$boot_fail_share > FIT.FAIL.MAX], collapse = ", ")), call. = FALSE)
+FIT.FAIL.FLAG <- local({
+  bc <- BURST.CONTRASTS.INFER; flag <- rep(FALSE, nrow(bc))
+  for (grp in .CONTRAST.GROUPS) flag <- flag | (bc[[paste0("fs_", grp, "_fail")]] / bc$n_boot_disp > FIT.FAIL.GENE) %in% TRUE
+  setNames(flag, bc$gene)
+})
+FIT.FAIL.SUMMARY <- local({
+  sig <- rep(FALSE, nrow(PR.INFER))
+  for (k in grep("^a?(disp|bsize|kbal|rdisp|ralpha|rbsize|rkbal)_.*_q$", names(PR.INFER), value = TRUE)) sig <- sig | (PR.INFER[[k]] < CLASS.SIG) %in% TRUE
+  data.frame(genes_flagged = sum(FIT.FAIL.FLAG), significant_disp_calls_flagged = sum(FIT.FAIL.FLAG[PR.INFER$gene] & sig))
+})
+cat(sprintf("Genes with refits failing in more than %.0f%% of replicates in a dataset: %d (with a significant dispersion-family call: %d)\n",
+            100 * FIT.FAIL.GENE, FIT.FAIL.SUMMARY$genes_flagged, FIT.FAIL.SUMMARY$significant_disp_calls_flagged))
 
 ## Correlation of the mean and dispersion errors on shared cells (Methods Appendix F). Fitted on the same cells, the errors of mu and phi are uncorrelated only
 ## when the counts follow the NB (a gamma expression factor); disjoint cells leave them uncorrelated whatever the factor. The stage-1 job records, per gene,
@@ -1274,20 +1313,24 @@ write.csv(ALLELE.DISP$summary, file.path(TABLE.DIR, "allele_dispersion_check.csv
 
 # The two-allele decomposition of the hybrid's noise (Methods Appendix D), from all hybrid cells: per gene the extrinsic and intrinsic variances and the log2 and raw ploidy shifts Lambda and Lambda_raw (the fall in dispersion when the two alleles are summed), on the matched set in
 # PLOIDY.SHIFT and PLOIDY.SHIFT.RAW. They are reported only: the inheritance calls compare the per-genome hybrid with the parents.
-PLOIDY.COMP <- ploidy_components(HYB.SC, HYB.SE, EXPO.HYB.SC, EXPO.HYB.SE)
+PLOIDY.COMP <- ploidy_components(HYB.SC, HYB.SE, EXPO.HYB.SC, EXPO.HYB.SE, colSums(HYB.SC), colSums(HYB.SE))
 PLOIDY.SHIFT     <- setNames(PLOIDY.COMP$Lambda, rownames(PLOIDY.COMP))[GENES]
 PLOIDY.SHIFT.RAW <- setNames(PLOIDY.COMP$Lambda_raw, rownames(PLOIDY.COMP))[GENES]
 cat(sprintf("Ploidy shift: median Lambda %.3f (log2), median Lambda_raw %.4f\n", median(PLOIDY.COMP$Lambda, na.rm = TRUE), median(PLOIDY.COMP$Lambda_raw, na.rm = TRUE)))
 
-# Appendix D quantities, reported only: per gene the Hc share of the summed count (c_share, the document's c), the split-corrected extrinsic and intrinsic variances (sigma2_v, sigma2_q),
-# the intrinsic share omega, the log2 and raw ploidy shifts (Lambda, Lambda_raw) and the dispersion of the summed counts phi_sum (fitted without a split
-# correction). ROUTE.CHECK compares the per-genome hybrid dispersion that every dominance contrast uses (the geometric mean of the two split-corrected allele
+# Appendix D quantities, reported only: per gene the Hc share of the summed count (c_share, the document's c), the extrinsic and intrinsic variances (sigma2_v,
+# sigma2_q, truncated at zero, with their untruncated values sigma2_v_raw and sigma2_q_raw), the intrinsic share omega, the log2 and raw ploidy shifts (Lambda,
+# Lambda_raw) and the dispersion of the summed counts phi_sum. The share of genes truncated is printed beside the medians, since truncation lifts a variance near
+# zero and piles omega at 0 or 1. ROUTE.CHECK compares the per-genome hybrid dispersion that every dominance contrast uses (the geometric mean of the two allele
 # dispersions) with the route through the summed counts (log2 phi_sum + Lambda) on the matched set: their Spearman correlation and the median and spread of their
-# log2 difference. PHI.MU.COR is the Spearman correlation of phi with the fitted mean across the genes with an informative mean and phi > 0 in each dataset.
-APPENDIX.D <- data.frame(gene = rownames(PLOIDY.COMP), PLOIDY.COMP[, c("c_share", "sigma2_v", "sigma2_q", "omega", "Lambda", "Lambda_raw")],
+# log2 difference. The allele and summed fits keep their finite-library floors while sigma2_q is exact, so the route check carries the difference of the floors. PHI.MU.COR is the Spearman correlation of phi with the fitted mean across the genes with an informative mean and phi > 0 in each dataset.
+APPENDIX.D <- data.frame(gene = rownames(PLOIDY.COMP), PLOIDY.COMP[, c("c_share", "sigma2_v", "sigma2_q", "omega", "Lambda", "Lambda_raw", "sigma2_v_raw", "sigma2_q_raw")],
                          phi_sum = SPLIT.FITS$HYB.COMB[rownames(PLOIDY.COMP), "DISP"], row.names = NULL)
 cat("Appendix D quantities (medians over genes with both allele means positive):\n")
 print(round(sapply(APPENDIX.D[PLOIDY.COMP$good, -1], median, na.rm = TRUE), 5))
+cat(sprintf("Truncated at zero: sigma2_v %.3f, sigma2_q %.3f of genes with both allele means positive; omega at 0 %.3f, at 1 %.3f\n",
+            mean(PLOIDY.COMP$sigma2_v_raw[PLOIDY.COMP$good] < 0), mean(PLOIDY.COMP$sigma2_q_raw[PLOIDY.COMP$good] < 0),
+            mean(PLOIDY.COMP$omega[PLOIDY.COMP$good] == 0, na.rm = TRUE), mean(PLOIDY.COMP$omega[PLOIDY.COMP$good] == 1, na.rm = TRUE)))
 write.csv(APPENDIX.D, file.path(TABLE.DIR, "appendix_d_quantities.csv"), row.names = FALSE)
 ROUTE.CHECK <- local({
   a <- 0.5 * (log2(SPLIT.FITS$HYB.SC[GENES, "DISP"]) + log2(SPLIT.FITS$HYB.SE[GENES, "DISP"]))
@@ -1345,7 +1388,7 @@ save(GENES, GENE.TABLE, SPLIT.FITS, SPLIT.FITS.W, CONTRAST.FITS, CONTRAST.MATS, 
      SPLIT.IDX.MEAN, SPLIT.IDX.DISP, SPLIT.IDX.KBAL, SPLIT.IDX.BSIZE, SPLIT.FRAC, CLASS.DELTA.PHI, CLASS.MARGIN, CLASS.SIG,
      STATE.MEMBERS, COND.CONTRASTS, PLOIDY.COMP,
      ANALYSIS.STATUS, ANALYSIS.COUNTS, FIT.COUNTS, EXCLUDED.COUNTS, GENE.SET.SIZES, SPLIT.OFFSET, PARTITION.REPORT, PILOT.LOGPHI.SE, PILOT.PRECISION,
-     DOM.SHIFT.COEF, DOM.SHIFT.DECILES, DOM.ADJ.SUMMARY, BOOT.STAGE.COUNTS, FIT.STATUS.COUNTS, STATE.SCORE.SUMMARY, STATE.FLAG.SUMMARY, STATE.FLAGGED,
+     DOM.SHIFT.COEF, DOM.SHIFT.DECILES, DOM.SHIFT.EXTRAP, DOM.ADJ.SUMMARY, BOOT.STAGE.COUNTS, BH.MC.RANGE, FIT.STATUS.COUNTS, FIT.FAIL.FLAG, FIT.FAIL.SUMMARY, STATE.SCORE.SUMMARY, STATE.FLAG.SUMMARY, STATE.FLAGGED,
      WEIGHT.CHECK, ALLELE.DISP, APPENDIX.D, ROUTE.CHECK, PHI.MU.COR, PLOIDY.CHECK, DROPOUT.AIC, OFFSET.CAP, VAR.RATIO, MD.COR.SUMMARY,
      file = ckpt_path(2))
 
@@ -1681,17 +1724,19 @@ set.seed(SEED.SECTION + 4)
 #
 # Reliability (RHO.ALL) is, for each gene, the fraction of its count variance that is cell-to-cell expression variation rather than Poisson counting noise:
 # rho = phi mu / (1 + phi mu), from the fitted NB mean and dispersion (Var = mu + phi mu^2). The residual of a gene with low rho mostly reflects counting noise,
-# so correlations between such genes measure noise against noise. CO.GENES keeps the genes reliable enough for that correlation to be meaningful, among the
+# so correlations between such genes measure noise against noise. Each cell's residual is standardized by its own variance, so rho is the mean over cells
+# of phi M_i / (1 + phi M_i) at each cell's expected count M_i (gene_reliability(kind = "residual")). CO.GENES keeps the genes reliable enough for that correlation to be meaningful, among the
 # matched genes (GENES): the union of the top CO.TOP genes by expression in each of the four groups (Pc, Pe, Hc, He), so neither species sets the list, plus
 # any other gene with rho > 0.3 in every group (RHO.ALL is the minimum over the groups, since a pair is compared in every group).
 CO.TOP <- 300
-RHO.ALL <- gene_reliability(CONTRAST.FITS[c("MIX.SC", "MIX.SE", "HYB.SC", "HYB.SE")], GENES)
+RHO.ALL <- gene_reliability(CONTRAST.FITS[c("MIX.SC", "MIX.SE", "HYB.SC", "HYB.SE")], GENES,
+                            expos = list(MIX.SC = EXPO.MIX.SC, MIX.SE = EXPO.MIX.SE, HYB.SC = EXPO.HYB.SC, HYB.SE = EXPO.HYB.SE), kind = "residual")
 CO.GENES <- union(unlist(lapply(CONTRAST.FITS[c("MIX.SC", "MIX.SE", "HYB.SC", "HYB.SE")], function(f) GENES[order(f[GENES, "MU"], decreasing = TRUE)][seq_len(CO.TOP)])),
                   names(RHO.ALL)[RHO.ALL > 0.3])
 cat(sprintf("Co-expression genes (CO.GENES): %d\n", length(CO.GENES)))
 
 # Pearson residuals (Methods: Co-expression), each from its offset NB fit: the parents with their library offsets and each hybrid allele with its own library
-# offset and its split-corrected dispersion. Pairs take the cis and trans partition of the dispersion (noise) axis, as single genes do (SPLIT.IDX.DISP): the cis
+# offset and its fitted dispersion. Pairs take the cis and trans partition of the dispersion (noise) axis, as single genes do (SPLIT.IDX.DISP): the cis
 # contrast compares the two alleles in the cis cells, and trans, dom and the inheritance contrasts use the trans cells, each fitted on its own cells
 # (HYC.SC.N / HYC.SE.N, HYT.SC.N / HYT.SE.N), so no contrast built on the hybrid alleles shares cells with cis.
 RESID <- list(
@@ -1763,10 +1808,63 @@ CB <- CB.REPS[[1]]
 CB2 <- CB.REPS[[2]]
 ## ---- end cluster round trip ----
 
+## ---- Cluster round trips: Rscript coexpr_boot.R with COEXPR_STAGE=2, then 3 (job arrays over pair blocks, coexpr_boot_stage.sub) ----
+# The sign test's p-value cannot fall below 2 / (B + 1), and with m pairs BH rejects nothing at that floor until about m (2 / (B + 1)) / CLASS.SIG pairs reach
+# it, which at 5,000 replicates and hundreds of thousands of pairs is thousands of pairs. Pairs are therefore staged as genes are (Methods: Co-expression,
+# Inference for pairs): after stage 1, a pair continues to COEXPR.STAGE.B[["stage2"]] fresh replicates, and then to COEXPR.STAGE.B[["stage3"]], while a test
+# that decides its call is unsettled (coexpr_stage_unsettled(): the Clopper-Pearson bound at level 1 - STAGE.EPS of its p-value meets the band where its BH
+# cutoff lies). Each stage reads coexpr_stage<s>_inputs.rda (STAGE.PAIRS: the row in CB, the residual rows of the two genes and the pair's fixed shared shift;
+# STAGE.EST; STAGE.PLAN, whose draws are made inside the job; STAGE.KEY; N.COEXPR.STAGE.ARRAY) and writes one coexpr_stage<s>_output_<k>of<K>.rda per pair
+# block. The later stage's SE, p and pe replace those of the earlier one for the pairs that reached it; the estimates, k and k_trans stay from stage 1.
+COEXPR.STAGE.B <- c(stage1 = N.COEXPR, stage2 = 20000, stage3 = 100000)
+CB$n_boot <- rep(N.COEXPR, nrow(CB$total))
+for (st in 2:3) CB <- local({
+  rows <- coexpr_stage_unsettled(CB, STAGE.EPS, CLASS.SIG, B_only = COEXPR.STAGE.B[[st - 1]])
+  cat(sprintf("Co-expression stage %d: %d pairs continue (%d replicates)\n", st, length(rows), COEXPR.STAGE.B[[st]]))
+  if (!length(rows)) return(CB)
+  gn <- rownames(RESID$MIX.SC)
+  STAGE.PAIRS <- data.frame(row = rows, i = match(CB$total$gene_i[rows], gn), j = match(CB$total$gene_j[rows], gn),
+                            shift = unname(attr(RESID, "dom_shift")[as.character(attr(RESID, "dom_bins")[rows])]))
+  STAGE.EST <- lapply(setNames(.COEXPR.TEST.PARTS, .COEXPR.TEST.PARTS), function(nm) CB[[nm]]$est[rows])
+  STAGE.PLAN <- list(nSC = ncol(RESID$MIX.SC), nSE = ncol(RESID$MIX.SE), nH = ncol(HYB.SC), cis = sort(SPLIT.IDX.DISP$c),
+                     tr = setdiff(seq_len(ncol(HYB.SC)), SPLIT.IDX.DISP$c), seed = SEED.COEXPR + 100 + st, B = COEXPR.STAGE.B[[st]])
+  N.COEXPR.STAGE.ARRAY <- min(10L, length(rows))
+  STAGE.KEY <- list(stage = st, rows = rows, plan = STAGE.PLAN[c("seed", "B")], margin = COEXPR.MARGIN)
+  save(RESID, COEXPR.MARGIN, STAGE.PAIRS, STAGE.EST, STAGE.PLAN, STAGE.KEY, N.COEXPR.STAGE.ARRAY, file = file.path(INPUT.DIR, sprintf("coexpr_stage%d_inputs.rda", st)))
+  cb <- CB
+  for (k in seq_len(N.COEXPR.STAGE.ARRAY)) {
+    file <- sprintf("coexpr_stage%d_output_%dof%d.rda", st, k, N.COEXPR.STAGE.ARRAY); env <- new.env()
+    load_cluster_output(file.path(OUTPUT.DIR, file), sprintf("coexpr_boot.R (stage %d)", st), envir = env)
+    check_cluster_key(env$STAGE.KEY, STAGE.KEY, file, sprintf("coexpr_boot.R (stage %d)", st))
+    for (nm in .COEXPR.TEST.PARTS) {
+      stopifnot(isTRUE(all.equal(cb[[nm]]$est[env$ROWS], env$CBS[[nm]]$est)))
+      cb[[nm]][env$ROWS, c("se", "p", "pe")] <- env$CBS[[nm]][c("se", "p", "pe")]
+    }
+    cb$n_boot[env$ROWS] <- COEXPR.STAGE.B[[st]]
+  }
+  stopifnot(sum(cb$n_boot == COEXPR.STAGE.B[[st]]) == length(rows))
+  cb
+})
+## ---- end cluster round trips ----
+# Monte Carlo resolution of the pair tests (COEXPR.RESOLUTION): per contrast the pairs tested (m), the p-value floor 2 / (B + 1) at each stage and the number
+# of pairs BH needs at that floor before it can reject any (m floor / CLASS.SIG), the pairs at their final floor, the pairs by final stage and the pairs still
+# unsettled after the last stage, whose calls rest on Monte Carlo error at about STAGE.EPS.
+COEXPR.RESOLUTION <- do.call(rbind, lapply(setdiff(.COEXPR.TEST.PARTS, "cmt"), function(nm) {
+  p <- CB[[nm]]$p; ok <- !is.na(p); m <- sum(ok); fl <- 2 / (COEXPR.STAGE.B + 1)
+  data.frame(contrast = nm, m = m, floor_stage1 = fl[[1]], bh_need_stage1 = ceiling(m * fl[[1]] / CLASS.SIG), floor_last = fl[[length(fl)]],
+             bh_need_last = ceiling(m * fl[[length(fl)]] / CLASS.SIG), at_floor = sum(ok & p <= 2 / (CB$n_boot + 1) + 1e-15),
+             significant = sum(p.adjust(p[ok], "BH") < CLASS.SIG), row.names = NULL)
+}))
+COEXPR.RESOLUTION$unsettled_after_last <- length(coexpr_stage_unsettled(CB, STAGE.EPS, CLASS.SIG, B_only = COEXPR.STAGE.B[["stage3"]]))
+COEXPR.RESOLUTION <- cbind(COEXPR.RESOLUTION, do.call(rbind, lapply(COEXPR.RESOLUTION$contrast, function(nm) t(bh_mc_range(CB[[nm]]$p, CB$n_boot, 2, STAGE.EPS, CLASS.SIG))[, c("R_min", "R_max"), drop = FALSE])))
+cat("Pairs by final stage:\n"); print(table(factor(CB$n_boot, levels = COEXPR.STAGE.B)))
+cat("Monte Carlo resolution of the pair tests:\n"); print(COEXPR.RESOLUTION, digits = 3, row.names = FALSE)
+write.csv(COEXPR.RESOLUTION, file.path(TABLE.DIR, "coexpr_resolution.csv"), row.names = FALSE)
+
 ## 4.3 Bootstrap reliability check
 # Bootstrap SE of each pair against its predicted attenuation sqrt(rho_i rho_j): the floor where the SE stops falling guides the reliability floor of CO.GENES.
 # REL.CHECK holds the Spearman correlation of the two, the binned medians drawn over the scatter, and per candidate floor the pairs kept and their median SE.
-RHO.TOTAL <- gene_reliability(CONTRAST.FITS[c("MIX.SC", "MIX.SE")], GENES)
+RHO.TOTAL <- gene_reliability(CONTRAST.FITS[c("MIX.SC", "MIX.SE")], GENES, expos = list(MIX.SC = EXPO.MIX.SC, MIX.SE = EXPO.MIX.SE), kind = "residual")
 fig_pdf("extra/S_coexpr_reliability_check.pdf", 7, 6)
 REL.CHECK <- local({
   rho <- RHO.TOTAL[CO.GENES]
@@ -1814,6 +1912,62 @@ write.csv(data.frame(CB$total[c("gene_i", "gene_j")], CB.Q), file.path(TABLE.DIR
 CB.CLASS      <- coexpr_two_test_class(CB, "regulation")
 CB.DOM.CLASS  <- coexpr_two_test_class(CB, "inheritance")
 CB.TDOM.CLASS <- coexpr_two_test_class(CB, "trans_inh")
+
+## 4.5b Differential attenuation of the pair correlations
+# A residual correlation is the biological correlation attenuated by about sqrt(R_g R_g'), the reliabilities of the two genes in that group, and groups differ
+# in depth, cell number and dispersion, so two groups with one biological correlation can differ in observed correlation. The CO.GENES floor does not equalize
+# attenuation across groups. COEXPR.ATTN compares, per contrast, the observed point contrasts with those of the disattenuated correlations
+# r / sqrt(R_g R_g') of each group (R from gene_reliability(kind = "residual") on the group's own fit and offsets): their Spearman correlation over pairs, the
+# share of significant pairs (q < CLASS.SIG) whose disattenuated contrast keeps its sign, and the median of the attenuation difference between the groups a
+# contrast compares (a_1 - a_2, a = sqrt(R_g R_g')), the contrast that a shared biological correlation of 1 would show from attenuation alone. A sensitivity
+# analysis: the tests and classes stay on the observed correlations.
+COEXPR.ATTN <- local({
+  src <- list(MIX.SC = list(f = CONTRAST.FITS$MIX.SC, o = EXPO.MIX.SC), MIX.SE = list(f = CONTRAST.FITS$MIX.SE, o = EXPO.MIX.SE),
+              HYC.SC = list(f = CONTRAST.FITS$HYC.SC.N, o = CONTRAST.EXPOS$HYC.SC.N), HYC.SE = list(f = CONTRAST.FITS$HYC.SE.N, o = CONTRAST.EXPOS$HYC.SE.N),
+              HYT.SC = list(f = CONTRAST.FITS$HYT.SC.N, o = CONTRAST.EXPOS$HYT.SC.N), HYT.SE = list(f = CONTRAST.FITS$HYT.SE.N, o = CONTRAST.EXPOS$HYT.SE.N))
+  up <- upper.tri(matrix(0, length(CO.GENES), length(CO.GENES)))
+  a <- r <- list()
+  for (k in names(src)) {
+    rel <- gene_reliability(setNames(list(src[[k]]$f), k), CO.GENES, expos = setNames(list(src[[k]]$o), k), kind = "residual")
+    a[[k]] <- sqrt(outer(rel, rel))[up]; r[[k]] <- suppressWarnings(cor(t(RESID[[k]])))[up]
+  }
+  d <- r; for (k in names(d)) d[[k]] <- r[[k]] / a[[k]]
+  obs <- list(total = r$MIX.SC - r$MIX.SE, cis = r$HYC.SC - r$HYC.SE, trans = (r$MIX.SC - r$MIX.SE) - (r$HYT.SC - r$HYT.SE),
+              dom = 0.5 * (r$HYT.SC + r$HYT.SE) - 0.5 * (r$MIX.SC + r$MIX.SE))
+  adj <- list(total = d$MIX.SC - d$MIX.SE, cis = d$HYC.SC - d$HYC.SE, trans = (d$MIX.SC - d$MIX.SE) - (d$HYT.SC - d$HYT.SE),
+              dom = 0.5 * (d$HYT.SC + d$HYT.SE) - 0.5 * (d$MIX.SC + d$MIX.SE))
+  att <- list(total = a$MIX.SC - a$MIX.SE, cis = a$HYC.SC - a$HYC.SE, trans = (a$MIX.SC - a$MIX.SE) - (a$HYT.SC - a$HYT.SE),
+              dom = 0.5 * (a$HYT.SC + a$HYT.SE) - 0.5 * (a$MIX.SC + a$MIX.SE))
+  rows <- list()
+  for (k in names(obs)) {
+    ok <- is.finite(obs[[k]]) & is.finite(adj[[k]]); sg <- ok & (CB.Q[[k]] < CLASS.SIG) %in% TRUE
+    rows[[k]] <- data.frame(contrast = k, pairs = sum(ok), spearman_obs_adj = cor(obs[[k]][ok], adj[[k]][ok], method = "spearman"), significant = sum(sg),
+                            share_sig_same_sign = if (any(sg)) mean(sign(adj[[k]][sg]) == sign(obs[[k]][sg])) else NA_real_,
+                            median_attn_difference = median(att[[k]][ok]), q10_attn_difference = unname(quantile(att[[k]][ok], 0.1)),
+                            q90_attn_difference = unname(quantile(att[[k]][ok], 0.9)), row.names = NULL)
+  }
+  do.call(rbind, rows)
+})
+cat("Differential attenuation of the pair correlations (sensitivity):\n"); print(COEXPR.ATTN, digits = 3, row.names = FALSE)
+write.csv(COEXPR.ATTN, file.path(TABLE.DIR, "coexpr_attenuation.csv"), row.names = FALSE)
+
+## 4.5c Compositional covariance
+# Given a cell's library, the counts of two distinct genes are multinomial, with covariance -L q_g q_h, so the sampling alone gives their residuals a negative
+# correlation of at most -sqrt(q_g q_h / ((1 - q_g)(1 - q_h))) in size (the biological variance adds to the denominator), largest for the abundant genes that
+# CO.GENES favours. It enters each group, so a contrast carries only its difference between groups. COEXPR.COMPOSITION gives, per group, the
+# median and the most negative value of this term over the pairs (q the gene's mean share of the group's libraries), against the median |observed contrast|.
+COEXPR.COMPOSITION <- local({
+  mats <- list(Pc = MIX.SC, Pe = MIX.SE, Hc = HYB.SC, He = HYB.SE)
+  up <- upper.tri(matrix(0, length(CO.GENES), length(CO.GENES)))
+  rows <- list()
+  for (k in names(mats)) {
+    q <- Matrix::rowSums(mats[[k]][CO.GENES, ]) / sum(Matrix::colSums(mats[[k]])); x <- -sqrt(outer(q / (1 - q), q / (1 - q)))[up]
+    rows[[k]] <- data.frame(group = k, median_term = median(x), min_term = min(x), median_abs_total_contrast = median(abs(COEXPR.POINT$total[up]), na.rm = TRUE),
+                            row.names = NULL)
+  }
+  do.call(rbind, rows)
+})
+cat("Compositional correlation of pairs from multinomial sampling:\n"); print(COEXPR.COMPOSITION, digits = 3, row.names = FALSE)
 
 ## Figure 11: pair cis vs trans scatter above the regulatory class counts
 fig_pdf("main/11_coexpr_cis_trans.pdf", 6, 11)
@@ -2130,6 +2284,7 @@ local(for (ax_mode in c("cis", "trans")) {
 
 # Checkpoint: the residuals, point estimates, pair bootstrap and classes, the axes and their enrichments, and KEGG.DATA, which Sections 7 and 8 use.
 save(RESID, RESID.AXIS, COEXPR.DOM.BINS, COEXPR.DOM.SHIFT, COEXPR.POINT, COEXPR.AXIS.POINT, COEXPR.MARGIN, CB, CB2, CB.CLASS, CB.DOM.CLASS, CB.TDOM.CLASS,
+     COEXPR.STAGE.B, COEXPR.RESOLUTION, COEXPR.ATTN, COEXPR.COMPOSITION,
      RANK.CHECK.LIST, CANDIDATE.LIST, EXTRA.AXES.LIST, VALIDATED.LIST,
      AXIS1.CT, AXIS2.CT, AXIS1.PAIR.TYPE, DISP.BSIZE.OVERLAP.CO, MEAN.KBAL.OVERLAP.CO, AXIS1.ENRICH, NEG.TAIL.ENRICH, KEGG.DATA,
      file = ckpt_path(4))
@@ -2141,12 +2296,14 @@ set.seed(SEED.SECTION + 5)
 ##############################################################################
 ## 5.1 Reliability calibration
 # The intrinsic fraction of a gene is omega = sigma2_q / (sigma2_v + sigma2_q) of Methods Appendix D (PLOIDY.COMP, Section 2.6): the share of the hybrid's
-# biological allele variance that the two alleles do not share, from the split-corrected second moments of the Hc and He counts in all hybrid cells
+# biological allele variance that the two alleles do not share, from the factorial second moments of the Hc and He counts within their allele libraries in all hybrid cells
 # (ploidy_components()); 1 - omega is the extrinsic share, the allele covariance. omega is read from the biological variance left after the Poisson term, so
-# it is imprecise where that variance is small against the counting noise. The reliability of each allele, R = phi mu / (1 + phi mu) (gene_reliability(),
-# the biological share of its variance), measures this, and the fraction is read only for genes whose attenuation sqrt(R_Sc R_Se) reaches a floor.
-RHO.HYB.SC <- gene_reliability(CONTRAST.FITS["HYB.SC"], GENES)
-RHO.HYB.SE <- gene_reliability(CONTRAST.FITS["HYB.SE"], GENES)
+# it is imprecise where that variance is small against the counting noise. The reliability of each allele, the biological share of the variance of its
+# scaled counts averaged over the cells as the estimators average them, R = phi / (phi + mean(1 / M_i)) (gene_reliability(kind = "scaled"): each cell's
+# scaled count has variance phi + 1 / M_i, so the shallow cells weigh in through their larger counting noise), measures this, and the fraction is read only
+# for genes whose attenuation sqrt(R_Sc R_Se) reaches a floor.
+RHO.HYB.SC <- gene_reliability(CONTRAST.FITS["HYB.SC"], GENES, expos = list(HYB.SC = EXPO.HYB.SC), kind = "scaled")
+RHO.HYB.SE <- gene_reliability(CONTRAST.FITS["HYB.SE"], GENES, expos = list(HYB.SE = EXPO.HYB.SE), kind = "scaled")
 
 # Bootstrap SE of omega against the attenuation, on a reliability-stratified sample of genes (up to n_per_bin genes from each quantile bin of the attenuation,
 # so the sparse low-reliability end is represented), to see where the SE flattens. Each replicate resamples the hybrid cells once, each cell keeping its two
@@ -2166,7 +2323,8 @@ INTR.REL.CHECK <- local({
   om_boot <- matrix(NA_real_, length(samp), B)
   with_local_seed(seed, for (b in seq_len(B)) {
     ix <- sample.int(n, n, replace = TRUE)
-    om_boot[, b] <- ploidy_components(sc[, ix, drop = FALSE], se[, ix, drop = FALSE], EXPO.HYB.SC[ix], EXPO.HYB.SE[ix])$omega
+    om_boot[, b] <- ploidy_components(sc[, ix, drop = FALSE], se[, ix, drop = FALSE], EXPO.HYB.SC[ix], EXPO.HYB.SE[ix],
+                                      EXPO.HYB.SC[ix] * DEPTH.REF, EXPO.HYB.SE[ix] * DEPTH.REF)$omega
   })
   se_om <- apply(om_boot, 1, sd, na.rm = TRUE)
   a     <- attn[samp]
@@ -2193,7 +2351,8 @@ cat("Bootstrap SE of omega by reliability floor:\n"); print(INTR.REL.CHECK$floor
 # covariance sigma2_v as shared, extrinsic noise and lower omega. Each allele's offset-scaled counts y / O are correlated with cell depth on their own (centred
 # near 0, about half positive, when the offset removes depth). omega is then recomputed within depth quintiles of the hybrid cells (OMEGA.DEPTH), each
 # quintile with its own allele means and the variances pooled over quintiles by cell count: the allele covariance that runs across depth
-# drops out, so omega within quintiles tracks the all-cell omega when shared biological noise drives the covariance and rises toward 1 when depth does.
+# drops out, so omega within quintiles tracks the all-cell omega when shared biological noise drives the covariance and rises toward 1 when depth does. The
+# untruncated variances are pooled and truncated once, so a quintile's negative estimate cancels against the others rather than being lifted to zero.
 DEPTH.CELL <- EXPO.HYB
 INTR.SAMP  <- INTR.REL.CHECK$genes
 
@@ -2207,9 +2366,11 @@ OMEGA.DEPTH <- local({
   q <- cut(DEPTH.CELL, quantile(DEPTH.CELL, seq(0, 1, length.out = 6)), include.lowest = TRUE, labels = FALSE)
   sv <- sq <- 0
   for (i in split(seq_along(DEPTH.CELL), q)) {
-    pc <- ploidy_components(HYB.SC[INTR.SAMP, i, drop = FALSE], HYB.SE[INTR.SAMP, i, drop = FALSE], EXPO.HYB.SC[i], EXPO.HYB.SE[i])
-    sv <- sv + length(i) * pc$sigma2_v; sq <- sq + length(i) * pc$sigma2_q
+    pc <- ploidy_components(HYB.SC[INTR.SAMP, i, drop = FALSE], HYB.SE[INTR.SAMP, i, drop = FALSE], EXPO.HYB.SC[i], EXPO.HYB.SE[i],
+                            EXPO.HYB.SC[i] * DEPTH.REF, EXPO.HYB.SE[i] * DEPTH.REF)
+    sv <- sv + length(i) * pc$sigma2_v_raw; sq <- sq + length(i) * pc$sigma2_q_raw
   }
+  sv <- pmax(sv, 0); sq <- pmax(sq, 0)
   data.frame(gene = INTR.SAMP, omega = INTR.REL.CHECK$omega, omega_depth = ifelse(sv + sq > 0, sq / (sv + sq), NA_real_), row.names = NULL)
 })
 
@@ -2915,8 +3076,10 @@ set.seed(SEED.SECTION + 8)
 ##############################################################################
 ## 8. GO ENRICHMENT                                                         ##
 ##############################################################################
-# Universe is BURST.CONTRASTS$gene throughout. Every gene set is built at the class-call level CLASS.SIG (Section 2.3), so the GO classes are those of
-# CLASS.TABLE. GO.QUANT names the quantities and the prefix of their sets.
+# Each set is tested against the genes eligible for the contrast or classification it comes from (GO.UNIVERSES, named as GO.SETS): the genes with a q-value
+# for a total or component contrast, and the genes the regulatory scheme classified for a class set. Eligibility leans toward expressed, well-measured genes, so
+# one common background would let that lean pass for enrichment. Every gene set is built at the class-call level CLASS.SIG (Section 2.3), so the GO classes
+# are those of CLASS.TABLE. GO.QUANT names the quantities and the prefix of their sets.
 GO.FDR <- 0.2   # Benjamini-Hochberg cutoff on each enrichment test's adjusted p-value (p.adjust); the Storey q-value is not used
 GO.QUANT <- c(Mean = "mean", Disp = "disp", Bsize = "bsize", Kbal = "kbal")
 
@@ -2924,7 +3087,7 @@ GO.QUANT <- c(Mean = "mean", Disp = "disp", Bsize = "bsize", Kbal = "kbal")
 # Baseline sets per quantity: any gene with a significant parent-vs-parent difference, split by direction (<Quantity>_Total_Sc, <Quantity>_Total_Se). GSE.ORD
 # holds each quantity's genes with a defined parental contrast ranked by that contrast, for the rank-based enrichment (8.6).
 GO.TOTAL <- local({
-  ord <- list(); sets <- list()
+  ord <- list(); sets <- list(); univ <- list()
   for (p in c("Mean", "Disp", "Bsize")) {
     lfc <- setNames(BURST.CONTRASTS[[paste0(GO.QUANT[[p]], "_total_est")]], BURST.CONTRASTS$gene)
     o   <- sort(lfc[is.finite(lfc)], decreasing = TRUE)
@@ -2932,11 +3095,13 @@ GO.TOTAL <- local({
     ord[[toupper(p)]] <- o
     sets[[paste0(p, "_Total_Sc")]] <- names(o)[which(sig & o > 0)]
     sets[[paste0(p, "_Total_Se")]] <- names(o)[which(sig & o < 0)]
+    univ[[paste0(p, "_Total_Sc")]] <- univ[[paste0(p, "_Total_Se")]] <- names(o)[!is.na(sig)]
   }
-  list(ord = ord, sets = sets)
+  list(ord = ord, sets = sets, univ = univ)
 })
 GSE.ORD <- GO.TOTAL$ord
 GO.SETS <- GO.TOTAL$sets
+GO.UNIVERSES <- GO.TOTAL$univ
 
 ## 8.2 Regulatory classes, each split by direction: mean, dispersion, burst size, frequency-size balance (the direction of a dispersion class is that of phi,
 ## the opposite of burst frequency alpha = 1 / phi)
@@ -2945,19 +3110,23 @@ GO.SETS <- GO.TOTAL$sets
 for (p in names(GO.QUANT)) {
   s <- build_reg_go_sets(BURST.CONTRASTS, PR, universe = BURST.CONTRASTS$gene, quantity = GO.QUANT[[p]], sig = CLASS.SIG)
   GO.SETS <- c(GO.SETS, setNames(s, paste0(p, "_", names(s))))
+  GO.UNIVERSES <- c(GO.UNIVERSES, setNames(rep(list(attr(s, "universe")), length(s)), paste0(p, "_", names(s))))
 }
 
 ## 8.3 Any-cis / any-trans, pooled across class: mean, dispersion, burst size, frequency-size balance
 for (p in names(GO.QUANT)) {
-  s <- c(build_component_go_sets(BURST.CONTRASTS, PR, universe = BURST.CONTRASTS$gene, component = "cis",   quantity = GO.QUANT[[p]], sig = CLASS.SIG),
-         build_component_go_sets(BURST.CONTRASTS, PR, universe = BURST.CONTRASTS$gene, component = "trans", quantity = GO.QUANT[[p]], sig = CLASS.SIG))
-  GO.SETS <- c(GO.SETS, setNames(s, paste0(p, "_", names(s))))
+  for (cmp in c("cis", "trans")) {
+    s <- build_component_go_sets(BURST.CONTRASTS, PR, universe = BURST.CONTRASTS$gene, component = cmp, quantity = GO.QUANT[[p]], sig = CLASS.SIG)
+    GO.SETS <- c(GO.SETS, setNames(s, paste0(p, "_", names(s))))
+    GO.UNIVERSES <- c(GO.UNIVERSES, setNames(rep(list(attr(s, "universe")), length(s)), paste0(p, "_", names(s))))
+  }
 }
+stopifnot(identical(names(GO.UNIVERSES), names(GO.SETS)))
 
 ## 8.4 Run enrichment for every set
 # The intrinsic-fraction sets (Section 8.7): the genes of NOISE.DECOMP split at the quartiles of omega (Section 5), against all of them as the universe.
 INTR.SETS <- frac_group_sets(NOISE.DECOMP$gene, NOISE.DECOMP$omega)
-GO.INPUTS <- list(GO.SETS = GO.SETS, GO.UNIVERSE = BURST.CONTRASTS$gene,
+GO.INPUTS <- list(GO.SETS = GO.SETS, GO.UNIVERSE = GO.UNIVERSES,
                   INTR.SETS = INTR.SETS, INTR.UNIVERSE = NOISE.DECOMP$gene,
                   GSE.LISTS = GSE.ORD,
                   GO.FDR = GO.FDR, SEED.GO = 1)
@@ -2970,14 +3139,16 @@ save(GO.INPUTS, KEGG.DATA, file = file.path(INPUT.DIR, "go_enrich_inputs.rda"))
 load_cluster_output(file.path(OUTPUT.DIR, "go_enrich_output.rda"), "go_enrich.R")   # GO.ENRICH, INTR.GO, GO.GSE, GO.KEY
 check_cluster_key(GO.KEY, GO.INPUTS, "go_enrich_output.rda", "go_enrich.R")
 ## ---- end cluster round trip ----
-cat(sprintf("GO/KEGG enrichment loaded for %d gene sets against a universe of %d genes\n", length(GO.ENRICH), length(BURST.CONTRASTS$gene)))
+cat(sprintf("GO/KEGG enrichment loaded for %d gene sets, each against its own eligible genes (%d to %d genes)\n", length(GO.ENRICH),
+            min(lengths(GO.UNIVERSES)), max(lengths(GO.UNIVERSES))))
 
 ## 8.5 Summary table: significant terms per set, per ontology
-## One row per set: the gene set size and the significant-term counts for BP/CC/MF/KEGG at GO.FDR. GO.SETS and GO.ENRICH (run_enrichment() output) share
+## One row per set: the gene set size, the size of its background and the significant-term counts for BP/CC/MF/KEGG at GO.FDR. GO.SETS and GO.ENRICH (run_enrichment() output) share
 ## their names and order.
 GO.SUMMARY <- data.frame(
   set     = names(GO.SETS),
   n_genes = vapply(GO.SETS, length, integer(1)),
+  n_universe = lengths(GO.UNIVERSES),
   GO_BP   = vapply(lapply(GO.ENRICH, `[[`, "BP"), n_sig_terms, integer(1), q = GO.FDR),
   GO_CC   = vapply(lapply(GO.ENRICH, `[[`, "CC"), n_sig_terms, integer(1), q = GO.FDR),
   GO_MF   = vapply(lapply(GO.ENRICH, `[[`, "MF"), n_sig_terms, integer(1), q = GO.FDR),

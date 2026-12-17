@@ -514,9 +514,9 @@ f1_row <- function(i, grid, nrep, streams) with_stream(streams[[i]], {
 })
 
 ## f2_rep: one replicate of F2, the large-N limits of the Appendix D estimators of the extrinsic and intrinsic variances, for task i (a setting and a
-## replicate number). n cells with hybrid library L_H (Poisson around the setting's lib, at least 2) and D = lib, true shares s ~ beta(s-bar, sigma2_s),
-## observed Sc libraries Binomial(L_H, s) kept within 1 and L_H - 1, allele offsets L_Hc / D and L_He / D, and Poisson counts around O_Hc mu_c a_c and
-## O_He mu_e a_e on the observed allele libraries (given its allele library a count is binomial within it, Methods: Hybrid allele offsets), with additive
+## replicate number). n cells with hybrid library L_H (Poisson around the setting's lib, at least 4) and D = lib, true shares s ~ beta(s-bar, sigma2_s),
+## observed Sc libraries Binomial(L_H, s) kept within 2 and L_H - 2 (each allele library above 1, where the factorial moment is defined), allele offsets L_Hc / D and L_He / D, and counts binomial within each allele library,
+## Binomial(L_Hc, mu_c a_c / D) and Binomial(L_He, mu_e a_e / D) (given its allele library a count is binomial within it, Methods: Hybrid allele offsets), with additive
 ## expression factors a_r = 1 + v + q_r (v = sd_v (E - 1), E ~ Exp(1), and likewise q, each with mean 0 and the stated variance). The replicate
 ## accumulates the sums ploidy_components() builds its estimators from (fitted rates as ratios of sums, cell averages of the scaled products), so it returns
 ## the estimators as the pipeline computes them, before the truncation at zero, and the SDs of the per-cell terms of the two estimators at the true rates,
@@ -526,13 +526,15 @@ f2_rep <- function(i, tasks, settings, n, chunk = 1e6, streams) with_stream(stre
   acc <- c(yc = 0, ye = 0, oc = 0, oe = 0, tc = 0, te = 0, tx = 0, n = 0, v1 = 0, v2 = 0, q1 = 0, q2 = 0)
   for (k in seq_len(ceiling(n / chunk))) {
     m <- min(chunk, n - (k - 1) * chunk)
-    L <- pmax(rpois(m, s$lib), 2); si <- sim_draw_share(m, s$sbar, s$var_s); Lc <- pmin(pmax(rbinom(m, L, si), 1), L - 1)
+    L <- pmax(rpois(m, s$lib), 4); si <- sim_draw_share(m, s$sbar, s$var_s); Lc <- pmin(pmax(rbinom(m, L, si), 2), L - 2)
     oc <- Lc / s$lib; oe <- (L - Lc) / s$lib
     v <- sqrt(s$s2v) * (rexp(m) - 1); ac <- 1 + v + sqrt(s$s2q) * (rexp(m) - 1); ae <- 1 + v + sqrt(s$s2q) * (rexp(m) - 1)
-    yc <- rpois(m, oc * s$mu_c * ac); ye <- rpois(m, oe * s$mu_e * ae)
+    Le <- L - Lc
+    yc <- rbinom(m, Lc, pmin(pmax(s$mu_c * ac / s$lib, 0), 1)); ye <- rbinom(m, Le, pmin(pmax(s$mu_e * ae / s$lib, 0), 1))
+    fc <- oc^2 * (1 - 1 / Lc); fe <- oe^2 * (1 - 1 / Le)                       # E[y (y - 1)] = (O mu a)^2 (1 - 1 / L) within a library of L
     xc <- yc / (oc * s$mu_c); xe <- ye / (oe * s$mu_e)                        # scaled counts at the true rates
-    tv <- xc * xe; tq <- 0.5 * (yc * (yc - 1) / (oc * s$mu_c)^2 + ye * (ye - 1) / (oe * s$mu_e)^2) - tv
-    acc <- acc + c(sum(yc), sum(ye), sum(oc), sum(oe), sum(yc * (yc - 1) / oc^2), sum(ye * (ye - 1) / oe^2), sum(yc * ye / (oc * oe)),
+    tv <- xc * xe; tq <- 0.5 * (yc * (yc - 1) / (fc * s$mu_c^2) + ye * (ye - 1) / (fe * s$mu_e^2)) - tv
+    acc <- acc + c(sum(yc), sum(ye), sum(oc), sum(oe), sum(yc * (yc - 1) / fc), sum(ye * (ye - 1) / fe), sum(yc * ye / (oc * oe)),
                    m, sum(tv), sum(tv^2), sum(tq), sum(tq^2))
   }
   N <- acc[["n"]]; mc <- acc[["yc"]] / acc[["oc"]]; me <- acc[["ye"]] / acc[["oe"]]
@@ -563,7 +565,7 @@ f34_row <- function(i, grid, nrep, pools, streams) with_stream(streams[[i]], {
   sims <- lapply(seq_len(nrep), function(r) sim_hybrid_dataset(ds, mu = c(Pc = mu, Pe = mu, Hc = mu, He = mu), phi = c(Pc = g$phi, Pe = g$phi, Hc = g$phi, He = g$phi),
                                                                 omega = g$omega, q_ratio = g$q_ratio))
   yc <- do.call(rbind, lapply(sims, function(x) x$y$Hc)); ye <- do.call(rbind, lapply(sims, function(x) x$y$He)); rownames(yc) <- rownames(ye) <- paste0("r", seq_len(nrep))
-  pc <- ploidy_components(yc, ye, ds$O_Hc, ds$O_He)
+  pc <- ploidy_components(yc, ye, ds$O_Hc, ds$O_He, rep(Inf, length(ds$O_Hc)), rep(Inf, length(ds$O_He)))   # Poisson counts: no library factor
   s2d <- sims[[1]]$s2d; s2q <- (1 + s2d) * sims[[1]]$s2q; c_share <- sum(ds$S * ds$s) / sum(ds$S)
   phiH <- s2d + mean(s2q); phiS <- s2d + c_share^2 * s2q[["Hc"]] + (1 - c_share)^2 * s2q[["He"]]
   truth <- c(sigma2_v = s2d, sigma2_q = mean(s2q), Lambda = log2(phiH / phiS), Lambda_raw = phiH - phiS)
@@ -1611,4 +1613,42 @@ finite_library_task <- function(i, tasks, libs, depth, R, streams) with_stream(s
   data.frame(tk, mean_phi_pipeline = mean(f["obs", ], na.rm = TRUE), mean_phi_oracle = mean(f["orc", ], na.rm = TRUE), sd_phi_oracle = sd(f["orc", ], na.rm = TRUE),
              bias = mean(d[ok]), bias_se = sd(d[ok]) / sqrt(sum(ok)), floor = finite_library_floor(m, tk$phi, L), zero_share = mean(f["obs", ] == 0, na.rm = TRUE),
              row.names = NULL)
+})
+
+## sel_task: one setting i of SEL1 (tasks: Mbar, the parental mean count per cell, and phi), the selection on positive dispersion estimates under equal true
+## dispersions. R datasets on the observed design (sim_design(pools), cells in depth order, depth_order_design()), each with one per-genome rate and one
+## dispersion in all four groups, so every true contrast is zero; each dataset is fitted as the pipeline fits it (fit_dispersion(): each parent on its
+## cells, each hybrid allele on its own allele offsets in the cis and in the trans cells of the noise partition chi, split_indices_by_depth()). A log2 contrast exists only where its groups'
+## estimates are positive, and the matched set needs phi > 0 in all six, so near zero these keep the datasets whose estimates erred upward; groups with
+## smaller libraries or fewer cells (the alleles, the cis cells) reach zero more often and are kept more selectively, which can give a nonzero mean contrast
+## at equal true dispersions. Returns, per contrast (total, cis, trans, mid: the per-genome hybrid on the trans cells against the midparent), the share of
+## datasets with the contrast defined, the mean of the log2 contrast where defined and where all six are positive, with their Monte Carlo SEs, the SD of
+## the defined contrasts, and the mean of the raw contrast over every dataset (zeros kept), against a true value of zero.
+sel_task <- function(i, tasks, pools, chi, R, streams) with_stream(streams[[i]], {
+  tk <- tasks[i, ]
+  fits <- lapply(seq_len(R), function(r) {
+    ds <- depth_order_design(sim_design(pools)); nH <- length(ds$S); sp <- split_indices_by_depth(nH, chi)
+    mu <- tk$Mbar / mean(ds$O_Pc)
+    x <- sim_hybrid_dataset(ds, mu = c(Pc = mu, Pe = mu, Hc = mu, He = mu), phi = c(Pc = tk$phi, Pe = tk$phi, Hc = tk$phi, He = tk$phi))
+    sets <- list(Pc = list("Pc", seq_along(ds$O_Pc)), Pe = list("Pe", seq_along(ds$O_Pe)), Hcc = list("Hc", sp$c), Hec = list("He", sp$c),
+                 Hct = list("Hc", sp$t), Het = list("He", sp$t))
+    vapply(sets, function(s) fit_dispersion(x$y[[s[[1]]]][s[[2]]], x$O[[s[[1]]]][s[[2]]], "NB")[["disp"]], numeric(1))
+  })
+  P <- do.call(rbind, fits)                                          # R x 6: Pc, Pe, Hcc, Hec, Hct, Het
+  lg <- log2(P); all6 <- rowSums(P > 0) == 6
+  con <- list(total = list(g = c("Pc", "Pe"), l = lg[, "Pc"] - lg[, "Pe"], r = P[, "Pc"] - P[, "Pe"]),
+              cis = list(g = c("Hcc", "Hec"), l = lg[, "Hcc"] - lg[, "Hec"], r = P[, "Hcc"] - P[, "Hec"]),
+              trans = list(g = c("Pc", "Pe", "Hct", "Het"), l = (lg[, "Pc"] - lg[, "Pe"]) - (lg[, "Hct"] - lg[, "Het"]),
+                           r = (P[, "Pc"] - P[, "Pe"]) - (P[, "Hct"] - P[, "Het"])),
+              mid = list(g = c("Pc", "Pe", "Hct", "Het"), l = 0.5 * (lg[, "Hct"] + lg[, "Het"]) - 0.5 * (lg[, "Pc"] + lg[, "Pe"]),
+                         r = 0.5 * (P[, "Hct"] + P[, "Het"]) - 0.5 * (P[, "Pc"] + P[, "Pe"])))
+  do.call(rbind, lapply(names(con), function(k) {
+    d <- rowSums(P[, con[[k]]$g, drop = FALSE] > 0) == length(con[[k]]$g); l <- con[[k]]$l
+    mse <- function(v) if (length(v) > 1) sd(v) / sqrt(length(v)) else NA_real_
+    data.frame(tk, contrast = k, datasets = R, share_defined = mean(d), share_all_positive = mean(all6),
+               mean_log2_defined = if (any(d)) mean(l[d]) else NA_real_, mc_se_defined = mse(l[d]),
+               mean_log2_all_positive = if (any(all6)) mean(l[all6]) else NA_real_, mc_se_all_positive = mse(l[all6]),
+               sd_log2_defined = if (sum(d) > 1) sd(l[d]) else NA_real_, mean_raw_all = mean(con[[k]]$r), mc_se_raw = mse(con[[k]]$r),
+               phi_share_zero = mean(P == 0), row.names = NULL)
+  }))
 })

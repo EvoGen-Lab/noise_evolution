@@ -22,7 +22,7 @@ CHECK.SCRIPT   <- "analysis/doc_checks.R"
 CORES          <- if (.Platform$OS.type == "windows") 1 else max(1, detectCores() - 1)   # mclapply forks, so Windows runs on one core
 SEED.DOC       <- 9100
 ## Settings; a value set before sourcing this script is kept, so a run can select parts or sizes.
-if (!exists("DOC.PARTS"))      DOC.PARTS      <- c("sim", "data", "leak", "artefact", "mse", "state_groups", "state_conditioned", "finite_library", "sign_boot", "dom_shift_sim", "mean_disp_cor",
+if (!exists("DOC.PARTS"))      DOC.PARTS      <- c("sim", "data", "leak", "artefact", "mse", "state_groups", "state_conditioned", "finite_library", "positive_selection", "sign_boot", "dom_shift_sim", "mean_disp_cor",
                                                     "DOM1", "M4", "text")   # text last: it writes REPORT.md
 if (!exists("DOC.CHECK.SIZE")) DOC.CHECK.SIZE <- 1     # replicate scale of checks_sim.R (1 = full size)
 if (!exists("DOM1.G"))         DOM1.G         <- 300   # genes per DOM1 cell
@@ -54,6 +54,8 @@ DOC.CHECKS <- data.frame(rbind(
   c("Hybrid noise shift", "Remaining bias of Delta_dom of log2 mu and log2 phi by expression decile, before and after the shift fitted on equivalent calibrators, through the pipeline's route",
     "DOM2", "dom_shift_sim", "dom_shift_sim array outputs (DOM2); none (DOM2_local); uses Sections 1 and 2 when present"),
   c("Contrasts", "Gene sets and exclusions per contrast and scale (observed-fit rules)", "E4", "data", "Section 2"),
+  c("Contrasts", "Selection on positive dispersion estimates: the mean log2 contrast at equal true dispersions where it is defined", "SEL1", "positive_selection",
+    "none (observed design from Section 1 or 2 when present)"),
   c("Contrasts: bootstrap intervals", "Coverage of the percentile intervals with zero refits at -Inf", "E3", "sim", "none"),
   c("Statistical power", "Partition fractions and sizes; cis variance falls as 1/n; equal precision; depth balance; call stability", "C1, C2, C3, C6", "data", "Section 2"),
   c("Statistical power", "Trans needs a larger effect than cis; the partition fraction chi at equal power; var_trans - var_cis against 4 / N_P", "MODES.MDE, CHI.CROSS, SD.WIDE", "pipeline",
@@ -94,6 +96,7 @@ DOC.SCRIPTS <- list(
   state_groups      = list(file = "analysis/checks/state_groups.R",      needs = 1,          settings = list()),
   state_conditioned = list(file = "analysis/checks/state_conditioned.R", needs = 1,          settings = list()),
   finite_library    = list(file = "analysis/checks/finite_library.R",    needs = 1,          settings = list()),
+  positive_selection = list(file = "analysis/checks/positive_selection.R", needs = integer(0), settings = list()),
   sign_boot         = list(file = "analysis/checks/sign_boot_test.R",    needs = integer(0), settings = list(P1.RUN = c("INPUTS", "MERGE"))),
   dom_shift_sim     = list(file = "analysis/checks/dom_shift_sim.R",     needs = integer(0), settings = list(DOM2.RUN = c("INPUTS", "MERGE"))),
   mean_disp_cor     = list(file = "analysis/checks/mean_disp_cor.R",     needs = integer(0), settings = list(MD1.RUN = "FULL")),

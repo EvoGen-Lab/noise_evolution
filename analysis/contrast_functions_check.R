@@ -7,7 +7,9 @@
 ### the resampling of make_draws(), the mean-dispersion error correlations on shared cells mdcor_*), the shared shift (boot_contrasts_one(shift = ): the log2 dominance contrasts move by -log2 Xi, -2 log2 Xi of kappa reversed, cis and
 ### trans log2 unchanged, raw hybrid values divided by Xi), the degree of dominance k and its distribution (.ratio_cdf()), the equivalence test
 ### (equiv_boot_p()), the cis minus trans contrast and the equivalence columns of boot_contrasts_one(margin = ), the staging rule (stage_unsettled()), the
-### two-test classes with their equivalence splits (classify_two_test(), two_test_class()), for genes and for co-expression pairs (coexpr_two_test_class()).
+### two-test classes with their equivalence splits (classify_two_test(), two_test_class()), for genes and for co-expression pairs (coexpr_two_test_class()),
+### and the later stages of the pair bootstrap: a replicate on a subset of pairs (coexpr_pairs_one()) equals the full replicate (coexpr_bootstrap_one()) on the
+### same draw, and the staging rule for pairs (coexpr_stage_unsettled()).
 ### Needs   : R/functions.R. Writes nothing; stops with an error when a check fails.
 ###############################################################
 suppressWarnings(suppressMessages(source("R/functions.R")))
@@ -431,6 +433,42 @@ local({
   dm <- crossprod(matrix(rnorm(300), 15)) - 4
   rk <- coexpr_rank_check(dm, 2); rk2 <- coexpr_rank_check(dm, 2)
   stopifnot(all(apply(rk$vectors, 2, function(v) v[which.max(abs(v))] > 0)), identical(rk$vectors, rk2$vectors))
+})
+
+## a later-stage replicate on a subset of pairs equals the full replicate on the same draw (coexpr_plan_draw()), the shared shift included, and the
+## staging rule returns the pairs whose bound meets the cutoff band
+local({
+  G <- 12; mk <- function(n) matrix(rnorm(G * n), G, dimnames = list(paste0("g", 1:G), NULL))
+  nH <- 40; cis <- sort(sample.int(nH, 15)); tr <- setdiff(seq_len(nH), cis)
+  resid <- list(MIX.SC = mk(30), MIX.SE = mk(35), HYC.SC = mk(15), HYC.SE = mk(15), HYT.SC = mk(25), HYT.SE = mk(25))
+  up <- which(upper.tri(matrix(0, G, G))); ij <- arrayInd(up, c(G, G))
+  bins <- factor(rep_len(1:3, length(up))); attr(resid, "dom_bins") <- bins; attr(resid, "dom_shift") <- c(`1` = 0.02, `2` = -0.01, `3` = 0.05)
+  plan <- list(nSC = 30, nSE = 35, nH = nH, cis = cis, tr = tr, seed = 7, B = 50)
+  for (b in c(1, 17)) {
+    full <- coexpr_bootstrap_one(coexpr_plan_draw(b, plan), resid)
+    sub <- c(3, 10, 40, 66)
+    part <- coexpr_pairs_one(b, plan, resid, data.frame(i = ij[sub, 1], j = ij[sub, 2], shift = attr(resid, "dom_shift")[as.character(bins[sub])]), chunk = 3)
+    for (nm in .COEXPR.TEST.PARTS) stopifnot(isTRUE(all.equal(unname(full[[nm]][sub]), unname(part[[nm]]), tolerance = 1e-10)))
+  }
+  ## staging: a pair far from the cutoff band settles, one inside it continues; B_only keeps only the pairs of the stage before
+  n <- 200; mkt <- function(p) data.frame(est = rep(0.1, n), p = p, pe = rep(1, n))
+  cb <- setNames(lapply(.COEXPR.TEST.PARTS, function(nm) mkt(rep(1, n))), .COEXPR.TEST.PARTS)
+  cb$cis$p <- c(rep(2 / 5001, 20), rep(1, n - 20)); cb$cis$p[21] <- 0.004
+  cb$n_boot <- rep(5000, n)
+  u <- coexpr_stage_unsettled(cb, 1e-3, 0.05)
+  stopifnot(!(1 %in% u), 21 %in% u, !(n %in% u), !length(coexpr_stage_unsettled(cb, 1e-3, 0.05, B_only = 20000)))
+})
+
+## the promoter concordance test permutes the shifts across eligible genes: its exact p-value (hypergeometric) matches simulated permutations, and the
+## expected concordance follows the two sign frequencies
+local({
+  n <- 80; ct <- data.frame(gene = paste0("g", 1:n), disp_cis_est = rnorm(n, -0.3))
+  ar <- data.frame(gene = ct$gene, tata_noise_delta = rnorm(n, 0.4), polyat_noise_delta = rnorm(n), occ_noise_delta = rnorm(n))
+  pt <- promoter_direction_test(ct, ar, rep(.CIS_CLASSES[1], n), "disp")
+  d <- ar$tata_noise_delta; s <- .PROMOTER_PREDICTED_SIGN[["disp"]]; obs <- sum(sign(d) == s * sign(ct$disp_cis_est))
+  sim <- replicate(20000, sum(sign(sample(d)) == s * sign(ct$disp_cis_est)))
+  a <- sum(d > 0); b <- sum(s * ct$disp_cis_est > 0)
+  stopifnot(pt$n_concordant[1] == obs, abs(pt$p[1] - mean(sim >= obs)) < 0.01, abs(pt$frac_expected[1] - (a * b + (n - a) * (n - b)) / n^2) < 1e-12)
 })
 
 cat("contrast function checks passed\n")
