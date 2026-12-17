@@ -153,16 +153,8 @@ dev.off()
 
 # Where the minority fraction separates ambient contamination from cross-species cells: the density of log10(minority fraction) among shared cells
 # has an ambient mode at small fractions and a doublet mode near the cells' own share of the other species. MIX.FRAC.VALLEY is the density minimum
-# between the two highest modes (NA without a valley); compare it with MINORITY.FRAC.THRESHOLD, which is set by eye from the sweep above.
-MIX.FRAC.VALLEY <- local({
-  x <- log10(MIX.MINORITY.FRAC[is.finite(MIX.MINORITY.FRAC) & MIX.MINORITY.FRAC > 0])
-  if (length(x) < 50) return(NA_real_)
-  d <- density(x, adjust = 1.5)
-  pk <- which(diff(sign(diff(d$y))) == -2) + 1
-  if (length(pk) < 2) return(NA_real_)
-  top2 <- sort(pk[order(d$y[pk], decreasing = TRUE)[1:2]])
-  10^d$x[top2[1] + which.min(d$y[top2[1]:top2[2]]) - 1]
-})
+# between the two highest modes (NA without a valley, minority_frac_valley()); compare it with MINORITY.FRAC.THRESHOLD, which is set by eye from the sweep above.
+MIX.FRAC.VALLEY <- minority_frac_valley(MIX.MINORITY.FRAC)
 cat(sprintf("Cross-species threshold %.2f%%; density valley of the minority fraction: %s\n", 100 * MINORITY.FRAC.THRESHOLD,
             if (is.na(MIX.FRAC.VALLEY)) "none found" else sprintf("%.2f%%", 100 * MIX.FRAC.VALLEY)))
 

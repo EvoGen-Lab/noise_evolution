@@ -15,8 +15,12 @@
 ### Se cells give rho_e the same way. Each rate gets a cell bootstrap interval.
 ### misassign_shift() then undoes mis-assignment at these rates in the hybrid's allele counts and reports, per gene, the change in the log2 cis contrasts
 ### of the mean and of the moment dispersion, in sigma2_v and in omega, at the point estimates and at the upper 97.5% bounds of the rates.
-### Cells: the Sc and Se cells kept by Section 1 (checkpoint 1). A kept cell absent from the other genome's raw matrix has no recorded minority reads;
-### the main estimate uses the cells present in both matrices. A second estimate adds the absent cells' own reads to the denominator with no minority
+### Cells: chosen from the raw matrices before Section 1 removes any cell, since Section 1 drops the cells whose minority fraction passes
+### MINORITY.FRAC.THRESHOLD as cross-species cells, and with them the singlets that carry the most ambient or mis-assigned reads. A cell belongs to the
+### species with more of its reads (mitochondrial rows left out); it is kept as a singlet when its minority fraction lies below the density valley
+### between the ambient and the cross-species modes (minority_frac_valley(), or MA1.FRAC.MAX when set) and its own library reaches the smallest
+### library of that species' cells in checkpoint 1, which leaves out droplets too small to pass the Section 1 filters. A cell absent from the other
+### genome's raw matrix has no recorded minority reads; the main estimate uses the cells present in both matrices. A second estimate adds the absent cells' own reads to the denominator with no minority
 ### reads, keeping the shared cells' ambient estimate, which is the rate if absence means no minority reads; the two bracket the rate if absence means
 ### few minority reads.
 ### Needs the raw parent count matrices (data/single_cell/MixSc_..., MixSe_...) and the Section 1 checkpoint (MIX.SC, MIX.SE, HYB.SC, HYB.SE, LIB.HYB,
@@ -28,13 +32,14 @@ library(Matrix)
 CHECK.SCRIPT <- "analysis/checks/misassignment.R"
 if (!exists("MA1.B"))       MA1.B       <- 200   # cell bootstrap replicates of the rates
 if (!exists("MA1.MIN.OWN")) MA1.MIN.OWN <- 200   # own-genome reads a gene needs in the cells of a species for its rate to be reported
-if (!exists("MA1.MIN.CELLS")) MA1.MIN.CELLS <- 50 # kept cells a species needs in both raw matrices for its rates to be estimated
+if (!exists("MA1.MIN.CELLS")) MA1.MIN.CELLS <- 50 # singlet cells a species needs in both raw matrices for its rates to be estimated
+MA1.SECTION1.FRAC <- 0.005                         # MINORITY.FRAC.THRESHOLD of Section 1, above which it removes a cell, for the report only
 set.seed(SEED.SECTION + 65)
 
 stopifnot("misassignment.R needs the Section 1 checkpoint" = file.exists(ckpt_path(1)))
 MA1.RAW.FILES <- setNames(file.path(SC.DIR, c("MixSc_for_genes_percell_pergene_count.csv", "MixSe_for_genes_percell_pergene_count.csv")), c("Sc", "Se"))
 stopifnot("misassignment.R needs the raw parent count matrices in data/single_cell" = all(file.exists(MA1.RAW.FILES)))
-load(ckpt_path(1))      # MIX.SC, MIX.SE (kept Sc and Se cells), HYB.SC, HYB.SE, LIB.HYB, DEPTH.REF, GENE.QC
+load(ckpt_path(1))      # MIX.SC, MIX.SE (for the library floors), HYB.SC, HYB.SE, LIB.HYB, DEPTH.REF, GENE.QC
 
 ## The raw parent matrices hold every cell with reads on each genome, before Section 1 removes the minority-species columns. The rows are the
 ## ortholog-matched genes, named alike on both genomes; the mitochondrial rows are left out, since their reads are not shared between the genomes.
@@ -43,19 +48,37 @@ MA1.GENES <- Reduce(intersect, list(rownames(MA1.RAW$Sc), rownames(MA1.RAW$Se), 
 MA1.GENES <- MA1.GENES[!grepl("^MT_", MA1.GENES)]
 stopifnot("the raw matrices and the checkpoint share too few genes" = length(MA1.GENES) >= 100)
 
-## For each species, its kept cells' own-genome counts, and the other-genome counts of the kept cells present in both raw matrices (shared). q is the
-## ambient profile of the other species: the share of each gene in its kept cells' own counts.
-MA1.SPECIES <- list(Sc = list(own = "Sc", other = "Se", cells = colnames(MIX.SC)), Se = list(own = "Se", other = "Sc", cells = colnames(MIX.SE)))
+## Every barcode's reads on each genome (non-mitochondrial rows), its majority species and its minority fraction, before any cell is removed
+MA1.CELLS.ALL <- union(colnames(MA1.RAW$Sc), colnames(MA1.RAW$Se))
+MA1.NONMT <- lapply(MA1.RAW, function(m) m[!grepl("^MT_", rownames(m)), , drop = FALSE])
+MA1.LIB <- cbind(Sc = lib_by_cell(MA1.NONMT$Sc, MA1.CELLS.ALL), Se = lib_by_cell(MA1.NONMT$Se, MA1.CELLS.ALL))
+MA1.MAJOR <- ifelse(MA1.LIB[, "Sc"] >= MA1.LIB[, "Se"], "Sc", "Se")
+MA1.FRAC <- apply(MA1.LIB, 1, min) / rowSums(MA1.LIB)
+MA1.IN.BOTH <- MA1.CELLS.ALL %in% intersect(colnames(MA1.RAW$Sc), colnames(MA1.RAW$Se))
+MA1.CUT <- if (exists("MA1.FRAC.MAX")) MA1.FRAC.MAX else minority_frac_valley(MA1.FRAC[MA1.IN.BOTH])
+stopifnot("no density valley between the ambient and cross-species modes of the minority fraction; set MA1.FRAC.MAX" = is.finite(MA1.CUT))
+MA1.FLOOR <- c(Sc = min(colSums(MIX.SC)), Se = min(colSums(MIX.SE)))
+cat(sprintf("MA1 singlet cutoff on the minority fraction: %.4f (%s); Section 1 removes cells above %.4f\n", MA1.CUT,
+            if (exists("MA1.FRAC.MAX")) "MA1.FRAC.MAX" else "density valley", MA1.SECTION1.FRAC))
+rm(MA1.NONMT)
+
+## For each species, the own-genome counts of its singlet cells and the other-genome counts of those present in both raw matrices (shared). q is the
+## ambient profile of the other species: the share of each gene in its singlet cells' own counts.
+MA1.SPECIES <- list(Sc = list(own = "Sc", other = "Se"), Se = list(own = "Se", other = "Sc"))
+for (sp in names(MA1.SPECIES))
+  MA1.SPECIES[[sp]]$cells <- MA1.CELLS.ALL[which(MA1.MAJOR == sp & is.finite(MA1.FRAC) & MA1.FRAC <= MA1.CUT & MA1.LIB[, sp] >= MA1.FLOOR[[sp]])]
 MA1.INPUT <- list()
 for (sp in names(MA1.SPECIES)) {
   s <- MA1.SPECIES[[sp]]; o <- MA1.SPECIES[[s$other]]
-  cells <- intersect(s$cells, colnames(MA1.RAW[[s$own]]))
+  cells <- s$cells
   shared <- intersect(cells, colnames(MA1.RAW[[s$other]]))
-  qo <- Matrix::rowSums(MA1.RAW[[o$own]][MA1.GENES, intersect(o$cells, colnames(MA1.RAW[[o$own]])), drop = FALSE])
-  MA1.INPUT[[sp]] <- list(own = MA1.RAW[[s$own]][MA1.GENES, cells, drop = FALSE], other = MA1.RAW[[s$other]][MA1.GENES, shared, drop = FALSE], shared = cells %in% shared, q = as.numeric(qo / sum(qo)))
-  cat(sprintf("MA1 %s cells: %d kept (%d in the raw %s matrix), %d (%.1f%%) also in the raw %s matrix, which holds %d cells (%d of them in the raw %s matrix)\n",
-              sp, length(s$cells), length(cells), s$own, length(shared), 100 * length(shared) / max(1, length(cells)), s$other,
-              ncol(MA1.RAW[[s$other]]), length(intersect(colnames(MA1.RAW[[s$other]]), colnames(MA1.RAW[[s$own]]))), s$own))
+  qo <- Matrix::rowSums(MA1.RAW[[o$own]][MA1.GENES, o$cells, drop = FALSE])
+  MA1.INPUT[[sp]] <- list(own = MA1.RAW[[s$own]][MA1.GENES, cells, drop = FALSE], other = MA1.RAW[[s$other]][MA1.GENES, shared, drop = FALSE],
+                          shared = cells %in% shared, q = as.numeric(qo / sum(qo)))
+  fr <- MA1.FRAC[match(shared, MA1.CELLS.ALL)]
+  cat(sprintf("MA1 %s singlets: %d cells, %d (%.1f%%) also in the raw %s matrix; of these, %d have a minority fraction above %.4f (removed by Section 1), median fraction %.4f; %d of the %d cells are in checkpoint 1\n",
+              sp, length(cells), length(shared), 100 * length(shared) / max(1, length(cells)), s$other, sum(fr > MA1.SECTION1.FRAC), MA1.SECTION1.FRAC, median(fr),
+              sum(cells %in% colnames(if (sp == "Sc") MIX.SC else MIX.SE)), length(cells)))
 }
 rm(MA1.RAW)
 
