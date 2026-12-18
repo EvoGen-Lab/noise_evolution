@@ -1,7 +1,7 @@
 #!/bin/sh -l
-# FILENAME:  coexpr_boot.sbatch
+# FILENAME:  coexpr_boot.sub
 #
-# Bootstrap replicates as a job array: task k bootstraps replicate k (seed offset k - 1) and writes
+# Bootstrap replicates as a job array: task k bootstraps replicate k (its own pre-drawn resamples, DRAWS.COEXPR.REPS[[k]]) and writes
 # coexpr_boot_output_<k>of<K>.rda. Resubmitting the array recomputes only the replicates whose output file is
 # missing. coexpr_boot.R checks that --array matches the number of replicates in its inputs.
 

@@ -1,44 +1,48 @@
 ###############################################################
 ### share_ploidy_check.R
-### Local simulation check of share_terms() and ploidy_components() against the model of Methods Appendices C and D. Hybrid cells have a latent transcriptome
-### share c_i, a library size and, for each gene, per-genome rates, a shared extrinsic deviation d (variance sigma_d) and private intrinsic deviations q_c, q_e
-### (variance sigma_q), all shifted exponentials with mean zero; counts are Poisson. With the true share variance the corrected estimators recover sigma_d,
-### sigma_q and the ploidy shifts, the star estimators are biased upward as Appendix C derives, and the share_sub term equals the variance that share variation
-### adds to the summed expression factor (Appendix D). Then the observed-cell estimator share_terms() recovers the share variance.
+### Local simulation check of ploidy_components() against the model of Methods Appendix D on the allele libraries of Hybrid allele offsets.
+### Hybrid cells have a latent transcriptome share s_i, a hybrid library L_H (small, so the allele offsets vary widely) and an observed Sc library
+### L_Hc ~ Binomial(L_H, s_i); each allele is offset by its own library over D, and its counts are binomial within that observed library,
+### Binomial(L_Hc, mu a / D). Each gene has per-genome rates, a shared extrinsic deviation v (variance sigma2_v) and private intrinsic deviations q_c, q_e
+### (variance sigma2_q), all shifted exponentials with mean zero. With the allele libraries the estimators recover sigma2_v, sigma2_q, c_share and the ploidy
+### shifts Lambda and Lambda_raw; treating the counts as Poisson (libraries Inf) leaves sigma2_q low by about the mean of (1 + phi) / L over the alleles.
 ### Needs   : R/functions.R. Writes nothing; stops with an error when a check fails.
 ###############################################################
 suppressWarnings(suppressMessages(source("R/functions.R")))
 set.seed(7)
-N <- 400000
-cbar <- 0.5024; var_c <- 4e-4                                         # inflated share variance so the corrections are visible
-k <- cbar * (1 - cbar) / var_c - 1; ci <- rbeta(N, cbar * k, (1 - cbar) * k)
-S <- rlnorm(N, 0, 0.3) * 1; O <- S / 2                                 # allele offset S_H / 2
+N <- 400000; D <- 300
+sbar <- 0.5024; var_s <- 4e-4
+k <- sbar * (1 - sbar) / var_s - 1; si <- rbeta(N, sbar * k, (1 - sbar) * k)
+L <- pmax(rpois(N, 300 * rlnorm(N, 0, 0.3)), 20)                      # small hybrid libraries, so the binomial split moves the allele offsets widely
+Lc <- pmin(pmax(rbinom(N, L, si), 1), L - 1)
+oc <- Lc / D; oe <- (L - Lc) / D                                       # allele offsets L_Hc / D and L_He / D
 shexp <- function(v) sqrt(v) * (rexp(N) - 1)                           # shifted exponential, mean 0, variance v
-genes <- data.frame(mu_c = c(3, 6, 12), mu_e = c(3, 2, 20), sd = c(0.10, 0.3, 0.05), sq = c(0.30, 0.1, 0.4))
+genes <- data.frame(mu_c = c(3, 6, 12), mu_e = c(3, 2, 20), sv = c(0.10, 0.3, 0.05), sq = c(0.30, 0.1, 0.4))
 Yc <- Ye <- matrix(0, nrow(genes), N); truth <- list()
 for (g in seq_len(nrow(genes))) {
-  d <- shexp(genes$sd[g]); ac <- 1 + d + shexp(genes$sq[g]); ae <- 1 + d + shexp(genes$sq[g])
-  Yc[g, ] <- rpois(N, S * ci * genes$mu_c[g] * ac); Ye[g, ] <- rpois(N, S * (1 - ci) * genes$mu_e[g] * ae)
-  pi <- cbar * genes$mu_c[g] / (cbar * genes$mu_c[g] + (1 - cbar) * genes$mu_e[g]); wsq <- pi^2 + (1 - pi)^2
-  w <- pi / cbar - (1 - pi) / (1 - cbar)
-  truth[[g]] <- c(pi = pi, delta = log2((genes$sd[g] + genes$sq[g]) / (genes$sd[g] + wsq * genes$sq[g])), delta_raw = (1 - wsq) * genes$sq[g],
-                  share_sub = var_c * ((1 + genes$sd[g]) * w^2 + genes$sq[g] * (pi^2 / cbar^2 + (1 - pi)^2 / (1 - cbar)^2)),
-                  var_atilde = var(pi * ci / cbar * ac + (1 - pi) * (1 - ci) / (1 - cbar) * ae) - var(pi * ac + (1 - pi) * ae))   # same draws with and without share variation
+  v <- shexp(genes$sv[g]); ac <- 1 + v + shexp(genes$sq[g]); ae <- 1 + v + shexp(genes$sq[g])
+  Yc[g, ] <- rbinom(N, Lc, pmin(pmax(genes$mu_c[g] * ac / D, 0), 1)); Ye[g, ] <- rbinom(N, L - Lc, pmin(pmax(genes$mu_e[g] * ae / D, 0), 1))
+  c_share <- sum(oc) * genes$mu_c[g] / (sum(oc) * genes$mu_c[g] + sum(oe) * genes$mu_e[g]); wsq <- c_share^2 + (1 - c_share)^2
+  truth[[g]] <- c(c_share = c_share, Lambda = log2((genes$sv[g] + genes$sq[g]) / (genes$sv[g] + wsq * genes$sq[g])), Lambda_raw = (1 - wsq) * genes$sq[g])
 }
-share_true <- list(cbar = cbar, var_c = var_c, r_c = var_c / cbar^2, r_e = var_c / (1 - cbar)^2)
-pc <- ploidy_components(Yc, Ye, rep(1, N) * O[1] * 0 + O, share_true)
 tr <- do.call(rbind, truth)
-stopifnot(all(abs(pc$sigma_d - genes$sd) < 0.01), all(abs(pc$sigma_q - genes$sq) < 0.01), all(abs(pc$pi - tr[, "pi"]) < 0.002),
-          all(abs(pc$delta - tr[, "delta"]) < 0.02), all(abs(pc$delta_raw - tr[, "delta_raw"]) < 0.01))
-## the summed-hybrid term equals the variance that share variation adds to the summed expression factor (compared on common random numbers)
-stopifnot(all(abs(pc$share_sub - tr[, "var_atilde"]) < 0.0003), all(abs(pc$share_sub - tr[, "share_sub"]) < 1e-4))
-## ignoring the share variation (zero share terms) leaves the star estimators, which are biased upward in sigma_q as Appendix C derives
-pc0 <- ploidy_components(Yc, Ye, O, list(cbar = cbar, var_c = 0, r_c = 0, r_e = 0))
-stopifnot(all(pc0$sigma_q > pc$sigma_q), all(pc0$share_sub == 0))
-## share_terms() recovers the share variance from the observed shares: binomial noise is removed with L - 1
-lib <- round(S * 20000); chat <- rbinom(N, lib, ci) / lib
-st <- share_terms(chat, lib)
-stopifnot(abs(st$var_c / var_c - 1) < 0.05, abs(st$cbar - cbar) < 1e-3, abs(st$offset - log2(cbar / (1 - cbar))) < 0.01, st$var_obs > st$var_binom)
-## share_r_groups() names every dataset
-r <- share_r_groups(0.001, 0.002); stopifnot(identical(names(r), names(.DRAW.KEY)), r[["HYC.SC.N"]] == 0.001, r[["HYT.SE"]] == 0.002, r[["HYB.COMB"]] == 0, r[["MIX.SC"]] == 0)
-cat("share and ploidy checks passed\n")
+pc <- ploidy_components(Yc, Ye, oc, oe, Lc, L - Lc)
+stopifnot(all(abs(pc$sigma2_v - genes$sv) < 0.01), all(abs(pc$sigma2_q - genes$sq) < 0.01), all(abs(pc$c_share - tr[, "c_share"]) < 0.002),
+          all(abs(pc$Lambda - tr[, "Lambda"]) < 0.02), all(abs(pc$Lambda_raw - tr[, "Lambda_raw"]) < 0.01), all(pc$good),
+          all(pc$sigma2_q_raw == pc$sigma2_q), all(pc$sigma2_v_raw == pc$sigma2_v))
+## the Poisson form (no library factor) falls short of sigma2_q by the finite-library term 0.5 (E[z_c^2] mean(1 / L_c) + E[z_e^2] mean(1 / L_e)), and the
+## cross moment is unaffected
+local({
+  p0 <- ploidy_components(Yc, Ye, oc, oe, rep(Inf, N), rep(Inf, N))
+  short <- 0.5 * (1 + genes$sv + genes$sq) * (mean(1 / Lc) + mean(1 / (L - Lc)))
+  stopifnot(all(abs((pc$sigma2_q - p0$sigma2_q) - short) < 0.2 * short), all(abs(p0$sigma2_v - pc$sigma2_v) < 1e-12))
+})
+## within_between_decomp(): with no true between-cluster variance the between-cluster term is unbiased (mean within 4 SE of zero), because each cluster
+## mean's sampling noise is subtracted only in the share (1 - w_c) that does not cancel against the grand mean
+local({
+  G <- 1500; cl <- rep(1:2, each = 60); ex <- rgamma(120, 5, 5)
+  y <- matrix(rpois(G * 120, 5 * rgamma(G * 120, 1 / 0.3, 1 / 0.3) * rep(ex, each = G)), G, dimnames = list(paste0("g", 1:G), NULL))
+  vb <- within_between_decomp(y, ex, cl)$table$var_between
+  stopifnot(abs(mean(vb)) < 4 * sd(vb) / sqrt(G))
+})
+cat("ploidy checks passed\n")

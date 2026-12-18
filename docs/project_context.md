@@ -25,6 +25,10 @@ Any code that reports the cis versus trans balance of noise divergence must incl
 
 ## Open analytical question: RP and Ribi genes
 Ribosomal protein and Ribi genes show higher mean and higher noise in S. eubayanus. This fits burst size driven divergence. A planned check is to run the burst decomposition on this gene set alone. If burst size dominates, one trans regulatory difference in this regulon links the mean, noise, and kinetic results.
+Status: open. To be looked at once the full pipeline has been rerun.
+
+## Open lead: one gene's classes across mean, burst size and kinetic balance
+On the log2 scale burst size is mean + dispersion and kinetic balance is -mean - 2 dispersion, so their cis and trans parts are sums of the mean and dispersion parts. Comparing a gene's classes and descriptors across the four quantities can separate mechanisms. A shared pattern for the mean and burst size fits one regulatory change acting through burst size. A cis mean with a trans kinetic balance fits a cis change that sets the level while the trans environment sets the balance of frequency and size. Section 3 tests the agreement of the classes between quantities at the group level and within groups (`REG.OVERLAP`, `REG.OVERLAP.WITHIN`); the promoter tests of Section 6 can probe the cis side. Keep tracking this as results come in.
 
 ## Planned figures
 1. Noise versus mean divergence, regulatory categories (cis, trans, compensatory, reinforcing), intrinsic versus extrinsic.
@@ -41,5 +45,5 @@ Ribosomal protein and Ribi genes show higher mean and higher noise in S. eubayan
 
 ## Methodological notes
 - Noise is estimated by fitting a negative binomial across cells. The Fano factor and the coefficient of variation both give consistent gene sets.
-- Significance of noise differences comes from a permutation test developed in the power analysis.
+- Significance of every contrast, mean and noise alike, comes from the bootstrap sign test (Methods: Bootstrap tests of significance); the power analysis simulates the same test.
 - Noise is also computed with and without adjustment for mean expression. Keep both code paths.

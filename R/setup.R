@@ -16,7 +16,6 @@ renv::status()
 
 # here() anchors every path to the project root so that functions and data load correctly
 library(here)
-stopifnot(file.exists(here("R", "functions.R")))
 source(here("R", "functions.R"))
 
 # data/ holds everything read from disk. cluster_inputs and cluster_outputs
@@ -27,7 +26,7 @@ EXTERNAL.DIR <- here("data", "external")
 INPUT.DIR    <- here("data", "cluster_inputs")
 OUTPUT.DIR   <- here("data", "cluster_outputs")
 
-# results/ holds everything this script writes. checkpoints hold the
+# results/ holds everything the analysis scripts write. checkpoints hold the
 # section{N}_checkpoint.rda files, console holds a copy of what each section
 # prints to the R console (section{N}_console.txt), and tables holds .csv files.
 CHECKPOINT.DIR <- here("results", "checkpoints")
@@ -37,29 +36,46 @@ TABLE.DIR      <- here("results", "tables")
 # figures/ holds main text figures, extended data/supplement figures, and everything
 # else (diagnostic and exploratory plots)
 FIGURE.DIR <- here("figures")
-for (d in c(INPUT.DIR, OUTPUT.DIR, CHECKPOINT.DIR, CONSOLE.DIR, TABLE.DIR,
-            file.path(FIGURE.DIR, c("main", "extended", "extra")))) {
-  dir.create(d, recursive = TRUE, showWarnings = FALSE)
-}
+invisible(lapply(c(INPUT.DIR, OUTPUT.DIR, CHECKPOINT.DIR, CONSOLE.DIR, TABLE.DIR, file.path(FIGURE.DIR, c("main", "extended", "extra"))),
+                 dir.create, recursive = TRUE, showWarnings = FALSE))
 
-# Classes
-REG.CLASS <- c("Conserved", "Cis", "Trans", "Cis + Trans", "Compensatory")
-DOM.CLASS <- c("Conserved", "Sc.Dominant", "Se.Dominant", "Overdominant", "Underdominant", "Additive")
+# Classes (Methods: Classification; classify_two_test() in R/functions.R), in the order of every figure and table. The group is what the two primary tests
+# establish; a resolved split adds a sub-label ("<group>: <sub-label>") and an unresolved split leaves the bare group name. The figures label bars by
+# sub-label under a group heading (class_count_barplot()). Each branch with both primaries different has four classes: the equivalent sub-label in the
+# middle, the two "larger", "partial" or "nearer" sub-labels on either side of it, and the bare group. Inheritance runs from Sc to Se, then Overdominant
+# and Underdominant. A bare group takes a light tint of its group's colour. Trans inheritance uses the classes of inheritance (TDOM.CLASS).
+REG.CLASS <- c("No difference: conserved", "No difference", "Cis: only", "Cis", "Trans", "Trans: only",
+               "Cis + trans: cis larger", "Cis + trans: equal", "Cis + trans: trans larger", "Cis + trans",
+               "Opposing: cis larger", "Opposing: compensatory", "Opposing: trans larger", "Opposing")
+DOM.CLASS <- c("No difference: conserved", "No difference", "Sc-like: dominant", "Sc-like", "Between parents: partial Sc", "Between parents: additive",
+               "Between parents: partial Se", "Between parents", "Se-like", "Se-like: dominant",
+               paste0(rep(c("Overdominant", "Underdominant"), each = 4), c(": nearer Sc", ": parents alike", ": nearer Se", "")))
+TDOM.CLASS <- DOM.CLASS
+# The groups of the classes (CLASS.TABLE$group). Co-expression pairs take the same classes and groups (coexpr_two_test_class()).
+REG.GROUP <- c("No difference", "Cis", "Trans", "Cis + trans", "Opposing")
+DOM.GROUP <- c("No difference", "Sc-like", "Between parents", "Se-like", "Overdominant", "Underdominant")
 
 ## Color palettes
 # Species anchors
 SPECIES.COLOR <- c(Sc = "#B5533C", Se = "#3E6B7A")
-# Regulatory classes
-COLOR.LIST.1 <- c("#D4D4CF","#2B2F42","#640B14","#E0A526","#5F8F5A"); names(COLOR.LIST.1) <- REG.CLASS
-# Dominance classes
-COLOR.LIST.2 <- c("#D4D4CF", SPECIES.COLOR[["Sc"]], SPECIES.COLOR[["Se"]], "#7A2E4E","#D9A7BF","#8C8C86"); names(COLOR.LIST.2) <- DOM.CLASS
-# Diverging heatmap ramp (warm = enriched, cool = depleted
+# Regulatory classes: one hue per group (Cis red, Trans blue, Cis + trans purple, Opposing gold). A bare group is a tint of its group's colour; the
+# "cis larger" and "trans larger" classes lean the purple or the gold toward the Cis red and the Trans blue.
+COLOR.LIST.1 <- setNames(c("#D4D4CF", "#ECECE7", "#A3201E", "#D59A99", "#9AAFCB", "#1F4E8C", "#832F62", "#6A3D9A", "#484493", "#BBA7D1",
+                           "#C46922", "#E0A526", "#897D53", "#F1D69D"), REG.CLASS)
+# Inheritance classes: each parent's colour for its dominance and a light tint for the bare Sc-like or Se-like group, a greyer shade of the parent for
+# partial dominance, grey for additive and a light grey for the bare Between parents group, plum shades for overdominance and pink shades for
+# underdominance, each with a light tint for its bare group. Trans inheritance uses the same colours in the same order.
+COLOR.LIST.2 <- setNames(c("#D4D4CF", "#ECECE7", SPECIES.COLOR[["Sc"]], "#DDB1A7", "#A06F61", "#8C8C86", "#657B80", "#B8B8B2", "#A8BCC3", SPECIES.COLOR[["Se"]],
+                           "#7A2E4E", "#9C4F70", "#552036", "#C3A0AF", "#D9A7BF", "#E3BDD0", "#BC829D", "#EDD7E2"), DOM.CLASS)
+COLOR.LIST.2T <- setNames(unname(COLOR.LIST.2), TDOM.CLASS)
+# Co-expression pairs take the gene classes and their colours (COLOR.LIST.1, COLOR.LIST.2).
+# Diverging heatmap ramp (warm = enriched, cool = depleted)
 COLOR.LIST.3 <- colorRampPalette(c("#70453F","#A2623A","#C8893A","#DDB264","#F7F7F7","#D6ABD6","#BB82C3","#9D57AA","#6F3C79"))(11)
 # Warm ramp with monotone lightness
 SEQ.ANCHORS <- c("#F6F1E4","#E8C77A","#C98A3A","#8A4A3A","#33384A")
 COLOR.SEQ <- colorRampPalette(SEQ.ANCHORS)(100)
 # Cell-cycle phases
-COLOR.PHASE <- c(G1 = "#A9CBF2", S = "#3F63BF", G2M = "#132057")
+COLOR.PHASE <- c(G1S = "#A9CBF2", S = "#6F97D9", G2M = "#3F63BF", MG1 = "#132057")
 # Power-curve lines follow the same anchors as COLOR.SEQ, minus the cream
 # end that vanishes on white
 POWER.COLOR <- SEQ.ANCHORS[-1]

@@ -1,0 +1,32 @@
+#!/bin/sh -l
+# FILENAME:  coexpr_boot_stage.sub
+#
+# Later stages of the pair bootstrap (Methods: Co-expression, Inference for pairs), one job array over pair blocks per stage:
+#   stage 2: 20,000 fresh replicates for the pairs with a call-deciding test still unsettled after the 5,000 of stage 1 (its Monte Carlo bound meets its
+#            BH cutoff band)
+#   stage 3: 100,000 fresh replicates for the pairs still unsettled after stage 2
+# Submit each after analysis.R Section 4.2 has written coexpr_stage<s>_inputs.rda, with the stage and the number of pair blocks (N.COEXPR.STAGE.ARRAY) set:
+#   sbatch --export=ALL,COEXPR_STAGE=2 --array=1-10 coexpr_boot_stage.sub
+# Task k writes coexpr_stage<s>_output_<k>of<K>.rda; resubmitting the array recomputes only the missing blocks. coexpr_boot.R checks that --array matches
+# N.COEXPR.STAGE.ARRAY in its inputs. A replicate multiplies only the block's pairs, so its cost grows with the number of unsettled pairs, not with the square
+# of the gene count; raise --time with the number of pairs the stage holds.
+
+#SBATCH --account=bphm
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --partition=cpu
+#SBATCH --cpus-per-task=24
+#SBATCH --qos=normal
+#SBATCH --time=12:00:00
+#SBATCH --job-name coexpr_boot_stage
+#SBATCH --output=coexpr_boot_stage_%A_%a.out
+
+module load r/4.5.2
+
+export OMP_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1
+export VECLIB_MAXIMUM_THREADS=1
+
+if [ -z "$COEXPR_STAGE" ]; then echo "set COEXPR_STAGE to 2 or 3 (sbatch --export=ALL,COEXPR_STAGE=2 ...)"; exit 1; fi
+Rscript coexpr_boot.R

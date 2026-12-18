@@ -1,0 +1,36 @@
+#!/bin/sh -l
+# FILENAME:  sign_boot.sub
+#
+# Check P1, the bootstrap sign test of the log2 mean and the dispersion-family contrasts: the 190 cells of P1.GRID, each dataset with B = 499
+# replicates of six NB refits, dealt round-robin across the array tasks: 24 null cells of 500 datasets and 48 dispersion-effect cells of 200 (the Nov 20
+# grid), 8 low-count null cells of 500 and 8 low-count dispersion-effect cells of 200, 30 null cells of gamma (phi 0.5), lognormal and bimodal factors and
+# 72 leak cells (a twofold mean difference with equal dispersions) of 300.
+#
+# Sizing. One dataset is about (B + 1) x 6 = 3000 fits of 1000 to 2000 cells, about 10 to 20 core-seconds, so the grid's 57,800 datasets need about
+# 240 core-hours. Each cell runs on one core; the longest (2000 cells, 500 datasets) take about 3 hours. With 8 tasks of 24 cores every cell has its
+# own core and the array finishes in about the time of its longest cell; the time limit allows a large margin. sign_boot_grid.R reads the task count
+# from SLURM_ARRAY_TASK_COUNT.
+#
+# Restarts. A task writes its output file only when it finishes. Resubmitting the array recomputes only the tasks whose output is missing.
+#
+# Files next to this script: functions.R, functions_checks.R, sign_boot_grid.R, sign_boot_inputs.rda.
+
+#SBATCH --account=bphm
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --partition=cpu
+#SBATCH --cpus-per-task=24
+#SBATCH --qos=normal
+#SBATCH --time=12:00:00
+#SBATCH --job-name sign_boot
+#SBATCH --array=1-8
+#SBATCH --output=sign_boot_%A_%a.out
+
+module load r/4.5.2
+
+export OMP_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1
+export VECLIB_MAXIMUM_THREADS=1
+
+Rscript sign_boot_grid.R
